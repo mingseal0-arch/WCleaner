@@ -20,7 +20,9 @@
 
 - **Rust 原生重构（WCleaner Workspace）**：
   - **`wcleaner-core`**：独立核心引擎，完整兼容 `Winapp2.ini` 与 `WinRules.ini`，基于 `rayon` 并行扫描，内置浏览器扩展数据受保护路径机制与全局排除项。
-  - **`wcleaner-gui` (`wcleaner.exe`)**：基于 `eframe`/`egui` 的轻量原生桌面端，自动加载 Windows 中文字体（微软雅黑等），默认简体中文、支持中英实时切换、深浅主题、清理/系统优化/自定义规则/设置四合一，**零广告、零遥测、零捐赠横幅**。
+  - **`wcleaner-gui` (`wcleaner.exe`)**：现代 Windows 11 Fluent 风格桌面端（左侧导航栏 + KPI 指标卡片 + 圆角卡片布局 + 深浅主题），自动加载微软雅黑中文字体，**零广告、零遥测、零捐赠横幅**。
+  - **重复文件查找与清理**：支持**同大小/SHA-256 内容校验**、**同名文件**、**多序号副本**（如 `file (1).pdf`、`file - 副本.jpg`、`file_2.zip`），支持智能勾选冗余项，并可选择**删除到回收站**或**永久删除**。
+  - **AI 与编译缓存清理**：一键扫描清理 Cursor、Windsurf、Trae、Kiro、Claude Desktop、LM Studio、Ollama、HuggingFace、PyTorch/Triton、NVIDIA CUDA/DXCache、pip/uv/npm/cargo 缓存，并支持添加代码目录深度清理 Rust `target`、`.next`、`__pycache__`、`obj` 及 `*.tmp/*.bak` 等编译与 AI 临时产物。
   - **`wcleaner-cli` (`wcleaner-cli.exe`)**：命令行与静默自动化工具（支持 `list`、`scan --json`、`clean`、`tweaks`）。
 - **内置国产常用软件规则库（`rules/winapp_cn.ini`）**：
   - 覆盖微信、QQ / QQ NT、TIM、钉钉、飞书、WPS Office、百度网盘、网易云音乐、哔哩哔哩、腾讯会议、夸克网盘、剪映专业版，仅清理安全缓存与日志，绝不触碰聊天记录与个人文档。

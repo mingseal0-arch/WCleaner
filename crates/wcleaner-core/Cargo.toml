@@ -11,6 +11,8 @@ dirs.workspace = true
 rayon.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+sha2.workspace = true
+trash.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 winreg.workspace = true

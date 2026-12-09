@@ -1,0 +1,486 @@
+use crate::duplicates::{delete_paths, path_size, DeleteMode, DeleteSummary};
+use crate::i18n::Lang;
+use crate::path_expander::PathExpander;
+use rayon::prelude::*;
+use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum AiCacheKind {
+    AiTools,
+    AiModelsAndGpu,
+    PackageManagers,
+    BuildArtifacts,
+    AiTempFiles,
+}
+
+impl AiCacheKind {
+    pub fn label(self, lang: Lang) -> &'static str {
+        match (lang, self) {
+            (Lang::ZhCn, Self::AiTools) => "AI 客户端与编程助手缓存",
+            (Lang::ZhCn, Self::AiModelsAndGpu) => "AI 模型、推理与 GPU 缓存",
+            (Lang::ZhCn, Self::PackageManagers) => "开发包管理器缓存 (pip/uv/npm/cargo)",
+            (Lang::ZhCn, Self::BuildArtifacts) => "项目编译产物缓存 (target/obj/cache)",
+            (Lang::ZhCn, Self::AiTempFiles) => "AI 与开发临时文件 (*.tmp/*.bak/*.log)",
+            (Lang::EnUs, Self::AiTools) => "AI Apps & Coding Assistants",
+            (Lang::EnUs, Self::AiModelsAndGpu) => "AI Models, Inference & GPU Caches",
+            (Lang::EnUs, Self::PackageManagers) => "Package Manager Caches (pip/uv/npm/cargo)",
+            (Lang::EnUs, Self::BuildArtifacts) => "Project Build Caches (target/obj/cache)",
+            (Lang::EnUs, Self::AiTempFiles) => "AI & Dev Temp Files (*.tmp/*.bak/*.log)",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AiCacheItem {
+    pub id: String,
+    pub name_zh: String,
+    pub name_en: String,
+    pub desc_zh: String,
+    pub desc_en: String,
+    pub kind: AiCacheKind,
+    pub path: PathBuf,
+    pub size: u64,
+    pub default_selected: bool,
+}
+
+impl AiCacheItem {
+    pub fn display_name(&self, lang: Lang) -> &str {
+        match lang {
+            Lang::ZhCn => &self.name_zh,
+            Lang::EnUs => &self.name_en,
+        }
+    }
+
+    pub fn display_desc(&self, lang: Lang) -> &str {
+        match lang {
+            Lang::ZhCn => &self.desc_zh,
+            Lang::EnUs => &self.desc_en,
+        }
+    }
+}
+
+struct BuiltinAiTarget {
+    name_zh: &'static str,
+    name_en: &'static str,
+    desc_zh: &'static str,
+    desc_en: &'static str,
+    kind: AiCacheKind,
+    raw_paths: &'static [&'static str],
+    default_selected: bool,
+}
+
+const BUILTIN_TARGETS: &[BuiltinAiTarget] = &[
+    // --- AI Tools & Coding Assistants ---
+    BuiltinAiTarget {
+        name_zh: "Cursor 缓存与日志",
+        name_en: "Cursor Cache & Logs",
+        desc_zh: "Cursor 编辑器 Chromium 缓存、GPU 缓存与运行日志，不影响代码与设置。",
+        desc_en: "Cursor IDE cache, GPU cache, and logs. Safe to remove.",
+        kind: AiCacheKind::AiTools,
+        raw_paths: &[
+            r"%AppData%\Cursor\Cache",
+            r"%AppData%\Cursor\Code Cache",
+            r"%AppData%\Cursor\GPUCache",
+            r"%AppData%\Cursor\CachedData",
+            r"%AppData%\Cursor\logs",
+        ],
+        default_selected: true,
+    },
+    BuiltinAiTarget {
+        name_zh: "Windsurf 缓存与日志",
+        name_en: "Windsurf Cache & Logs",
+        desc_zh: "Windsurf AI 编辑器渲染缓存与日志文件。",
+        desc_en: "Windsurf IDE cache and logs.",
+        kind: AiCacheKind::AiTools,
+        raw_paths: &[
+            r"%AppData%\Windsurf\Cache",
+            r"%AppData%\Windsurf\Code Cache",
+            r"%AppData%\Windsurf\GPUCache",
+            r"%AppData%\Windsurf\logs",
+        ],
+        default_selected: true,
+    },
+    BuiltinAiTarget {
+        name_zh: "Trae / Kiro 编辑器缓存",
+        name_en: "Trae / Kiro IDE Cache",
+        desc_zh: "Trae 与 Kiro AI 编程工具的缓存和日志目录。",
+        desc_en: "Cache and logs for Trae and Kiro AI IDEs.",
+        kind: AiCacheKind::AiTools,
+        raw_paths: &[
+            r"%AppData%\Trae\Cache",
+            r"%AppData%\Trae\Code Cache",
+            r"%AppData%\Trae\GPUCache",
+            r"%AppData%\Trae\logs",
+            r"%AppData%\Kiro\Cache",
+            r"%AppData%\Kiro\Code Cache",
+            r"%AppData%\Kiro\GPUCache",
+            r"%AppData%\Kiro\logs",
+        ],
+        default_selected: true,
+    },
+    BuiltinAiTarget {
+        name_zh: "Claude Desktop / ChatBox / Cherry Studio 缓存",
+        name_en: "Claude / ChatBox / Cherry Studio Cache",
+        desc_zh: "桌面 AI 聊天客户端的网页缓存、GPU 缓存与日志，不删除对话记录。",
+        desc_en: "Web/GPU caches and logs for desktop AI clients. Keeps chat history.",
+        kind: AiCacheKind::AiTools,
+        raw_paths: &[
+            r"%AppData%\Claude\Cache",
+            r"%AppData%\Claude\Code Cache",
+            r"%AppData%\Claude\GPUCache",
+            r"%AppData%\Claude\logs",
+            r"%AppData%\CherryStudio\Cache",
+            r"%AppData%\CherryStudio\GPUCache",
+            r"%AppData%\CherryStudio\logs",
+            r"%AppData%\xyz.chatboxapp.app\Cache",
+            r"%AppData%\xyz.chatboxapp.app\GPUCache",
+        ],
+        default_selected: true,
+    },
+    BuiltinAiTarget {
+        name_zh: "LM Studio / AnythingLLM 缓存与日志",
+        name_en: "LM Studio / AnythingLLM Cache",
+        desc_zh: "本地大模型客户端的界面缓存与日志，不删除已下载的模型权重。",
+        desc_en: "UI caches and logs for local LLM apps. Keeps downloaded models.",
+        kind: AiCacheKind::AiTools,
+        raw_paths: &[
+            r"%AppData%\LM Studio\Cache",
+            r"%AppData%\LM Studio\GPUCache",
+            r"%AppData%\LM Studio\logs",
+            r"%AppData%\anythingllm-desktop\Cache",
+            r"%AppData%\anythingllm-desktop\GPUCache",
+        ],
+        default_selected: true,
+    },
+    BuiltinAiTarget {
+        name_zh: "Ollama 运行日志与未完成下载分片",
+        name_en: "Ollama Logs & Partial Blobs",
+        desc_zh: "清理 Ollama 运行日志及中断下载残留的 -partial 分片文件。",
+        desc_en: "Ollama log files and incomplete -partial download blobs.",
+        kind: AiCacheKind::AiTools,
+        raw_paths: &[
+            r"%LocalAppData%\Ollama\server*.log",
+            r"%LocalAppData%\Ollama\app*.log",
+            r"%UserProfile%\.ollama\models\blobs\*-partial",
+        ],
+        default_selected: true,
+    },
+    // --- AI Models, Inference & GPU Caches ---
+    BuiltinAiTarget {
+        name_zh: "PyTorch / TorchInductor / Triton 编译缓存",
+        name_en: "PyTorch / TorchInductor / Triton Cache",
+        desc_zh: "PyTorch JIT、Triton 内核编译缓存，下次推理时可自动重建。",
+        desc_en: "Compiled kernel caches for PyTorch, TorchInductor, and Triton.",
+        kind: AiCacheKind::AiModelsAndGpu,
+        raw_paths: &[
+            r"%UserProfile%\.triton\cache",
+            r"%LocalAppData%\Temp\torchinductor_*",
+            r"%UserProfile%\.cache\torch\inductor",
+        ],
+        default_selected: true,
+    },
+    BuiltinAiTarget {
+        name_zh: "NVIDIA CUDA / DirectML / Shader 推理缓存",
+        name_en: "NVIDIA CUDA & Shader Cache",
+        desc_zh: "GPU 计算与着色器编译缓存（CUDA ComputeCache / DXCache / GLCache）。",
+        desc_en: "NVIDIA CUDA ComputeCache, DXCache, and GLCache.",
+        kind: AiCacheKind::AiModelsAndGpu,
+        raw_paths: &[
+            r"%AppData%\NVIDIA\ComputeCache",
+            r"%LocalAppData%\NVIDIA\DXCache",
+            r"%LocalAppData%\NVIDIA\GLCache",
+        ],
+        default_selected: true,
+    },
+    BuiltinAiTarget {
+        name_zh: "HuggingFace Hub 模型缓存（体积较大）",
+        name_en: "HuggingFace Hub Cache (Large)",
+        desc_zh: "HuggingFace 下载的模型与数据集缓存；删除后再次使用需重新下载，请按需勾选。",
+        desc_en: "Downloaded HuggingFace models/datasets. Re-downloads when needed.",
+        kind: AiCacheKind::AiModelsAndGpu,
+        raw_paths: &[
+            r"%UserProfile%\.cache\huggingface\hub",
+            r"%UserProfile%\.cache\huggingface\datasets",
+            r"%UserProfile%\.cache\huggingface\xet",
+        ],
+        default_selected: false,
+    },
+    // --- Dev Package Managers ---
+    BuiltinAiTarget {
+        name_zh: "Python pip / uv 依赖包缓存",
+        name_en: "Python pip & uv Cache",
+        desc_zh: "pip 与 uv 下载的 wheel/源码包缓存，不影响已安装的虚拟环境。",
+        desc_en: "Cached wheels and packages for pip and uv.",
+        kind: AiCacheKind::PackageManagers,
+        raw_paths: &[r"%LocalAppData%\pip\cache", r"%LocalAppData%\uv\cache"],
+        default_selected: true,
+    },
+    BuiltinAiTarget {
+        name_zh: "Node.js npm / pnpm / yarn 缓存",
+        name_en: "Node.js npm / pnpm / yarn Cache",
+        desc_zh: "前端包管理器的下载缓存，不影响现有项目 node_modules。",
+        desc_en: "Package caches for npm, pnpm, and yarn.",
+        kind: AiCacheKind::PackageManagers,
+        raw_paths: &[
+            r"%LocalAppData%\npm-cache",
+            r"%AppData%\npm-cache",
+            r"%LocalAppData%\Yarn\Cache",
+        ],
+        default_selected: true,
+    },
+    BuiltinAiTarget {
+        name_zh: "Rust Cargo 注册表缓存",
+        name_en: "Rust Cargo Registry Cache",
+        desc_zh: "Cargo 下载的 crate 压缩包缓存（.cargo/registry/cache）。",
+        desc_en: "Downloaded crate archives in .cargo/registry/cache.",
+        kind: AiCacheKind::PackageManagers,
+        raw_paths: &[r"%UserProfile%\.cargo\registry\cache"],
+        default_selected: false,
+    },
+    BuiltinAiTarget {
+        name_zh: "NuGet / Gradle 依赖缓存",
+        name_en: "NuGet & Gradle Cache",
+        desc_zh: ".NET NuGet 与 Java Gradle 本地下载缓存。",
+        desc_en: "Local package caches for NuGet and Gradle.",
+        kind: AiCacheKind::PackageManagers,
+        raw_paths: &[
+            r"%LocalAppData%\NuGet\v3-cache",
+            r"%UserProfile%\.gradle\caches",
+        ],
+        default_selected: false,
+    },
+];
+
+/// Scans built-in AI/dev caches AND optionally scans user project directories for build caches & AI temp files.
+pub fn scan_ai_and_build_caches(
+    project_roots: &[PathBuf],
+    cancel: &AtomicBool,
+) -> Vec<AiCacheItem> {
+    let expander = PathExpander::new();
+    let mut items: Vec<AiCacheItem> = BUILTIN_TARGETS
+        .par_iter()
+        .flat_map(|t| {
+            if cancel.load(Ordering::Relaxed) {
+                return Vec::new();
+            }
+            let mut found = Vec::new();
+            for raw in t.raw_paths {
+                for p in expander.resolve_paths(raw) {
+                    if cancel.load(Ordering::Relaxed) {
+                        break;
+                    }
+                    if !p.exists() {
+                        continue;
+                    }
+                    let size = path_size(&p);
+                    if size == 0 {
+                        continue;
+                    }
+                    found.push(AiCacheItem {
+                        id: format!("builtin:{}", p.to_string_lossy().to_ascii_lowercase()),
+                        name_zh: t.name_zh.to_string(),
+                        name_en: t.name_en.to_string(),
+                        desc_zh: format!("{} ({})", t.desc_zh, p.to_string_lossy()),
+                        desc_en: format!("{} ({})", t.desc_en, p.to_string_lossy()),
+                        kind: t.kind,
+                        path: p,
+                        size,
+                        default_selected: t.default_selected,
+                    });
+                }
+            }
+            found
+        })
+        .collect();
+
+    // Scan user-specified project roots for compilation caches and AI-generated temporary files
+    for root in project_roots {
+        if cancel.load(Ordering::Relaxed) {
+            break;
+        }
+        if root.is_dir() {
+            scan_project_dir(root, 0, cancel, &mut items);
+        }
+    }
+
+    items.sort_by(|a, b| b.size.cmp(&a.size));
+    items
+}
+
+pub fn clean_ai_cache_items(items: &[AiCacheItem], mode: DeleteMode) -> DeleteSummary {
+    let paths: Vec<PathBuf> = items.iter().map(|i| i.path.clone()).collect();
+    delete_paths(&paths, mode)
+}
+
+fn scan_project_dir(
+    dir: &Path,
+    depth: usize,
+    cancel: &AtomicBool,
+    out: &mut Vec<AiCacheItem>,
+) {
+    if depth > 6 || cancel.load(Ordering::Relaxed) {
+        return;
+    }
+
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return;
+    };
+
+    for entry in rd.flatten() {
+        if cancel.load(Ordering::Relaxed) {
+            return;
+        }
+        let Ok(ft) = entry.file_type() else {
+            continue;
+        };
+        let path = entry.path();
+        let name = entry.file_name().to_string_lossy().to_string();
+        let lower = name.to_ascii_lowercase();
+
+        if ft.is_dir() && !ft.is_symlink() {
+            if lower == ".git" {
+                continue;
+            }
+
+            // Detect known build / compilation cache directories
+            if let Some((zh, en, default_sel)) = classify_build_cache_dir(&path, &lower) {
+                let size = path_size(&path);
+                if size > 0 {
+                    out.push(AiCacheItem {
+                        id: format!("build:{}", path.to_string_lossy().to_ascii_lowercase()),
+                        name_zh: zh.to_string(),
+                        name_en: en.to_string(),
+                        desc_zh: path.to_string_lossy().to_string(),
+                        desc_en: path.to_string_lossy().to_string(),
+                        kind: AiCacheKind::BuildArtifacts,
+                        path,
+                        size,
+                        default_selected: default_sel,
+                    });
+                }
+                // Do not recurse inside already-matched build cache dirs
+                continue;
+            }
+
+            // Check node_modules/.cache without deleting node_modules itself
+            if lower == "node_modules" {
+                let nm_cache = path.join(".cache");
+                if nm_cache.is_dir() {
+                    let size = path_size(&nm_cache);
+                    if size > 0 {
+                        out.push(AiCacheItem {
+                            id: format!(
+                                "build:{}",
+                                nm_cache.to_string_lossy().to_ascii_lowercase()
+                            ),
+                            name_zh: "Node.js 模块编译缓存 (node_modules/.cache)".into(),
+                            name_en: "Node.js Module Cache (node_modules/.cache)".into(),
+                            desc_zh: nm_cache.to_string_lossy().to_string(),
+                            desc_en: nm_cache.to_string_lossy().to_string(),
+                            kind: AiCacheKind::BuildArtifacts,
+                            path: nm_cache,
+                            size,
+                            default_selected: true,
+                        });
+                    }
+                }
+                continue;
+            }
+
+            scan_project_dir(&path, depth + 1, cancel, out);
+        } else if ft.is_file() && is_ai_or_build_temp_file(&lower) {
+            let size = entry.metadata().map(|m| m.len()).unwrap_or(0);
+            if size > 0 {
+                out.push(AiCacheItem {
+                    id: format!("temp:{}", path.to_string_lossy().to_ascii_lowercase()),
+                    name_zh: format!("临时文件：{}", name),
+                    name_en: format!("Temp file: {}", name),
+                    desc_zh: path.to_string_lossy().to_string(),
+                    desc_en: path.to_string_lossy().to_string(),
+                    kind: AiCacheKind::AiTempFiles,
+                    path,
+                    size,
+                    default_selected: true,
+                });
+            }
+        }
+    }
+}
+
+fn classify_build_cache_dir(
+    path: &Path,
+    lower_name: &str,
+) -> Option<(&'static str, &'static str, bool)> {
+    let parent = path.parent();
+    match lower_name {
+        "__pycache__" => Some(("Python 字节码缓存 (__pycache__)", "Python Bytecode (__pycache__)", true)),
+        ".pytest_cache" | ".mypy_cache" | ".ruff_cache" => {
+            Some(("Python 工具缓存 (pytest/mypy/ruff)", "Python Tool Cache", true))
+        }
+        ".ipynb_checkpoints" => {
+            Some(("Jupyter 自动检查点 (.ipynb_checkpoints)", "Jupyter Checkpoints", true))
+        }
+        ".turbo" | ".vite" | ".parcel-cache" | ".nuxt" | ".svelte-kit" => {
+            Some(("前端构建缓存 (.vite/.turbo/.nuxt)", "Frontend Build Cache", true))
+        }
+        ".next" => {
+            // Only flag .next if it's a Next.js cache dir
+            Some(("Next.js 构建缓存 (.next)", "Next.js Build Cache (.next)", true))
+        }
+        "cmakefiles" => Some(("CMake 编译缓存 (CMakeFiles)", "CMake Build Cache", true)),
+        "target" => {
+            // Confirm it's a Rust or Maven project before flagging `target/`
+            let is_rust_or_maven = parent
+                .map(|p| p.join("Cargo.toml").exists() || p.join("pom.xml").exists())
+                .unwrap_or(false);
+            if is_rust_or_maven {
+                Some(("Rust/Maven 编译产物 (target)", "Rust/Maven Build Target", false))
+            } else {
+                None
+            }
+        }
+        "obj" => {
+            let is_dotnet = parent
+                .and_then(|p| std::fs::read_dir(p).ok())
+                .map(|rd| {
+                    rd.flatten().any(|e| {
+                        let n = e.file_name().to_string_lossy().to_ascii_lowercase();
+                        n.ends_with(".csproj") || n.ends_with(".fsproj") || n.ends_with(".vbproj")
+                    })
+                })
+                .unwrap_or(false);
+            if is_dotnet {
+                Some((".NET 中间编译目录 (obj)", ".NET Intermediate Build (obj)", true))
+            } else {
+                None
+            }
+        }
+        _ => None,
+    }
+}
+
+fn is_ai_or_build_temp_file(lower_name: &str) -> bool {
+    lower_name.ends_with(".tmp")
+        || lower_name.ends_with(".bak")
+        || lower_name.ends_with(".orig")
+        || lower_name.ends_with(".swp")
+        || lower_name.ends_with(".pyc")
+        || lower_name.ends_with(".pyo")
+        || lower_name.starts_with("~$")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn recognizes_temp_files() {
+        assert!(is_ai_or_build_temp_file("draft.tmp"));
+        assert!(is_ai_or_build_temp_file("main.rs.bak"));
+        assert!(is_ai_or_build_temp_file("module.pyc"));
+        assert!(is_ai_or_build_temp_file("~$report.docx"));
+        assert!(!is_ai_or_build_temp_file("main.rs"));
+    }
+}
