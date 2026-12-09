@@ -25,6 +25,9 @@ use wcleaner_core::duplicates::{
 use wcleaner_core::i18n::{strings, Lang};
 use wcleaner_core::models::{format_bytes, CleanerEntry, ScanResult};
 use wcleaner_core::parser::Winapp2Parser;
+use wcleaner_core::reg_cleaner::{
+    clean_registry_issues, scan_registry_issues, RegCleanSummary, RegIssue, RegIssueKind,
+};
 use wcleaner_core::scanner::CleaningService;
 use wcleaner_core::settings::{AppSettings, ThemeMode};
 use wcleaner_core::tweaks::{localize_tweak_category, TweakDatabase, TweakState};
@@ -38,6 +41,7 @@ enum ActiveTab {
     Cleaner,
     Duplicates,
     AiCache,
+    Registry,
     Tweaks,
     Custom,
     Settings,
@@ -66,6 +70,14 @@ enum AiFilter {
     Tools,
     ModelsGpu,
     BuildTemp,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RegFilter {
+    All,
+    Orphaned,
+    StartupUninstall,
+    History,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -122,6 +134,11 @@ enum WorkerEvent {
         needs_explorer: bool,
         needs_reboot: bool,
     },
+    RegistryScanned(Vec<RegIssue>),
+    RegistryCleaned {
+        summary: RegCleanSummary,
+        cleaned_ids: Vec<String>,
+    },
 }
 
 struct WCleanerApp {
@@ -153,6 +170,12 @@ struct WCleanerApp {
     ai_items: Vec<AiCacheItem>,
     ai_selected: HashSet<String>,
     ai_scanned_once: bool,
+
+    // Registry Cleaner state
+    reg_filter: RegFilter,
+    reg_issues: Vec<RegIssue>,
+    reg_selected: HashSet<String>,
+    reg_scanned_once: bool,
 
     // Tweaks state
     tweak_filter: TweakFilter,
@@ -214,6 +237,10 @@ impl WCleanerApp {
             ai_items: Vec::new(),
             ai_selected: HashSet::new(),
             ai_scanned_once: false,
+            reg_filter: RegFilter::All,
+            reg_issues: Vec::new(),
+            reg_selected: HashSet::new(),
+            reg_scanned_once: false,
             tweak_filter: TweakFilter::All,
             tweak_db,
             tweak_states: HashMap::new(),
@@ -585,6 +612,55 @@ impl WCleanerApp {
         });
     }
 
+    fn start_scan_registry(&mut self) {
+        self.busy = true;
+        self.reg_scanned_once = true;
+        self.toast = None;
+        self.cancel_flag.store(false, Ordering::Relaxed);
+        let cancel = self.cancel_flag.clone();
+        let (tx, rx) = mpsc::channel();
+        self.rx = Some(rx);
+
+        std::thread::spawn(move || {
+            let issues = scan_registry_issues(&cancel);
+            let _ = tx.send(WorkerEvent::RegistryScanned(issues));
+        });
+    }
+
+    fn start_clean_registry(&mut self) {
+        let picked: Vec<RegIssue> = self
+            .reg_issues
+            .iter()
+            .filter(|i| self.reg_selected.contains(&i.id))
+            .cloned()
+            .collect();
+        if picked.is_empty() {
+            let lang = self.settings.language;
+            self.toast = Some((
+                if lang == Lang::ZhCn {
+                    "请先勾选需要清理的注册表项".to_string()
+                } else {
+                    "Please select registry items to clean".to_string()
+                },
+                ToastKind::Warning,
+            ));
+            return;
+        }
+        let cleaned_ids: Vec<String> = picked.iter().map(|i| i.id.clone()).collect();
+        self.busy = true;
+        self.toast = None;
+        let (tx, rx) = mpsc::channel();
+        self.rx = Some(rx);
+
+        std::thread::spawn(move || {
+            let summary = clean_registry_issues(&picked);
+            let _ = tx.send(WorkerEvent::RegistryCleaned {
+                summary,
+                cleaned_ids,
+            });
+        });
+    }
+
     fn poll_worker(&mut self) {
         let Some(rx) = &self.rx else { return };
         if let Ok(ev) = rx.try_recv() {
@@ -873,6 +949,80 @@ impl WCleanerApp {
                     ));
                     self.tweak_selected.clear();
                     self.start_check_tweaks(true);
+                }
+                WorkerEvent::RegistryScanned(issues) => {
+                    self.reg_selected = issues
+                        .iter()
+                        .filter(|i| i.default_selected)
+                        .map(|i| i.id.clone())
+                        .collect();
+                    self.reg_issues = issues;
+                    let msg = if self.reg_issues.is_empty() {
+                        if lang == Lang::ZhCn {
+                            "未检测到失效或残留的注册表条目，系统注册表非常干净！".to_string()
+                        } else {
+                            "No orphaned or invalid registry entries found!".to_string()
+                        }
+                    } else if lang == Lang::ZhCn {
+                        format!(
+                            "扫描完成：发现 {} 条可清理注册表项（已默认勾选 {} 条安全项）",
+                            self.reg_issues.len(),
+                            self.reg_selected.len()
+                        )
+                    } else {
+                        format!(
+                            "Found {} registry issues ({} selected)",
+                            self.reg_issues.len(),
+                            self.reg_selected.len()
+                        )
+                    };
+                    self.toast = Some((
+                        msg,
+                        if self.reg_issues.is_empty() {
+                            ToastKind::Success
+                        } else {
+                            ToastKind::Info
+                        },
+                    ));
+                }
+                WorkerEvent::RegistryCleaned {
+                    summary,
+                    cleaned_ids,
+                } => {
+                    if summary.deleted_count > 0 {
+                        self.settings.record_clean(0, summary.deleted_count);
+                    }
+                    let removed: HashSet<String> = cleaned_ids.into_iter().collect();
+                    self.reg_issues.retain(|i| !removed.contains(&i.id));
+                    self.reg_selected.retain(|id| !removed.contains(id));
+
+                    let mut msg = if lang == Lang::ZhCn {
+                        format!("注册表清理完成：已清理 {} 项", summary.deleted_count)
+                    } else {
+                        format!("Registry cleaned: {} removed", summary.deleted_count)
+                    };
+                    if summary.failed_count > 0 {
+                        msg.push_str(&if lang == Lang::ZhCn {
+                            format!(" · 跳过 {} 项（HKLM 项需以管理员身份运行）", summary.failed_count)
+                        } else {
+                            format!(" · {} skipped (run as Administrator for HKLM)", summary.failed_count)
+                        });
+                    }
+                    if summary.backup_path.is_some() {
+                        msg.push_str(if lang == Lang::ZhCn {
+                            " · 已自动保存清理备份记录"
+                        } else {
+                            " · Backup log saved"
+                        });
+                    }
+                    self.toast = Some((
+                        msg,
+                        if summary.failed_count > 0 {
+                            ToastKind::Warning
+                        } else {
+                            ToastKind::Success
+                        },
+                    ));
                 }
             }
         }
@@ -1169,6 +1319,50 @@ impl WCleanerApp {
                     5u8,
                 )
             }
+            ActiveTab::Registry => {
+                let total = self.reg_issues.len();
+                let selected = self.reg_selected.len();
+                if self.busy {
+                    (
+                        if lang == Lang::ZhCn { "正在扫描注册表…" } else { "Scanning Registry…" }.to_string(),
+                        if lang == Lang::ZhCn { "检查失效卸载、启动项与缓存" } else { "Checking orphaned keys" }.to_string(),
+                        String::new(),
+                        Some(VecIcon::Ban),
+                        if lang == Lang::ZhCn { "取消" } else { "Cancel" }.to_string(),
+                        0u8,
+                    )
+                } else if total > 0 && selected > 0 {
+                    (
+                        if lang == Lang::ZhCn {
+                            format!("发现 {} 项注册表问题", total)
+                        } else {
+                            format!("{} registry issues", total)
+                        },
+                        if lang == Lang::ZhCn {
+                            format!("已选 {} 项", selected)
+                        } else {
+                            format!("{} selected", selected)
+                        },
+                        if lang == Lang::ZhCn { "清理前自动备份" } else { "Auto-backup before clean" }.to_string(),
+                        Some(VecIcon::Trash),
+                        if lang == Lang::ZhCn { "清理所选" } else { "Clean Selected" }.to_string(),
+                        7u8,
+                    )
+                } else {
+                    (
+                        if lang == Lang::ZhCn { "注册表清理" } else { "Registry Cleaner" }.to_string(),
+                        if lang == Lang::ZhCn { "失效卸载 · 启动项 · MUI/兼容性" } else { "Uninstall · Startup · MUI/Compat" }.to_string(),
+                        if total > 0 {
+                            format!("共 {} 项", total)
+                        } else {
+                            String::new()
+                        },
+                        None,
+                        if lang == Lang::ZhCn { "扫描注册表" } else { "Scan Registry" }.to_string(),
+                        6u8,
+                    )
+                }
+            }
             _ => return,
         };
 
@@ -1221,6 +1415,8 @@ impl WCleanerApp {
                                 3 => self.start_scan_duplicates(),
                                 4 => self.start_scan_ai_cache(),
                                 5 => self.start_check_tweaks(false),
+                                6 => self.start_scan_registry(),
+                                7 => self.start_clean_registry(),
                                 _ => {}
                             }
                         }
@@ -1253,6 +1449,7 @@ impl WCleanerApp {
                         (ActiveTab::Cleaner, VecIcon::Shield, if lang == Lang::ZhCn { "清理" } else { "Clean" }),
                         (ActiveTab::Duplicates, VecIcon::Layers, if lang == Lang::ZhCn { "重复" } else { "Dups" }),
                         (ActiveTab::AiCache, VecIcon::Spark, if lang == Lang::ZhCn { "AI缓存" } else { "AI" }),
+                        (ActiveTab::Registry, VecIcon::FileDoc, if lang == Lang::ZhCn { "注册表" } else { "Reg" }),
                         (ActiveTab::Tweaks, VecIcon::Wrench, if lang == Lang::ZhCn { "优化" } else { "Tweaks" }),
                     ];
 
@@ -1272,7 +1469,7 @@ impl WCleanerApp {
                                         egui::FontId::proportional(13.0),
                                         col,
                                     );
-                                    let w = galley.size().x + 38.0;
+                                    let w = galley.size().x + 32.0;
                                     let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, 32.0), Sense::click());
 
                                     let rounding = if idx == 0 {
@@ -2310,6 +2507,258 @@ impl WCleanerApp {
         });
     }
 
+    // --- Registry Cleaner View -----------------------------------------------
+
+    fn render_registry_body(&mut self, ui: &mut egui::Ui, pal: Palette) {
+        let lang = self.settings.language;
+
+        egui::Frame::none()
+            .fill(pal.bg_surface)
+            .inner_margin(Margin::symmetric(14.0, 8.0))
+            .show(ui, |ui| {
+                let labels: &[&str] = if lang == Lang::ZhCn {
+                    &["全部", "失效残留", "启动与卸载", "历史记录"]
+                } else {
+                    &["All", "Orphaned", "Startup/Uninst", "History"]
+                };
+                let cur = match self.reg_filter {
+                    RegFilter::All => 0,
+                    RegFilter::Orphaned => 1,
+                    RegFilter::StartupUninstall => 2,
+                    RegFilter::History => 3,
+                };
+                if let Some(next) = segmented_pills(ui, pal, labels, cur) {
+                    self.reg_filter = match next {
+                        0 => RegFilter::All,
+                        1 => RegFilter::Orphaned,
+                        2 => RegFilter::StartupUninstall,
+                        _ => RegFilter::History,
+                    };
+                }
+            });
+        draw_hairline(ui, pal);
+
+        let q = self.search_query.trim().to_ascii_lowercase();
+        let filtered: Vec<RegIssue> = self
+            .reg_issues
+            .iter()
+            .filter(|item| {
+                let f_ok = match self.reg_filter {
+                    RegFilter::All => true,
+                    RegFilter::Orphaned => matches!(
+                        item.kind,
+                        RegIssueKind::InvalidMuiCache
+                            | RegIssueKind::InvalidCompat
+                            | RegIssueKind::InvalidAppPaths
+                            | RegIssueKind::InvalidSharedDll
+                    ),
+                    RegFilter::StartupUninstall => matches!(
+                        item.kind,
+                        RegIssueKind::InvalidStartup | RegIssueKind::InvalidUninstall
+                    ),
+                    RegFilter::History => matches!(item.kind, RegIssueKind::HistoryMru),
+                };
+                let q_ok = q.is_empty()
+                    || item.display_name.to_ascii_lowercase().contains(&q)
+                    || item.full_reg_path().to_ascii_lowercase().contains(&q)
+                    || item.target_path.to_ascii_lowercase().contains(&q)
+                    || item.reason(lang).to_ascii_lowercase().contains(&q);
+                f_ok && q_ok
+            })
+            .cloned()
+            .collect();
+
+        // Action toolbar
+        egui::Frame::none()
+            .fill(pal.bg_surface)
+            .inner_margin(Margin::symmetric(14.0, 8.0))
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(
+                        egui::RichText::new(if lang == Lang::ZhCn {
+                            format!("扫描项 ({})", filtered.len())
+                        } else {
+                            format!("Items ({})", filtered.len())
+                        })
+                        .size(13.5)
+                        .strong()
+                        .color(pal.text_primary),
+                    );
+
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let all_selected = !filtered.is_empty()
+                            && filtered.iter().all(|i| self.reg_selected.contains(&i.id));
+                        if action_pill_button(
+                            ui,
+                            pal,
+                            Some((VecIcon::ListCheck, pal.text_primary)),
+                            if all_selected {
+                                if lang == Lang::ZhCn { "取消全选" } else { "Clear" }
+                            } else if lang == Lang::ZhCn {
+                                "全选"
+                            } else {
+                                "Select All"
+                            },
+                            false,
+                            false,
+                            !filtered.is_empty() && !self.busy,
+                        )
+                        .clicked()
+                        {
+                            if all_selected {
+                                for i in &filtered {
+                                    self.reg_selected.remove(&i.id);
+                                }
+                            } else {
+                                for i in &filtered {
+                                    self.reg_selected.insert(i.id.clone());
+                                }
+                            }
+                        }
+
+                        if action_pill_button(
+                            ui,
+                            pal,
+                            Some((VecIcon::Trash, pal.accent)),
+                            if lang == Lang::ZhCn { "清理" } else { "Clean" },
+                            true,
+                            false,
+                            !self.reg_selected.is_empty() && !self.busy,
+                        )
+                        .clicked()
+                        {
+                            self.start_clean_registry();
+                        }
+
+                        if action_pill_button(
+                            ui,
+                            pal,
+                            None,
+                            if lang == Lang::ZhCn { "扫描" } else { "Scan" },
+                            false,
+                            false,
+                            !self.busy,
+                        )
+                        .clicked()
+                        {
+                            self.start_scan_registry();
+                        }
+                    });
+                });
+            });
+        draw_hairline(ui, pal);
+
+        self.render_search_bar(ui, pal);
+
+        egui::ScrollArea::vertical()
+            .id_salt("registry_scroll")
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                if filtered.is_empty() {
+                    let msg = if self.busy {
+                        if lang == Lang::ZhCn {
+                            "正在扫描 Windows 注册表失效项…"
+                        } else {
+                            "Scanning Windows Registry…"
+                        }
+                    } else if self.reg_scanned_once {
+                        if lang == Lang::ZhCn {
+                            "当前分类下没有失效的注册表项。"
+                        } else {
+                            "No registry issues in this category."
+                        }
+                    } else if lang == Lang::ZhCn {
+                        "点击“扫描注册表”检查失效卸载残留、失效启动项、MUI 缓存、兼容性记录与共享 DLL；清理前将自动保存备份记录。"
+                    } else {
+                        "Click 'Scan Registry' to detect orphaned uninstallers, broken startup items, MUI/Compat caches, and invalid SharedDLLs."
+                    };
+                    egui::Frame::none()
+                        .inner_margin(Margin::symmetric(28.0, 48.0))
+                        .show(ui, |ui| {
+                            ui.vertical_centered(|ui| {
+                                ui.add(
+                                    egui::Label::new(
+                                        egui::RichText::new(msg).color(pal.text_muted),
+                                    )
+                                    .wrap(),
+                                );
+                            });
+                        });
+                    return;
+                }
+
+                ui.add_space(4.0);
+                for item in &filtered {
+                    let is_sel = self.reg_selected.contains(&item.id);
+                    let tag_col = match item.kind {
+                        RegIssueKind::InvalidUninstall => pal.red,
+                        RegIssueKind::InvalidStartup => pal.orange,
+                        RegIssueKind::InvalidAppPaths => pal.purple,
+                        RegIssueKind::InvalidMuiCache => pal.accent,
+                        RegIssueKind::InvalidCompat => pal.teal,
+                        RegIssueKind::InvalidSharedDll => Color32::from_rgb(217, 119, 6),
+                        RegIssueKind::HistoryMru => pal.text_muted,
+                    };
+
+                    egui::Frame::none()
+                        .fill(if is_sel { pal.accent_soft } else { pal.bg_surface })
+                        .stroke(Stroke::new(
+                            1.0_f32,
+                            if is_sel { pal.accent } else { pal.border },
+                        ))
+                        .rounding(Rounding::same(10.0))
+                        .outer_margin(Margin::symmetric(12.0, 4.0))
+                        .inner_margin(Margin::symmetric(12.0, 8.0))
+                        .show(ui, |ui| {
+                            ui.set_min_width((ui.available_width() - 4.0).max(200.0));
+                            ui.horizontal(|ui| {
+                                let (cb_rect, cb_resp) =
+                                    ui.allocate_exact_size(Vec2::splat(18.0), Sense::click());
+                                draw_vector_checkbox(ui.painter(), cb_rect, pal, is_sel);
+                                if cb_resp.clicked() {
+                                    if is_sel {
+                                        self.reg_selected.remove(&item.id);
+                                    } else {
+                                        self.reg_selected.insert(item.id.clone());
+                                    }
+                                }
+                                draw_square_tag(ui, item.kind.badge(), tag_col);
+                                ui.label(
+                                    egui::RichText::new(&item.display_name)
+                                        .size(13.0)
+                                        .strong()
+                                        .color(pal.text_primary),
+                                );
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        draw_subtle_tag(ui, pal, &item.hive);
+                                        draw_subtle_tag(ui, pal, item.kind.label(lang));
+                                    },
+                                );
+                            });
+                            ui.add_space(3.0);
+                            ui.add(
+                                egui::Label::new(
+                                    egui::RichText::new(item.reason(lang))
+                                        .size(11.5)
+                                        .color(pal.text_secondary),
+                                )
+                                .wrap(),
+                            );
+                            let full_p = item.full_reg_path();
+                            ui.label(
+                                egui::RichText::new(truncate_middle(&full_p, 74))
+                                    .size(10.8)
+                                    .color(pal.text_muted),
+                            )
+                            .on_hover_text(format!("{}\n-> {}", full_p, item.target_path));
+                        });
+                }
+                ui.add_space(10.0);
+            });
+    }
+
     // --- Unified Custom Rules View -------------------------------------------
 
     fn render_custom_view(&mut self, ui: &mut egui::Ui, pal: Palette) {
@@ -2929,6 +3378,7 @@ impl eframe::App for WCleanerApp {
                     ActiveTab::Cleaner => self.render_cleaner_body(ui, pal),
                     ActiveTab::Duplicates => self.render_duplicates_body(ui, pal),
                     ActiveTab::AiCache => self.render_ai_cache_body(ui, pal),
+                    ActiveTab::Registry => self.render_registry_body(ui, pal),
                     ActiveTab::Tweaks => self.render_tweaks_body(ui, pal),
                     ActiveTab::Custom => self.render_custom_view(ui, pal),
                     ActiveTab::Settings => self.render_settings_view(ctx, ui, pal),

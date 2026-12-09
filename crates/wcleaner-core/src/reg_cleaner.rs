@@ -1,0 +1,599 @@
+use crate::i18n::Lang;
+use crate::path_expander::PathExpander;
+use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum RegIssueKind {
+    InvalidUninstall,
+    InvalidStartup,
+    InvalidAppPaths,
+    InvalidMuiCache,
+    InvalidCompat,
+    InvalidSharedDll,
+    HistoryMru,
+}
+
+impl RegIssueKind {
+    pub fn label(self, lang: Lang) -> &'static str {
+        match (lang, self) {
+            (Lang::ZhCn, Self::InvalidUninstall) => "无效卸载残留",
+            (Lang::ZhCn, Self::InvalidStartup) => "失效启动项",
+            (Lang::ZhCn, Self::InvalidAppPaths) => "失效应用路径",
+            (Lang::ZhCn, Self::InvalidMuiCache) => "失效 MUI 缓存",
+            (Lang::ZhCn, Self::InvalidCompat) => "失效兼容性记录",
+            (Lang::ZhCn, Self::InvalidSharedDll) => "失效共享 DLL",
+            (Lang::ZhCn, Self::HistoryMru) => "历史记录与 MRU",
+            (Lang::EnUs, Self::InvalidUninstall) => "Invalid Uninstall",
+            (Lang::EnUs, Self::InvalidStartup) => "Invalid Startup",
+            (Lang::EnUs, Self::InvalidAppPaths) => "Invalid App Paths",
+            (Lang::EnUs, Self::InvalidMuiCache) => "Invalid MUI Cache",
+            (Lang::EnUs, Self::InvalidCompat) => "Invalid Compat Flags",
+            (Lang::EnUs, Self::InvalidSharedDll) => "Invalid Shared DLLs",
+            (Lang::EnUs, Self::HistoryMru) => "History & MRU",
+        }
+    }
+
+    pub fn badge(self) -> &'static str {
+        match self {
+            Self::InvalidUninstall => "UNIN",
+            Self::InvalidStartup => "RUN",
+            Self::InvalidAppPaths => "APP",
+            Self::InvalidMuiCache => "MUI",
+            Self::InvalidCompat => "CMP",
+            Self::InvalidSharedDll => "DLL",
+            Self::HistoryMru => "MRU",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RegIssue {
+    pub id: String,
+    pub kind: RegIssueKind,
+    pub hive: String,
+    pub sub_key: String,
+    /// `None` deletes the whole subkey; `Some(name)` deletes only that value.
+    pub value_name: Option<String>,
+    pub display_name: String,
+    pub target_path: String,
+    pub reason_zh: String,
+    pub reason_en: String,
+    pub default_selected: bool,
+}
+
+impl RegIssue {
+    pub fn full_reg_path(&self) -> String {
+        match &self.value_name {
+            Some(v) => format!("{}\\{}|{}", self.hive, self.sub_key, v),
+            None => format!("{}\\{}", self.hive, self.sub_key),
+        }
+    }
+
+    pub fn reason(&self, lang: Lang) -> &str {
+        match lang {
+            Lang::ZhCn => &self.reason_zh,
+            Lang::EnUs => &self.reason_en,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct RegCleanSummary {
+    pub deleted_count: usize,
+    pub failed_count: usize,
+    pub backup_path: Option<PathBuf>,
+    pub errors: Vec<String>,
+}
+
+/// Extracts an explicit local Windows file/directory path (`X:\...`) from a command line or value.
+/// Returns `None` for system tools (`msiexec`, `rundll32`, `cmd`, `powershell`) or non-local paths
+/// so we never flag legitimate system entries.
+pub fn extract_local_exe_path(raw: &str, expander: &PathExpander) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+
+    let expanded = expander.expand_variables(trimmed);
+    let candidate = if let Some(rest) = expanded.strip_prefix('"') {
+        rest.split('"').next().unwrap_or("").trim().to_string()
+    } else {
+        // Unquoted: try cutting at known executable extensions, or take first token
+        let lower = expanded.to_ascii_lowercase();
+        let mut found = None;
+        for ext in [".exe", ".dll", ".bat", ".cmd", ".vbs", ".msc", ".cpl"] {
+            if let Some(pos) = lower.find(ext) {
+                let end = pos + ext.len();
+                let next_ch = expanded[end..].chars().next();
+                if next_ch.is_none() || matches!(next_ch, Some(' ' | ',' | '\t')) {
+                    found = Some(expanded[..end].trim().to_string());
+                    break;
+                }
+            }
+        }
+        found.unwrap_or_else(|| {
+            expanded
+                .split_whitespace()
+                .next()
+                .unwrap_or("")
+                .trim_end_matches(',')
+                .to_string()
+        })
+    };
+
+    // Strip optional icon index suffix like `,0` or `,-1`
+    let candidate = match candidate.rfind(',') {
+        Some(idx) if candidate[idx + 1..].trim().trim_start_matches('-').chars().all(|c| c.is_ascii_digit()) => {
+            candidate[..idx].trim().to_string()
+        }
+        _ => candidate,
+    };
+
+    // Must be an explicit local drive path like C:\...
+    let bytes = candidate.as_bytes();
+    if bytes.len() < 4 || !bytes[0].is_ascii_alphabetic() || bytes[1] != b':' || bytes[2] != b'\\' {
+        return None;
+    }
+
+    // Never flag system/Windows installer wrappers or Windows core folders
+    let lower = candidate.to_ascii_lowercase();
+    if lower.contains("msiexec")
+        || lower.contains("rundll32")
+        || lower.contains("regsvr32")
+        || lower.contains("cmd.exe")
+        || lower.contains("powershell")
+        || lower.starts_with(r"c:\windows\system32\")
+        || lower.starts_with(r"c:\windows\syswow64\")
+    {
+        return None;
+    }
+
+    Some(candidate)
+}
+
+/// Extracts the executable/DLL path from a MuiCache value name such as
+/// `C:\Program Files\App\app.exe.FriendlyAppName`.
+pub fn extract_mui_path(value_name: &str) -> Option<String> {
+    let trimmed = value_name.trim();
+    if trimmed.starts_with('@') || trimmed.eq_ignore_ascii_case("LangID") {
+        return None;
+    }
+    let clean = trimmed
+        .strip_suffix(".FriendlyAppName")
+        .or_else(|| trimmed.strip_suffix(".ApplicationCompany"))
+        .unwrap_or(trimmed);
+
+    let bytes = clean.as_bytes();
+    if bytes.len() < 4 || !bytes[0].is_ascii_alphabetic() || bytes[1] != b':' || bytes[2] != b'\\' {
+        return None;
+    }
+    let lower = clean.to_ascii_lowercase();
+    if lower.starts_with(r"c:\windows\") {
+        return None;
+    }
+    Some(clean.to_string())
+}
+
+#[cfg(windows)]
+pub fn scan_registry_issues(cancel: &AtomicBool) -> Vec<RegIssue> {
+    use winreg::enums::*;
+    use winreg::{RegKey, HKEY};
+
+    let expander = PathExpander::new();
+    let mut out: Vec<RegIssue> = Vec::new();
+    let mut seq = 0usize;
+
+    let mut push_issue = |kind: RegIssueKind,
+                          hive: &str,
+                          sub_key: String,
+                          value_name: Option<String>,
+                          display_name: String,
+                          target_path: String,
+                          reason_zh: String,
+                          reason_en: String,
+                          default_selected: bool| {
+        seq += 1;
+        out.push(RegIssue {
+            id: format!("reg_{}", seq),
+            kind,
+            hive: hive.to_string(),
+            sub_key,
+            value_name,
+            display_name,
+            target_path,
+            reason_zh,
+            reason_en,
+            default_selected,
+        });
+    };
+
+    // 1. Invalid MUI Cache (HKCU)
+    if !cancel.load(Ordering::Relaxed) {
+        let mui_key = r"Software\Classes\Local Settings\Software\Microsoft\Windows\Shell\MuiCache";
+        if let Ok(key) = RegKey::predef(HKEY_CURRENT_USER).open_subkey_with_flags(mui_key, KEY_READ) {
+            for item in key.enum_values().flatten() {
+                if cancel.load(Ordering::Relaxed) {
+                    break;
+                }
+                let (val_name, _) = item;
+                if let Some(exe_path) = extract_mui_path(&val_name) {
+                    if !Path::new(&exe_path).exists() {
+                        let fname = Path::new(&exe_path)
+                            .file_name()
+                            .and_then(|n| n.to_str())
+                            .unwrap_or(&exe_path)
+                            .to_string();
+                        push_issue(
+                            RegIssueKind::InvalidMuiCache,
+                            "HKCU",
+                            mui_key.to_string(),
+                            Some(val_name),
+                            format!("MUI: {}", fname),
+                            exe_path,
+                            "对应的应用程序文件已不存在".to_string(),
+                            "Referenced executable no longer exists".to_string(),
+                            true,
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    // 2. Invalid Compatibility Store & Layers
+    let compat_keys: &[(&str, HKEY, &str)] = &[
+        (
+            "HKCU",
+            HKEY_CURRENT_USER,
+            r"Software\Microsoft\Windows NT\CurrentVersion\AppCompatFlags\Layers",
+        ),
+        (
+            "HKCU",
+            HKEY_CURRENT_USER,
+            r"Software\Microsoft\Windows NT\CurrentVersion\AppCompatFlags\Compatibility Assistant\Store",
+        ),
+        (
+            "HKLM",
+            HKEY_LOCAL_MACHINE,
+            r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\AppCompatFlags\Layers",
+        ),
+    ];
+    for &(hive_name, hive, sub_key) in compat_keys {
+        if cancel.load(Ordering::Relaxed) {
+            break;
+        }
+        if let Ok(key) = RegKey::predef(hive).open_subkey_with_flags(sub_key, KEY_READ) {
+            for item in key.enum_values().flatten() {
+                if cancel.load(Ordering::Relaxed) {
+                    break;
+                }
+                let (val_name, _) = item;
+                let bytes = val_name.as_bytes();
+                if bytes.len() >= 4
+                    && bytes[0].is_ascii_alphabetic()
+                    && bytes[1] == b':'
+                    && bytes[2] == b'\\'
+                {
+                    let lower = val_name.to_ascii_lowercase();
+                    if !lower.starts_with(r"c:\windows\") && !Path::new(&val_name).exists() {
+                        let fname = Path::new(&val_name)
+                            .file_name()
+                            .and_then(|n| n.to_str())
+                            .unwrap_or(&val_name)
+                            .to_string();
+                        push_issue(
+                            RegIssueKind::InvalidCompat,
+                            hive_name,
+                            sub_key.to_string(),
+                            Some(val_name.clone()),
+                            format!("兼容性记录: {}", fname),
+                            val_name,
+                            "程序已卸载或移动，兼容性记录已失效".to_string(),
+                            "Program missing; compatibility entry is orphaned".to_string(),
+                            true,
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    // 3. Invalid Startup Entries (Run / RunOnce)
+    let run_keys: &[(&str, HKEY, &str)] = &[
+        ("HKCU", HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Run"),
+        ("HKCU", HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\RunOnce"),
+        ("HKLM", HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\Windows\CurrentVersion\Run"),
+        ("HKLM", HKEY_LOCAL_MACHINE, r"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Run"),
+    ];
+    for &(hive_name, hive, sub_key) in run_keys {
+        if cancel.load(Ordering::Relaxed) {
+            break;
+        }
+        if let Ok(key) = RegKey::predef(hive).open_subkey_with_flags(sub_key, KEY_READ) {
+            for item in key.enum_values().flatten() {
+                if cancel.load(Ordering::Relaxed) {
+                    break;
+                }
+                let (val_name, _) = item;
+                if let Ok(cmd) = key.get_value::<String, _>(&val_name) {
+                    if let Some(exe_path) = extract_local_exe_path(&cmd, &expander) {
+                        if !Path::new(&exe_path).exists() {
+                            push_issue(
+                                RegIssueKind::InvalidStartup,
+                                hive_name,
+                                sub_key.to_string(),
+                                Some(val_name.clone()),
+                                format!("启动项: {}", val_name),
+                                exe_path,
+                                "自启动指向的可执行文件已不存在".to_string(),
+                                "Startup target executable does not exist".to_string(),
+                                true,
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // 4. Invalid App Paths
+    let app_paths_keys: &[(&str, HKEY, &str)] = &[
+        ("HKCU", HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\App Paths"),
+        ("HKLM", HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths"),
+    ];
+    for &(hive_name, hive, base_key) in app_paths_keys {
+        if cancel.load(Ordering::Relaxed) {
+            break;
+        }
+        if let Ok(root) = RegKey::predef(hive).open_subkey_with_flags(base_key, KEY_READ) {
+            for sub_name in root.enum_keys().flatten() {
+                if cancel.load(Ordering::Relaxed) {
+                    break;
+                }
+                if let Ok(sub) = root.open_subkey_with_flags(&sub_name, KEY_READ) {
+                    if let Ok(default_val) = sub.get_value::<String, _>("") {
+                        if let Some(exe_path) = extract_local_exe_path(&default_val, &expander) {
+                            if !Path::new(&exe_path).exists() {
+                                push_issue(
+                                    RegIssueKind::InvalidAppPaths,
+                                    hive_name,
+                                    format!("{}\\{}", base_key, sub_name),
+                                    None,
+                                    format!("应用路径: {}", sub_name),
+                                    exe_path,
+                                    "App Paths 注册的程序路径已不存在".to_string(),
+                                    "Registered App Path executable is missing".to_string(),
+                                    true,
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // 5. Invalid Uninstall Entries
+    let uninstall_keys: &[(&str, HKEY, &str)] = &[
+        ("HKCU", HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Uninstall"),
+        ("HKLM", HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall"),
+        ("HKLM", HKEY_LOCAL_MACHINE, r"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall"),
+    ];
+    for &(hive_name, hive, base_key) in uninstall_keys {
+        if cancel.load(Ordering::Relaxed) {
+            break;
+        }
+        if let Ok(root) = RegKey::predef(hive).open_subkey_with_flags(base_key, KEY_READ) {
+            for sub_name in root.enum_keys().flatten() {
+                if cancel.load(Ordering::Relaxed) {
+                    break;
+                }
+                let Ok(sub) = root.open_subkey_with_flags(&sub_name, KEY_READ) else {
+                    continue;
+                };
+                // Skip Windows system components
+                if sub.get_value::<u32, _>("SystemComponent").unwrap_or(0) == 1 {
+                    continue;
+                }
+                let display_name: String = sub
+                    .get_value::<String, _>("DisplayName")
+                    .unwrap_or_else(|_| sub_name.clone());
+                let uninstall_str: String = sub.get_value("UninstallString").unwrap_or_default();
+                let install_loc: String = sub.get_value("InstallLocation").unwrap_or_default();
+
+                // Check UninstallString first (skip MSI installers)
+                if let Some(uninst_exe) = extract_local_exe_path(&uninstall_str, &expander) {
+                    let loc_exists = !install_loc.trim().is_empty()
+                        && Path::new(install_loc.trim().trim_matches('"')).exists();
+                    if !Path::new(&uninst_exe).exists() && !loc_exists {
+                        push_issue(
+                            RegIssueKind::InvalidUninstall,
+                            hive_name,
+                            format!("{}\\{}", base_key, sub_name),
+                            None,
+                            display_name,
+                            uninst_exe,
+                            "卸载程序与安装目录均已不存在".to_string(),
+                            "Uninstaller and install directory no longer exist".to_string(),
+                            true,
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    // 6. Invalid SharedDLLs (HKLM)
+    if !cancel.load(Ordering::Relaxed) {
+        let dll_key = r"SOFTWARE\Microsoft\Windows\CurrentVersion\SharedDLLs";
+        if let Ok(key) = RegKey::predef(HKEY_LOCAL_MACHINE).open_subkey_with_flags(dll_key, KEY_READ) {
+            for item in key.enum_values().flatten() {
+                if cancel.load(Ordering::Relaxed) {
+                    break;
+                }
+                let (val_name, _) = item;
+                let bytes = val_name.as_bytes();
+                if bytes.len() >= 4
+                    && bytes[0].is_ascii_alphabetic()
+                    && bytes[1] == b':'
+                    && bytes[2] == b'\\'
+                {
+                    let lower = val_name.to_ascii_lowercase();
+                    if !lower.starts_with(r"c:\windows\") && !Path::new(&val_name).exists() {
+                        let fname = Path::new(&val_name)
+                            .file_name()
+                            .and_then(|n| n.to_str())
+                            .unwrap_or(&val_name)
+                            .to_string();
+                        push_issue(
+                            RegIssueKind::InvalidSharedDll,
+                            "HKLM",
+                            dll_key.to_string(),
+                            Some(val_name.clone()),
+                            format!("共享 DLL: {}", fname),
+                            val_name,
+                            "共享 DLL 文件已从磁盘移除".to_string(),
+                            "Shared DLL file no longer exists on disk".to_string(),
+                            true,
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    // 7. Explorer RunMRU & TypedPaths (Optional history cleanup, unchecked by default)
+    let mru_keys: &[(&str, &str, &str)] = &[
+        (
+            r"Software\Microsoft\Windows\CurrentVersion\Explorer\RunMRU",
+            "Win+R 运行历史记录",
+            "Win+R Run Dialog History",
+        ),
+        (
+            r"Software\Microsoft\Windows\CurrentVersion\Explorer\TypedPaths",
+            "资源管理器地址栏历史",
+            "Explorer Typed Paths History",
+        ),
+    ];
+    for &(sub_key, label_zh, label_en) in mru_keys {
+        if cancel.load(Ordering::Relaxed) {
+            break;
+        }
+        if let Ok(key) = RegKey::predef(HKEY_CURRENT_USER).open_subkey_with_flags(sub_key, KEY_READ) {
+            for item in key.enum_values().flatten() {
+                let (val_name, _) = item;
+                if val_name.eq_ignore_ascii_case("MRUList") {
+                    continue;
+                }
+                let preview = key.get_value::<String, _>(&val_name).unwrap_or_default();
+                push_issue(
+                    RegIssueKind::HistoryMru,
+                    "HKCU",
+                    sub_key.to_string(),
+                    Some(val_name.clone()),
+                    format!("{}: {}", label_zh, val_name),
+                    preview,
+                    format!("可选清理：{}", label_zh),
+                    format!("Optional privacy cleanup: {}", label_en),
+                    false,
+                );
+            }
+        }
+    }
+
+    out
+}
+
+#[cfg(not(windows))]
+pub fn scan_registry_issues(_cancel: &AtomicBool) -> Vec<RegIssue> {
+    Vec::new()
+}
+
+/// Cleans the selected registry issues, saving a human-readable backup log first.
+pub fn clean_registry_issues(issues: &[RegIssue]) -> RegCleanSummary {
+    let mut summary = RegCleanSummary::default();
+    if issues.is_empty() {
+        return summary;
+    }
+
+    // Write automatic backup manifest before deleting anything
+    let backup_dir = crate::app_data_dir().join("reg_backups");
+    if std::fs::create_dir_all(&backup_dir).is_ok() {
+        let ts = chrono::Local::now().format("%Y%m%d_%H%M%S");
+        let backup_file = backup_dir.join(format!("reg_backup_{}.txt", ts));
+        let mut content = format!(
+            "# WCleaner Registry Clean Backup ({})\n# Items: {}\n\n",
+            chrono::Local::now().format("%Y-%m-%d %H:%M:%S"),
+            issues.len()
+        );
+        for item in issues {
+            content.push_str(&format!(
+                "[{}]\nPath: {}\nName: {}\nTarget: {}\nReason: {}\n\n",
+                item.kind.badge(),
+                item.full_reg_path(),
+                item.display_name,
+                item.target_path,
+                item.reason_zh
+            ));
+        }
+        if std::fs::write(&backup_file, content).is_ok() {
+            summary.backup_path = Some(backup_file);
+        }
+    }
+
+    for item in issues {
+        let full_key = format!("{}\\{}", item.hive, item.sub_key);
+        let res = match &item.value_name {
+            Some(val) => crate::registry::delete_value(&full_key, val),
+            None => crate::registry::delete_key_tree(&full_key),
+        };
+        match res {
+            Ok(()) => summary.deleted_count += 1,
+            Err(e) => {
+                summary.failed_count += 1;
+                summary
+                    .errors
+                    .push(format!("{}: {}", item.full_reg_path(), e));
+            }
+        }
+    }
+
+    summary
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn extracts_quoted_and_unquoted_paths() {
+        let exp = PathExpander::new();
+        assert_eq!(
+            extract_local_exe_path(r#""C:\Program Files\Demo\app.exe" --silent"#, &exp),
+            Some(r"C:\Program Files\Demo\app.exe".to_string())
+        );
+        assert_eq!(
+            extract_local_exe_path(r"D:\Tools\helper.exe /minimized", &exp),
+            Some(r"D:\Tools\helper.exe".to_string())
+        );
+        assert_eq!(
+            extract_local_exe_path(r"C:\Windows\System32\msiexec.exe /X {1234}", &exp),
+            None
+        );
+    }
+
+    #[test]
+    fn extracts_mui_paths_safely() {
+        assert_eq!(
+            extract_mui_path(r"D:\Apps\OldApp\old.exe.FriendlyAppName"),
+            Some(r"D:\Apps\OldApp\old.exe".to_string())
+        );
+        assert_eq!(
+            extract_mui_path(r"C:\Windows\explorer.exe.FriendlyAppName"),
+            None
+        );
+        assert_eq!(extract_mui_path("LangID"), None);
+    }
+}
