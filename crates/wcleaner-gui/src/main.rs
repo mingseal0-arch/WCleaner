@@ -2516,25 +2516,22 @@ impl WCleanerApp {
             .fill(pal.bg_surface)
             .inner_margin(Margin::symmetric(14.0, 8.0))
             .show(ui, |ui| {
-                let labels: &[&str] = if lang == Lang::ZhCn {
-                    &["全部", "失效残留", "启动与卸载", "历史记录"]
+                let opts: &[(RegFilter, &str)] = if lang == Lang::ZhCn {
+                    &[
+                        (RegFilter::All, "全部"),
+                        (RegFilter::Orphaned, "失效残留"),
+                        (RegFilter::StartupUninstall, "启动与卸载"),
+                        (RegFilter::History, "历史记录"),
+                    ]
                 } else {
-                    &["All", "Orphaned", "Startup/Uninst", "History"]
+                    &[
+                        (RegFilter::All, "All"),
+                        (RegFilter::Orphaned, "Orphaned"),
+                        (RegFilter::StartupUninstall, "Startup/Uninst"),
+                        (RegFilter::History, "History"),
+                    ]
                 };
-                let cur = match self.reg_filter {
-                    RegFilter::All => 0,
-                    RegFilter::Orphaned => 1,
-                    RegFilter::StartupUninstall => 2,
-                    RegFilter::History => 3,
-                };
-                if let Some(next) = segmented_pills(ui, pal, labels, cur) {
-                    self.reg_filter = match next {
-                        0 => RegFilter::All,
-                        1 => RegFilter::Orphaned,
-                        2 => RegFilter::StartupUninstall,
-                        _ => RegFilter::History,
-                    };
-                }
+                segmented_pills(ui, pal, &mut self.reg_filter, opts);
             });
         draw_hairline(ui, pal);
 
@@ -2712,23 +2709,29 @@ impl WCleanerApp {
                         .show(ui, |ui| {
                             ui.set_min_width((ui.available_width() - 4.0).max(200.0));
                             ui.horizontal(|ui| {
-                                let (cb_rect, cb_resp) =
-                                    ui.allocate_exact_size(Vec2::splat(18.0), Sense::click());
-                                draw_vector_checkbox(ui.painter(), cb_rect, pal, is_sel);
-                                if cb_resp.clicked() {
+                                let cb_resp = ui
+                                    .scope(|ui| {
+                                        draw_vector_checkbox(ui, pal, is_sel);
+                                    })
+                                    .response
+                                    .interact(Sense::click());
+                                draw_square_tag(ui, item.kind.badge(), tag_col);
+                                let title_resp = ui.add(
+                                    egui::Label::new(
+                                        egui::RichText::new(&item.display_name)
+                                            .size(13.0)
+                                            .strong()
+                                            .color(pal.text_primary),
+                                    )
+                                    .sense(Sense::click()),
+                                );
+                                if cb_resp.clicked() || title_resp.clicked() {
                                     if is_sel {
                                         self.reg_selected.remove(&item.id);
                                     } else {
                                         self.reg_selected.insert(item.id.clone());
                                     }
                                 }
-                                draw_square_tag(ui, item.kind.badge(), tag_col);
-                                ui.label(
-                                    egui::RichText::new(&item.display_name)
-                                        .size(13.0)
-                                        .strong()
-                                        .color(pal.text_primary),
-                                );
                                 ui.with_layout(
                                     egui::Layout::right_to_left(egui::Align::Center),
                                     |ui| {
