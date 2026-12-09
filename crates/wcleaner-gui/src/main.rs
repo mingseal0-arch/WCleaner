@@ -1727,9 +1727,7 @@ impl WCleanerApp {
                 let mode_ok = match self.cleaner_filter {
                     CleanerFilter::DefaultClean => e.warning.is_none(),
                     CleanerFilter::CustomSelect => true,
-                    CleanerFilter::ChineseApps => {
-                        cat.key == "国产常用软件" || e.source_file.eq_ignore_ascii_case("winapp_cn.ini")
-                    }
+                    CleanerFilter::ChineseApps => cat.key == "国产常用软件",
                     CleanerFilter::SystemBrowser => matches!(
                         cat.key.as_str(),
                         "Windows"
@@ -2461,7 +2459,22 @@ impl WCleanerApp {
                 .collect();
 
             if visible.is_empty() {
-                render_empty_state(ui, pal, s.ai_empty_hint);
+                if !self.ai_items.is_empty() && self.ai_filter != AiFilter::All {
+                    let hint = if lang == Lang::ZhCn {
+                        format!(
+                            "当前分类下暂无命中项（共检测到 {} 项缓存，可切换至“全部”查看）",
+                            self.ai_items.len()
+                        )
+                    } else {
+                        format!(
+                            "No items in this category ({} total found — switch to 'All' to view)",
+                            self.ai_items.len()
+                        )
+                    };
+                    render_empty_state(ui, pal, &hint);
+                } else {
+                    render_empty_state(ui, pal, s.ai_empty_hint);
+                }
                 return;
             }
 
@@ -2640,7 +2653,7 @@ impl WCleanerApp {
         let lang = self.settings.language;
 
         egui::Frame::none()
-            .fill(pal.bg_surface)
+            .fill(pal.bg_page)
             .inner_margin(Margin::symmetric(14.0, 8.0))
             .show(ui, |ui| {
                 let opts: &[(RegFilter, &str)] = if lang == Lang::ZhCn {
@@ -2694,7 +2707,7 @@ impl WCleanerApp {
 
         // Action toolbar
         egui::Frame::none()
-            .fill(pal.bg_surface)
+            .fill(pal.bg_page)
             .inner_margin(Margin::symmetric(14.0, 8.0))
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
@@ -2843,38 +2856,60 @@ impl WCleanerApp {
                         .inner_margin(Margin::symmetric(12.0, 8.0))
                         .show(ui, |ui| {
                             ui.set_min_width((ui.available_width() - 4.0).max(200.0));
-                            ui.horizontal(|ui| {
-                                let cb_resp = ui
-                                    .scope(|ui| {
-                                        draw_vector_checkbox(ui, pal, is_sel);
-                                    })
-                                    .response
-                                    .interact(Sense::click());
-                                draw_square_tag(ui, item.kind.badge(), tag_col);
-                                let title_resp = ui.add(
-                                    egui::Label::new(
-                                        egui::RichText::new(&item.display_name)
-                                            .size(13.0)
-                                            .strong()
-                                            .color(pal.text_primary),
-                                    )
-                                    .sense(Sense::click()),
-                                );
-                                if cb_resp.clicked() || title_resp.clicked() {
-                                    if is_sel {
-                                        self.reg_selected.remove(&item.id);
-                                    } else {
-                                        self.reg_selected.insert(item.id.clone());
-                                    }
+                            let row_w = ui.available_width();
+                            let (hdr_rect, _) =
+                                ui.allocate_exact_size(Vec2::new(row_w, 24.0), Sense::hover());
+                            let right_w = 152.0_f32.min(row_w * 0.42);
+                            let left_rect = Rect::from_min_max(
+                                hdr_rect.left_top(),
+                                Pos2::new(
+                                    (hdr_rect.right() - right_w - 6.0)
+                                        .max(hdr_rect.left() + 100.0),
+                                    hdr_rect.bottom(),
+                                ),
+                            );
+                            let right_rect = Rect::from_min_max(
+                                Pos2::new(hdr_rect.right() - right_w, hdr_rect.top()),
+                                hdr_rect.right_bottom(),
+                            );
+
+                            let mut left_ui = ui.new_child(
+                                egui::UiBuilder::new()
+                                    .max_rect(left_rect)
+                                    .layout(egui::Layout::left_to_right(egui::Align::Center)),
+                            );
+                            let cb_resp = left_ui
+                                .scope(|ui| {
+                                    draw_vector_checkbox(ui, pal, is_sel);
+                                })
+                                .response
+                                .interact(Sense::click());
+                            draw_square_tag(&mut left_ui, item.kind.badge(), tag_col);
+                            let title_resp = left_ui.add(
+                                egui::Label::new(
+                                    egui::RichText::new(&item.display_name)
+                                        .size(13.0)
+                                        .strong()
+                                        .color(pal.text_primary),
+                                )
+                                .truncate()
+                                .sense(Sense::click()),
+                            );
+                            if cb_resp.clicked() || title_resp.clicked() {
+                                if is_sel {
+                                    self.reg_selected.remove(&item.id);
+                                } else {
+                                    self.reg_selected.insert(item.id.clone());
                                 }
-                                ui.with_layout(
-                                    egui::Layout::right_to_left(egui::Align::Center),
-                                    |ui| {
-                                        draw_subtle_tag(ui, pal, &item.hive);
-                                        draw_subtle_tag(ui, pal, item.kind.label(lang));
-                                    },
-                                );
-                            });
+                            }
+
+                            let mut right_ui = ui.new_child(
+                                egui::UiBuilder::new()
+                                    .max_rect(right_rect)
+                                    .layout(egui::Layout::right_to_left(egui::Align::Center)),
+                            );
+                            draw_subtle_tag(&mut right_ui, pal, &item.hive);
+                            draw_subtle_tag(&mut right_ui, pal, item.kind.label(lang));
                             ui.add_space(3.0);
                             ui.add(
                                 egui::Label::new(
@@ -3461,6 +3496,53 @@ impl eframe::App for WCleanerApp {
         self.poll_worker();
         if self.busy || self.folder_rx.is_some() {
             ctx.request_repaint();
+        }
+
+        // Drag-and-drop folders directly onto Duplicates or AI Cache tabs
+        let dropped: Vec<PathBuf> = ctx.input(|i| {
+            i.raw
+                .dropped_files
+                .iter()
+                .filter_map(|f| f.path.clone())
+                .filter(|p| p.is_dir())
+                .collect()
+        });
+        if !dropped.is_empty() {
+            let lang = self.settings.language;
+            match self.tab {
+                ActiveTab::Duplicates => {
+                    let mut added = 0usize;
+                    for dir in dropped {
+                        if !self.dup_options.roots.contains(&dir) {
+                            self.dup_options.roots.push(dir);
+                            added += 1;
+                        }
+                    }
+                    if added > 0 {
+                        self.toast = Some((
+                            if lang == Lang::ZhCn {
+                                format!("已拖入添加 {} 个扫描目录", added)
+                            } else {
+                                format!("Added {} dropped folder(s)", added)
+                            },
+                            ToastKind::Info,
+                        ));
+                    }
+                }
+                ActiveTab::AiCache => {
+                    let mut added = 0usize;
+                    for dir in dropped {
+                        if !self.ai_project_roots.contains(&dir) {
+                            self.ai_project_roots.push(dir);
+                            added += 1;
+                        }
+                    }
+                    if added > 0 && !self.busy {
+                        self.start_scan_ai_cache();
+                    }
+                }
+                _ => {}
+            }
         }
 
         let pal = Palette::for_ctx(ctx);
