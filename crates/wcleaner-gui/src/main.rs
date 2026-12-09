@@ -5,7 +5,7 @@ mod theme;
 use eframe::egui::{self, Color32, Margin, Pos2, Rect, Rounding, Sense, Stroke, Vec2, ViewportCommand};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver};
 use std::sync::Arc;
 use theme::{
@@ -18,6 +18,7 @@ use wcleaner_core::ai_cache::{
 };
 use wcleaner_core::category::{localize_category, resolve_category};
 use wcleaner_core::detector::DetectionService;
+use wcleaner_core::disk_analyzer::{analyze_disk, list_available_drives, DiskNode};
 use wcleaner_core::duplicates::{
     delete_paths, scan_duplicates, smart_select_duplicates, DeleteMode, DeleteSummary,
     DuplicateGroup, DuplicateReason, DuplicateScanOptions,
@@ -44,6 +45,7 @@ enum ActiveTab {
     Cleaner,
     Duplicates,
     AiCache,
+    Disk,
     Registry,
     Tweaks,
     Custom,
@@ -94,6 +96,7 @@ enum TweakFilter {
 enum FolderPickTarget {
     Duplicates,
     AiProject,
+    DiskAnalyze,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -154,6 +157,7 @@ enum WorkerEvent {
         summary: RegCleanSummary,
         cleaned_ids: Vec<String>,
     },
+    DiskAnalyzed(Option<DiskNode>),
 }
 
 struct WCleanerApp {
@@ -195,6 +199,15 @@ struct WCleanerApp {
     reg_selected: HashSet<String>,
     reg_scanned_once: bool,
 
+    // Disk Space Analyzer state
+    disk_drives: Vec<PathBuf>,
+    disk_target: PathBuf,
+    disk_tree: Option<DiskNode>,
+    disk_nav_path: Vec<usize>,
+    disk_progress_files: Arc<AtomicU64>,
+    disk_progress_bytes: Arc<AtomicU64>,
+    disk_only_dirs: bool,
+
     // Tweaks state
     tweak_filter: TweakFilter,
     tweak_db: TweakDatabase,
@@ -234,6 +247,11 @@ impl WCleanerApp {
 
         let tweak_db = TweakDatabase::load_default();
         let custom_files = list_custom_files();
+        let disk_drives = list_available_drives();
+        let disk_target = disk_drives
+            .first()
+            .cloned()
+            .unwrap_or_else(|| PathBuf::from(r"C:\"));
 
         let mut app = Self {
             tab: ActiveTab::Cleaner,
@@ -265,6 +283,13 @@ impl WCleanerApp {
             reg_issues: Vec::new(),
             reg_selected: HashSet::new(),
             reg_scanned_once: false,
+            disk_drives,
+            disk_target,
+            disk_tree: None,
+            disk_nav_path: Vec::new(),
+            disk_progress_files: Arc::new(AtomicU64::new(0)),
+            disk_progress_bytes: Arc::new(AtomicU64::new(0)),
+            disk_only_dirs: false,
             tweak_filter: TweakFilter::All,
             tweak_db,
             tweak_states: HashMap::new(),
@@ -308,8 +333,10 @@ impl WCleanerApp {
         let title = match (lang, target) {
             (Lang::ZhCn, FolderPickTarget::Duplicates) => "选择重复文件扫描目录",
             (Lang::ZhCn, FolderPickTarget::AiProject) => "选择代码项目目录",
+            (Lang::ZhCn, FolderPickTarget::DiskAnalyze) => "选择要分析空间占用的目录",
             (Lang::EnUs, FolderPickTarget::Duplicates) => "Select Folder to Scan for Duplicates",
             (Lang::EnUs, FolderPickTarget::AiProject) => "Select Project Directory",
+            (Lang::EnUs, FolderPickTarget::DiskAnalyze) => "Select Directory to Analyze",
         }
         .to_string();
 
@@ -789,6 +816,42 @@ impl WCleanerApp {
         });
     }
 
+    fn start_analyze_disk(&mut self) {
+        if !self.disk_target.is_dir() {
+            let lang = self.settings.language;
+            self.toast = Some((
+                if lang == Lang::ZhCn {
+                    format!("目标路径不存在：{}", self.disk_target.display())
+                } else {
+                    format!("Target path not found: {}", self.disk_target.display())
+                },
+                ToastKind::Warning,
+            ));
+            return;
+        }
+        self.busy = true;
+        self.toast = None;
+        self.disk_nav_path.clear();
+        self.disk_progress_files.store(0, Ordering::Relaxed);
+        self.disk_progress_bytes.store(0, Ordering::Relaxed);
+        self.cancel_flag.store(true, Ordering::Relaxed);
+        self.cancel_flag = Arc::new(AtomicBool::new(false));
+
+        let target = self.disk_target.clone();
+        let cancel = self.cancel_flag.clone();
+        let pf = self.disk_progress_files.clone();
+        let pb = self.disk_progress_bytes.clone();
+        let (tx, rx) = mpsc::channel();
+        let ctx = self.egui_ctx.clone();
+        self.rx = Some(rx);
+
+        std::thread::spawn(move || {
+            let node = analyze_disk(&target, &cancel, &pf, &pb);
+            let _ = tx.send(WorkerEvent::DiskAnalyzed(node));
+            ctx.request_repaint();
+        });
+    }
+
     fn poll_worker(&mut self) {
         // 1. Poll isolated STA native folder picker
         if let Some((target, rx)) = &self.folder_rx {
@@ -826,6 +889,12 @@ impl WCleanerApp {
                                         ToastKind::Info,
                                     ));
                                 }
+                            }
+                        }
+                        FolderPickTarget::DiskAnalyze => {
+                            self.disk_target = dir;
+                            if !self.busy {
+                                self.start_analyze_disk();
                             }
                         }
                     }
@@ -1241,6 +1310,39 @@ impl WCleanerApp {
                         },
                     ));
                 }
+                WorkerEvent::DiskAnalyzed(node) => {
+                    self.disk_nav_path.clear();
+                    if let Some(root) = node {
+                        let msg = if lang == Lang::ZhCn {
+                            format!(
+                                "磁盘分析完成：{} 共占用 {}（{} 个文件 · {} 个文件夹），双击文件夹可逐级进入",
+                                root.path.display(),
+                                format_bytes(root.size),
+                                root.file_count,
+                                root.dir_count
+                            )
+                        } else {
+                            format!(
+                                "Analysis complete: {} ({} · {} files · {} folders)",
+                                root.path.display(),
+                                format_bytes(root.size),
+                                root.file_count,
+                                root.dir_count
+                            )
+                        };
+                        self.disk_tree = Some(root);
+                        self.toast = Some((msg, ToastKind::Success));
+                    } else {
+                        self.toast = Some((
+                            if lang == Lang::ZhCn {
+                                "磁盘分析已取消或无权访问该目录".to_string()
+                            } else {
+                                "Disk analysis cancelled or access denied.".to_string()
+                            },
+                            ToastKind::Warning,
+                        ));
+                    }
+                }
             }
         }
     }
@@ -1580,6 +1682,43 @@ impl WCleanerApp {
                     )
                 }
             }
+            ActiveTab::Disk => {
+                if self.busy {
+                    let files = self.disk_progress_files.load(Ordering::Relaxed);
+                    let bytes = self.disk_progress_bytes.load(Ordering::Relaxed);
+                    (
+                        if lang == Lang::ZhCn {
+                            format!("正在分析 {}…", self.disk_target.display())
+                        } else {
+                            format!("Analyzing {}…", self.disk_target.display())
+                        },
+                        format!("已扫描 {} 个文件", files),
+                        format_bytes(bytes),
+                        Some(VecIcon::Ban),
+                        if lang == Lang::ZhCn { "取消" } else { "Cancel" }.to_string(),
+                        0u8,
+                    )
+                } else if let Some(tree) = &self.disk_tree {
+                    let cur = tree.resolve_by_indices(&self.disk_nav_path);
+                    (
+                        format!("{} · {}", cur.name, format_bytes(cur.size)),
+                        format!("{} 个文件夹", cur.dir_count),
+                        format!("{} 个文件", cur.file_count),
+                        None,
+                        if lang == Lang::ZhCn { "重新分析" } else { "Rescan" }.to_string(),
+                        8u8,
+                    )
+                } else {
+                    (
+                        if lang == Lang::ZhCn { "磁盘结构分析" } else { "Disk Analyzer" }.to_string(),
+                        self.disk_target.display().to_string(),
+                        if lang == Lang::ZhCn { "按大小排序 · 双击下钻" } else { "Sorted by size" }.to_string(),
+                        None,
+                        if lang == Lang::ZhCn { "开始分析" } else { "Analyze" }.to_string(),
+                        8u8,
+                    )
+                }
+            }
             _ => return,
         };
 
@@ -1634,6 +1773,7 @@ impl WCleanerApp {
                                 5 => self.start_check_tweaks(false),
                                 6 => self.start_scan_registry(),
                                 7 => self.start_clean_registry(),
+                                8 => self.start_analyze_disk(),
                                 _ => {}
                             }
                         }
@@ -1666,6 +1806,7 @@ impl WCleanerApp {
                         (ActiveTab::Cleaner, VecIcon::Shield, if lang == Lang::ZhCn { "清理" } else { "Clean" }),
                         (ActiveTab::Duplicates, VecIcon::Layers, if lang == Lang::ZhCn { "重复" } else { "Dups" }),
                         (ActiveTab::AiCache, VecIcon::Spark, if lang == Lang::ZhCn { "AI缓存" } else { "AI" }),
+                        (ActiveTab::Disk, VecIcon::Folder, if lang == Lang::ZhCn { "磁盘" } else { "Disk" }),
                         (ActiveTab::Registry, VecIcon::FileDoc, if lang == Lang::ZhCn { "注册表" } else { "Reg" }),
                         (ActiveTab::Tweaks, VecIcon::Wrench, if lang == Lang::ZhCn { "优化" } else { "Tweaks" }),
                     ];
@@ -1686,7 +1827,7 @@ impl WCleanerApp {
                                         egui::FontId::proportional(13.0),
                                         col,
                                     );
-                                    let w = galley.size().x + 32.0;
+                                    let w = galley.size().x + 26.0;
                                     let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, 32.0), Sense::click());
 
                                     let rounding = if idx == 0 {
@@ -1711,12 +1852,12 @@ impl WCleanerApp {
                                     }
 
                                     let ic_rect = Rect::from_center_size(
-                                        Pos2::new(rect.left() + 16.0, rect.center().y),
-                                        Vec2::splat(13.0),
+                                        Pos2::new(rect.left() + 13.0, rect.center().y),
+                                        Vec2::splat(12.5),
                                     );
                                     draw_vec_icon(ui.painter(), ic_rect, icon, col);
                                     ui.painter().galley(
-                                        Pos2::new(rect.left() + 27.0, rect.center().y - galley.size().y * 0.5),
+                                        Pos2::new(rect.left() + 22.0, rect.center().y - galley.size().y * 0.5),
                                         galley,
                                         col,
                                     );
@@ -2985,6 +3126,296 @@ impl WCleanerApp {
         });
     }
 
+    // --- Disk Space Analyzer View --------------------------------------------
+
+    fn render_disk_body(&mut self, ui: &mut egui::Ui, pal: Palette) {
+        let lang = self.settings.language;
+        let s = strings(lang);
+
+        // Drive selector + custom folder + Up button
+        egui::Frame::none()
+            .fill(pal.bg_page)
+            .inner_margin(Margin::symmetric(14.0, 8.0))
+            .show(ui, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    let drives = self.disk_drives.clone();
+                    for drv in drives {
+                        let active = self.disk_target == drv;
+                        let lbl = drv.to_string_lossy().to_string();
+                        if compact_pill_button(ui, pal, &lbl, active).clicked() && !self.busy {
+                            self.disk_target = drv;
+                            self.start_analyze_disk();
+                        }
+                    }
+
+                    if action_pill_button(
+                        ui,
+                        pal,
+                        Some((VecIcon::Folder, pal.accent)),
+                        if lang == Lang::ZhCn { "+ 目录" } else { "+ Folder" },
+                        false,
+                        false,
+                        true,
+                    )
+                    .clicked()
+                    {
+                        self.pick_folder_sync(FolderPickTarget::DiskAnalyze);
+                    }
+
+                    let filter_opts = if lang == Lang::ZhCn {
+                        [(false, "全部"), (true, "仅文件夹")]
+                    } else {
+                        [(false, "All"), (true, "Folders")]
+                    };
+                    segmented_pills(ui, pal, &mut self.disk_only_dirs, &filter_opts);
+
+                    if !self.disk_nav_path.is_empty()
+                        && action_pill_button(
+                            ui,
+                            pal,
+                            Some((VecIcon::Back, pal.text_primary)),
+                            if lang == Lang::ZhCn { "返回上级" } else { "Up" },
+                            false,
+                            false,
+                            true,
+                        )
+                        .clicked()
+                    {
+                        self.disk_nav_path.pop();
+                    }
+                });
+            });
+        draw_hairline(ui, pal);
+
+        // Breadcrumb trail
+        if let Some(tree) = self.disk_tree.clone() {
+            let mut crumbs: Vec<(String, usize)> = vec![(tree.name.clone(), 0)];
+            let mut cur_walk = &tree;
+            for (depth, &idx) in self.disk_nav_path.iter().enumerate() {
+                if let Some(next) = cur_walk.children.get(idx) {
+                    crumbs.push((next.name.clone(), depth + 1));
+                    cur_walk = next;
+                } else {
+                    break;
+                }
+            }
+            let cur_has_subdirs = cur_walk.has_subdirs();
+
+            egui::Frame::none()
+                .fill(pal.bg_surface)
+                .inner_margin(Margin::symmetric(14.0, 6.0))
+                .show(ui, |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        for (i, (label, target_len)) in crumbs.iter().enumerate() {
+                            if i > 0 {
+                                ui.label(egui::RichText::new("›").color(pal.text_muted));
+                            }
+                            let is_last = i + 1 == crumbs.len();
+                            if compact_pill_button(ui, pal, label, is_last).clicked() && !is_last {
+                                self.disk_nav_path.truncate(*target_len);
+                            }
+                        }
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            let hint = if cur_has_subdirs {
+                                if lang == Lang::ZhCn { "双击文件夹进入下级" } else { "Double-click folder" }
+                            } else if lang == Lang::ZhCn {
+                                "当前目录无子文件夹"
+                            } else {
+                                "No subfolders"
+                            };
+                            ui.label(egui::RichText::new(hint).small().color(pal.text_muted));
+                        });
+                    });
+                });
+            draw_hairline(ui, pal);
+        }
+
+        self.render_search_bar(ui, pal, s.search_placeholder);
+
+        let query = self.search_query.to_lowercase();
+        let mut drill_into: Option<usize> = None;
+
+        egui::ScrollArea::vertical()
+            .id_salt("disk_analyzer_scroll")
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                let Some(tree) = &self.disk_tree else {
+                    let msg = if self.busy {
+                        if lang == Lang::ZhCn {
+                            "正在高速并行分析磁盘目录占用情况，请稍候…"
+                        } else {
+                            "Analyzing disk space usage in parallel…"
+                        }
+                    } else if lang == Lang::ZhCn {
+                        "选择上方盘符（如 C:\\）或自定义目录后点击“开始分析”，将按空间占比从大到小排序，双击任意文件夹可逐级深入分析。"
+                    } else {
+                        "Select a drive or folder and click Analyze. Double-click any folder to drill down by size."
+                    };
+                    render_empty_state(ui, pal, msg);
+                    return;
+                };
+
+                let cur = tree.resolve_by_indices(&self.disk_nav_path);
+                let parent_size = cur.size.max(1);
+
+                let visible: Vec<(usize, &DiskNode)> = cur
+                    .children
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, c)| {
+                        let dir_ok = !self.disk_only_dirs || c.is_dir;
+                        let q_ok = query.is_empty()
+                            || c.name.to_lowercase().contains(&query)
+                            || c.path.to_string_lossy().to_lowercase().contains(&query);
+                        dir_ok && q_ok
+                    })
+                    .collect();
+
+                if visible.is_empty() {
+                    render_empty_state(
+                        ui,
+                        pal,
+                        if lang == Lang::ZhCn {
+                            "该目录下没有可显示的子项。"
+                        } else {
+                            "No items in this directory."
+                        },
+                    );
+                    return;
+                }
+
+                for (orig_idx, child) in visible {
+                    let ratio = (child.size as f64 / parent_size as f64).clamp(0.0, 1.0) as f32;
+                    let pct_text = format!("{:.1}%", ratio * 100.0);
+                    let row_w = ui.available_width();
+                    let row_h = 44.0;
+                    let (rect, resp) =
+                        ui.allocate_exact_size(Vec2::new(row_w, row_h), Sense::click());
+
+                    let bg = if resp.hovered() {
+                        pal.bg_row_hover
+                    } else {
+                        pal.bg_page
+                    };
+                    ui.painter().rect_filled(rect, Rounding::ZERO, bg);
+
+                    // Visual percentage bar along bottom edge / subtle fill
+                    if ratio > 0.002 {
+                        let bar_w = (rect.width() * ratio).max(3.0);
+                        let fill_col = if child.is_dir {
+                            Color32::from_rgba_unmultiplied(pal.accent.r(), pal.accent.g(), pal.accent.b(), 20)
+                        } else {
+                            Color32::from_rgba_unmultiplied(pal.orange.r(), pal.orange.g(), pal.orange.b(), 18)
+                        };
+                        ui.painter().rect_filled(
+                            Rect::from_min_size(rect.left_top(), Vec2::new(bar_w, row_h)),
+                            Rounding::ZERO,
+                            fill_col,
+                        );
+                        let accent_line = if child.is_dir { pal.accent } else { pal.orange };
+                        ui.painter().rect_filled(
+                            Rect::from_min_size(
+                                Pos2::new(rect.left(), rect.bottom() - 2.5),
+                                Vec2::new(bar_w, 2.5),
+                            ),
+                            Rounding::ZERO,
+                            accent_line,
+                        );
+                    }
+
+                    ui.painter().line_segment(
+                        [Pos2::new(rect.left(), rect.bottom()), Pos2::new(rect.right(), rect.bottom())],
+                        Stroke::new(1.0_f32, pal.border_light),
+                    );
+
+                    let inner = Rect::from_min_max(
+                        Pos2::new(rect.left() + 14.0, rect.top()),
+                        Pos2::new((rect.right() - 16.0).max(rect.left() + 80.0), rect.bottom()),
+                    );
+                    let right_w = 216.0_f32.min(inner.width() * 0.48);
+                    let left_rect = Rect::from_min_max(
+                        inner.left_top(),
+                        Pos2::new(
+                            (inner.right() - right_w - 8.0).max(inner.left() + 80.0),
+                            inner.bottom(),
+                        ),
+                    );
+                    let right_rect = Rect::from_min_max(
+                        Pos2::new(inner.right() - right_w, inner.top()),
+                        inner.right_bottom(),
+                    );
+
+                    let mut left_ui = ui.new_child(
+                        egui::UiBuilder::new()
+                            .max_rect(left_rect)
+                            .layout(egui::Layout::left_to_right(egui::Align::Center)),
+                    );
+                    left_ui.spacing_mut().item_spacing.x = 8.0;
+                    if child.is_dir {
+                        draw_square_tag(&mut left_ui, "DIR", pal.accent);
+                    } else {
+                        draw_square_tag(&mut left_ui, "FILE", pal.text_muted);
+                    }
+                    left_ui.add(
+                        egui::Label::new(
+                            egui::RichText::new(&child.name)
+                                .size(13.2)
+                                .strong()
+                                .color(pal.text_primary),
+                        )
+                        .truncate(),
+                    );
+                    if child.is_dir && child.has_subdirs() {
+                        left_ui.label(
+                            egui::RichText::new("›")
+                                .size(14.0)
+                                .color(pal.text_muted),
+                        );
+                    }
+
+                    let mut right_ui = ui.new_child(
+                        egui::UiBuilder::new()
+                            .max_rect(right_rect)
+                            .layout(egui::Layout::right_to_left(egui::Align::Center)),
+                    );
+                    let path_str = child.path.to_string_lossy().to_string();
+                    if compact_pill_button(
+                        &mut right_ui,
+                        pal,
+                        if lang == Lang::ZhCn { "打开目录" } else { "Open" },
+                        false,
+                    )
+                    .on_hover_text(&path_str)
+                    .clicked()
+                    {
+                        if child.is_dir {
+                            open_folder_in_explorer(&child.path);
+                        } else {
+                            open_file_in_explorer(&path_str);
+                        }
+                    }
+                    right_ui.add_space(6.0);
+                    right_ui.label(
+                        egui::RichText::new(format_bytes(child.size))
+                            .size(12.5)
+                            .strong()
+                            .color(pal.green),
+                    );
+                    right_ui.add_space(6.0);
+                    draw_subtle_tag(&mut right_ui, pal, &pct_text);
+
+                    if resp.double_clicked() && child.is_dir && !child.children.is_empty() {
+                        drill_into = Some(orig_idx);
+                    }
+                }
+            });
+
+        if let Some(idx) = drill_into {
+            self.disk_nav_path.push(idx);
+            self.search_query.clear();
+        }
+    }
+
     // --- Registry Cleaner View -----------------------------------------------
 
     fn render_registry_body(&mut self, ui: &mut egui::Ui, pal: Palette) {
@@ -4210,6 +4641,7 @@ impl eframe::App for WCleanerApp {
                     ActiveTab::Cleaner => self.render_cleaner_body(ui, pal),
                     ActiveTab::Duplicates => self.render_duplicates_body(ui, pal),
                     ActiveTab::AiCache => self.render_ai_cache_body(ui, pal),
+                    ActiveTab::Disk => self.render_disk_body(ui, pal),
                     ActiveTab::Registry => self.render_registry_body(ui, pal),
                     ActiveTab::Tweaks => self.render_tweaks_body(ui, pal),
                     ActiveTab::Custom => self.render_custom_view(ui, pal),

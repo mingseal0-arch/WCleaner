@@ -1,6 +1,7 @@
 pub mod ai_cache;
 pub mod category;
 pub mod detector;
+pub mod disk_analyzer;
 pub mod duplicates;
 pub mod i18n;
 pub mod models;
