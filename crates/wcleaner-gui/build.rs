@@ -10,7 +10,7 @@ fn main() {
             .set("LegalCopyright", "Copyright (c) 2026 WCleaner Contributors")
             .set_manifest_file("app.manifest");
 
-        let icon_path = "../../FluentCleaner/Assets/AppIcon.ico";
+        let icon_path = "assets/AppIcon.ico";
         if std::path::Path::new(icon_path).exists() {
             res.set_icon(icon_path);
         }

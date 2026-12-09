@@ -1548,8 +1548,6 @@ impl WCleanerApp {
                     return;
                 }
 
-                let mut excluded_file: Option<(String, String)> = None;
-
                 for r in &self.scan_results {
                     if !query.is_empty() && !r.entry_name.to_lowercase().contains(&query) {
                         continue;
@@ -1580,66 +1578,64 @@ impl WCleanerApp {
                             .stroke(Stroke::new(1.0_f32, pal.border_light))
                             .rounding(Rounding::same(8.0))
                             .outer_margin(Margin::symmetric(10.0, 4.0))
-                            .inner_margin(Margin {
-                                left: 12.0,
-                                right: 14.0,
-                                top: 6.0,
-                                bottom: 6.0,
-                            })
+                            .inner_margin(Margin::symmetric(12.0, 6.0))
                             .show(ui, |ui| {
                                 for f in r.files.iter().take(60) {
                                     let mut checked = self.scan_selected_files.contains(&f.path);
-                                    ui.horizontal(|ui| {
-                                        let total_w = ui.available_width();
-                                        let right_w = 116.0;
-                                        let left_w = (total_w - right_w - 8.0).max(140.0);
+                                    let row_w = ui.available_width();
+                                    let (row_rect, _) =
+                                        ui.allocate_exact_size(Vec2::new(row_w, 28.0), Sense::hover());
 
-                                        ui.allocate_ui_with_layout(
-                                            Vec2::new(left_w, 24.0),
-                                            egui::Layout::left_to_right(egui::Align::Center),
-                                            |ui| {
-                                                let short_path = truncate_middle(&f.path, 46);
-                                                if vector_checkbox_row(ui, pal, &mut checked, &short_path) {
-                                                    if checked {
-                                                        self.scan_selected_files.insert(f.path.clone());
-                                                    } else {
-                                                        self.scan_selected_files.remove(&f.path);
-                                                    }
-                                                }
-                                            },
-                                        )
-                                        .response
-                                        .on_hover_text(&f.path);
+                                    let right_w = 148.0_f32.min(row_w * 0.40);
+                                    let left_rect = Rect::from_min_max(
+                                        row_rect.left_top(),
+                                        Pos2::new(
+                                            (row_rect.right() - right_w - 8.0)
+                                                .max(row_rect.left() + 80.0),
+                                            row_rect.bottom(),
+                                        ),
+                                    );
+                                    let right_rect = Rect::from_min_max(
+                                        Pos2::new(row_rect.right() - right_w, row_rect.top()),
+                                        row_rect.right_bottom(),
+                                    );
 
-                                        ui.allocate_ui_with_layout(
-                                            Vec2::new(right_w, 24.0),
-                                            egui::Layout::right_to_left(egui::Align::Center),
-                                            |ui| {
-                                                if compact_pill_button(
-                                                    ui,
-                                                    pal,
-                                                    if lang == Lang::ZhCn { "排除" } else { "Exclude" },
-                                                    false,
-                                                )
-                                                .on_hover_text(if lang == Lang::ZhCn {
-                                                    "加入全局排除并从本次清理列表中移除"
-                                                } else {
-                                                    "Exclude permanently and remove from this scan"
-                                                })
-                                                .clicked()
-                                                {
-                                                    excluded_file =
-                                                        Some((r.entry_name.clone(), f.path.clone()));
-                                                }
-                                                ui.add_space(4.0);
-                                                ui.label(
-                                                    egui::RichText::new(format_bytes(f.size))
-                                                        .small()
-                                                        .color(pal.text_muted),
-                                                );
-                                            },
-                                        );
-                                    });
+                                    let mut left_ui = ui.new_child(
+                                        egui::UiBuilder::new()
+                                            .max_rect(left_rect)
+                                            .layout(egui::Layout::left_to_right(egui::Align::Center)),
+                                    );
+                                    let short_path = truncate_middle(&f.path, 42);
+                                    if vector_checkbox_row(&mut left_ui, pal, &mut checked, &short_path) {
+                                        if checked {
+                                            self.scan_selected_files.insert(f.path.clone());
+                                        } else {
+                                            self.scan_selected_files.remove(&f.path);
+                                        }
+                                    }
+
+                                    let mut right_ui = ui.new_child(
+                                        egui::UiBuilder::new()
+                                            .max_rect(right_rect)
+                                            .layout(egui::Layout::right_to_left(egui::Align::Center)),
+                                    );
+                                    if compact_pill_button(
+                                        &mut right_ui,
+                                        pal,
+                                        if lang == Lang::ZhCn { "打开目录" } else { "Open Dir" },
+                                        false,
+                                    )
+                                    .on_hover_text(&f.path)
+                                    .clicked()
+                                    {
+                                        open_file_in_explorer(&f.path);
+                                    }
+                                    right_ui.add_space(6.0);
+                                    right_ui.label(
+                                        egui::RichText::new(format_bytes(f.size))
+                                            .small()
+                                            .color(pal.text_muted),
+                                    );
                                 }
                                 if r.files.len() > 60 {
                                     ui.label(
@@ -1653,37 +1649,6 @@ impl WCleanerApp {
                                 }
                             });
                     }
-                }
-
-                if let Some((entry_name, file_path)) = excluded_file {
-                    let rule = format!("FILE|{}", file_path);
-                    if !self.settings.global_exclusions.contains(&rule) {
-                        self.settings.global_exclusions.push(rule);
-                        let _ = self.settings.save();
-                    }
-                    let target_lower = file_path.to_ascii_lowercase();
-                    self.scan_selected_files
-                        .retain(|p| p.to_ascii_lowercase() != target_lower);
-                    for r in &mut self.scan_results {
-                        if r.entry_name == entry_name {
-                            r.files
-                                .retain(|f| f.path.to_ascii_lowercase() != target_lower);
-                            r.total_bytes = r.files.iter().map(|f| f.size).sum();
-                        }
-                    }
-                    self.scan_results.retain(|r| !r.is_empty());
-                    let short = std::path::Path::new(&file_path)
-                        .file_name()
-                        .and_then(|s| s.to_str())
-                        .unwrap_or(&file_path);
-                    self.toast = Some((
-                        if lang == Lang::ZhCn {
-                            format!("已排除并移出本次清理：{}", short)
-                        } else {
-                            format!("Excluded and removed from scan: {}", short)
-                        },
-                        ToastKind::Success,
-                    ));
                 }
             } else {
                 if filtered_indices.is_empty() {
@@ -2668,49 +2633,80 @@ impl WCleanerApp {
 
                         if !self.settings.global_exclusions.is_empty() {
                             ui.add_space(6.0);
-                            egui::ScrollArea::vertical().max_height(200.0).show(ui, |ui| {
-                                for rule in &self.settings.global_exclusions {
-                                    let checked = self.selected_exclusions.contains(rule);
-                                    egui::Frame::none()
-                                        .fill(if checked { pal.bg_row_selected } else { pal.bg_page })
-                                        .stroke(Stroke::new(1.0_f32, pal.border_light))
-                                        .rounding(Rounding::same(6.0))
-                                        .inner_margin(Margin::symmetric(10.0, 6.0))
-                                        .show(ui, |ui| {
-                                            ui.horizontal_top(|ui| {
-                                                let (cb_rect, cb_resp) =
-                                                    ui.allocate_exact_size(Vec2::splat(16.0), Sense::click());
-                                                let p = ui.painter();
-                                                if checked {
-                                                    p.rect_filled(cb_rect, Rounding::same(4.0), pal.accent);
-                                                    let c = cb_rect.center();
-                                                    let st = Stroke::new(1.8_f32, Color32::WHITE);
-                                                    p.line_segment([c + Vec2::new(-3.8, 0.2), c + Vec2::new(-1.0, 3.0)], st);
-                                                    p.line_segment([c + Vec2::new(-1.0, 3.0), c + Vec2::new(4.2, -3.0)], st);
-                                                } else {
-                                                    p.rect(cb_rect, Rounding::same(4.0), pal.bg_page, Stroke::new(1.3_f32, pal.border));
-                                                }
-                                                let text_resp = ui.add(
-                                                    egui::Label::new(
-                                                        egui::RichText::new(rule)
-                                                            .size(12.2)
-                                                            .color(pal.text_secondary),
-                                                    )
-                                                    .wrap()
-                                                    .sense(Sense::click()),
-                                                );
-                                                if cb_resp.clicked() || text_resp.clicked() {
+                            egui::ScrollArea::vertical()
+                                .id_salt("exclusions_scroll")
+                                .max_height(220.0)
+                                .auto_shrink([false, false])
+                                .scroll_bar_visibility(
+                                    egui::scroll_area::ScrollBarVisibility::AlwaysVisible,
+                                )
+                                .show(ui, |ui| {
+                                    let card_w = (ui.available_width() - 10.0).max(160.0);
+                                    for rule in &self.settings.global_exclusions {
+                                        let checked = self.selected_exclusions.contains(rule);
+                                        egui::Frame::none()
+                                            .fill(if checked {
+                                                pal.bg_row_selected
+                                            } else {
+                                                pal.bg_page
+                                            })
+                                            .stroke(Stroke::new(1.0_f32, pal.border_light))
+                                            .rounding(Rounding::same(6.0))
+                                            .inner_margin(Margin::symmetric(10.0, 6.0))
+                                            .show(ui, |ui| {
+                                                ui.set_min_width(card_w - 20.0);
+                                                ui.horizontal_top(|ui| {
+                                                    let (cb_rect, cb_resp) = ui.allocate_exact_size(
+                                                        Vec2::splat(16.0),
+                                                        Sense::click(),
+                                                    );
+                                                    let p = ui.painter();
                                                     if checked {
-                                                        self.selected_exclusions.remove(rule);
+                                                        p.rect_filled(
+                                                            cb_rect,
+                                                            Rounding::same(4.0),
+                                                            pal.accent,
+                                                        );
+                                                        let c = cb_rect.center();
+                                                        let st = Stroke::new(1.8_f32, Color32::WHITE);
+                                                        p.line_segment(
+                                                            [c + Vec2::new(-3.8, 0.2), c + Vec2::new(-1.0, 3.0)],
+                                                            st,
+                                                        );
+                                                        p.line_segment(
+                                                            [c + Vec2::new(-1.0, 3.0), c + Vec2::new(4.2, -3.0)],
+                                                            st,
+                                                        );
                                                     } else {
-                                                        self.selected_exclusions.insert(rule.clone());
+                                                        p.rect(
+                                                            cb_rect,
+                                                            Rounding::same(4.0),
+                                                            pal.bg_page,
+                                                            Stroke::new(1.3_f32, pal.border),
+                                                        );
                                                     }
-                                                }
+                                                    let text_resp = ui.add(
+                                                        egui::Label::new(
+                                                            egui::RichText::new(rule)
+                                                                .size(12.2)
+                                                                .color(pal.text_secondary),
+                                                        )
+                                                        .wrap()
+                                                        .sense(Sense::click()),
+                                                    );
+                                                    if cb_resp.clicked() || text_resp.clicked() {
+                                                        if checked {
+                                                            self.selected_exclusions.remove(rule);
+                                                        } else {
+                                                            self.selected_exclusions
+                                                                .insert(rule.clone());
+                                                        }
+                                                    }
+                                                });
                                             });
-                                        });
-                                    ui.add_space(4.0);
-                                }
-                            });
+                                        ui.add_space(4.0);
+                                    }
+                                });
                         }
                     });
 
@@ -3127,6 +3123,15 @@ fn render_empty_state(ui: &mut egui::Ui, pal: Palette, text: &str) {
                 );
             });
         });
+}
+
+fn open_file_in_explorer(path: &str) {
+    #[cfg(windows)]
+    {
+        let _ = std::process::Command::new("explorer.exe")
+            .arg(format!("/select,{}", path))
+            .spawn();
+    }
 }
 
 fn truncate_middle(s: &str, max_chars: usize) -> String {
