@@ -198,6 +198,7 @@ pub struct CleanResult {
     pub freed_bytes: u64,
     pub skipped_files: usize,
     pub skipped_bytes: u64,
+    pub permission_denied_files: usize,
 }
 
 pub fn format_bytes(bytes: u64) -> String {

@@ -170,9 +170,12 @@ impl CleaningService {
                         Ok(false) => {
                             // Already gone (NotFound) — do not count as skipped
                         }
-                        Err(_) => {
+                        Err(e) => {
                             res.skipped_files += 1;
                             res.skipped_bytes = res.skipped_bytes.saturating_add(file.size);
+                            if e.kind() == std::io::ErrorKind::PermissionDenied {
+                                res.permission_denied_files += 1;
+                            }
                         }
                     }
                 }

@@ -5,7 +5,7 @@ mod theme;
 use eframe::egui::{self, Color32, Margin, Pos2, Rect, Rounding, Sense, Stroke, Vec2, ViewportCommand};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
 use std::sync::mpsc::{self, Receiver};
 use std::sync::Arc;
 use theme::{
@@ -114,6 +114,7 @@ enum ConfirmAction {
         apps: Vec<LockingApp>,
         scans: Vec<ScanResult>,
     },
+    ElevateForClean(usize),
 }
 
 enum WorkerEvent {
@@ -126,8 +127,10 @@ enum WorkerEvent {
         freed_bytes: u64,
         deleted_items: usize,
         skipped_files: usize,
+        permission_denied_files: usize,
         skipped_entries: Vec<(String, usize)>,
         closed_apps: usize,
+        sys_cleaner_ran: bool,
     },
     DuplicatesScanned(Vec<DuplicateGroup>),
     DuplicatesDeleted {
@@ -223,13 +226,13 @@ struct WCleanerApp {
     new_exclusion_input: String,
     selected_exclusions: HashSet<String>,
 
-    // Confirmation & auxiliary tool modals
+    // Confirmation modal
     confirm_modal: Option<ConfirmAction>,
-    show_sys_tools_modal: bool,
 
     // Async worker state
     egui_ctx: egui::Context,
     busy: bool,
+    clean_stage: Arc<AtomicU8>,
     toast: Option<(String, ToastKind)>,
     cancel_flag: Arc<AtomicBool>,
     rx: Option<Receiver<WorkerEvent>>,
@@ -300,9 +303,9 @@ impl WCleanerApp {
             new_exclusion_input: String::new(),
             selected_exclusions: HashSet::new(),
             confirm_modal: None,
-            show_sys_tools_modal: false,
             egui_ctx: cc.egui_ctx.clone(),
             busy: false,
+            clean_stage: Arc::new(AtomicU8::new(0)),
             toast: None,
             cancel_flag: Arc::new(AtomicBool::new(false)),
             rx: None,
@@ -318,6 +321,7 @@ impl WCleanerApp {
     fn cancel_current_task(&mut self) {
         self.cancel_flag.store(true, Ordering::Relaxed);
         self.cancel_flag = Arc::new(AtomicBool::new(false));
+        self.clean_stage.store(0, Ordering::Relaxed);
         self.rx = None;
         self.busy = false;
         let msg = if self.settings.language == Lang::ZhCn {
@@ -519,12 +523,14 @@ impl WCleanerApp {
         apps_to_close: Option<Vec<LockingApp>>,
     ) {
         self.busy = true;
+        self.clean_stage.store(1, Ordering::Relaxed);
         self.cancel_flag.store(true, Ordering::Relaxed);
         self.cancel_flag = Arc::new(AtomicBool::new(false));
 
         let entries = self.entries.clone();
         let exclusions = self.settings.parsed_exclusions();
         let cancel = self.cancel_flag.clone();
+        let stage = self.clean_stage.clone();
         let (tx, rx) = mpsc::channel();
         let ctx = self.egui_ctx.clone();
         self.rx = Some(rx);
@@ -543,18 +549,31 @@ impl WCleanerApp {
                 .map(|c| c.deleted_files + c.deleted_reg_keys)
                 .sum();
             let skipped_files = cleaned.iter().map(|c| c.skipped_files).sum();
+            let permission_denied_files = cleaned.iter().map(|c| c.permission_denied_files).sum();
             let mut skipped_entries: Vec<(String, usize)> = cleaned
                 .iter()
                 .filter(|c| c.skipped_files > 0)
                 .map(|c| (c.entry_name.clone(), c.skipped_files))
                 .collect();
             skipped_entries.sort_by(|a, b| b.1.cmp(&a.1));
+
+            // Phase 2: Automatically invoke Windows Disk Cleanup (cleanmgr) and monitor until done/cancelled
+            let mut sys_cleaner_ran = false;
+            if !cancel.load(Ordering::Relaxed) {
+                stage.store(2, Ordering::Relaxed);
+                ctx.request_repaint();
+                sys_cleaner_ran = run_and_monitor_windows_disk_cleanup(&cancel);
+            }
+            stage.store(0, Ordering::Relaxed);
+
             let _ = tx.send(WorkerEvent::CleanFinished {
                 freed_bytes,
                 deleted_items,
                 skipped_files,
+                permission_denied_files,
                 skipped_entries,
                 closed_apps,
+                sys_cleaner_ran,
             });
             ctx.request_repaint();
         });
@@ -981,22 +1000,35 @@ impl WCleanerApp {
                     freed_bytes,
                     deleted_items,
                     skipped_files,
+                    permission_denied_files,
                     skipped_entries,
                     closed_apps,
+                    sys_cleaner_ran,
                 } => {
                     self.scan_results.clear();
                     self.scan_selected_files.clear();
                     self.expanded_scan_entry = None;
                     self.cleaner_filter = CleanerFilter::DefaultClean;
                     self.settings.record_clean(freed_bytes, deleted_items);
-                    let closed_note = if closed_apps > 0 {
-                        if lang == Lang::ZhCn {
-                            format!("（已关闭 {} 个占用程序）", closed_apps)
+                    let mut extras = Vec::new();
+                    if closed_apps > 0 {
+                        extras.push(if lang == Lang::ZhCn {
+                            format!("已关闭 {} 个占用程序", closed_apps)
                         } else {
-                            format!(" (closed {} app(s))", closed_apps)
-                        }
-                    } else {
+                            format!("closed {} app(s)", closed_apps)
+                        });
+                    }
+                    if sys_cleaner_ran {
+                        extras.push(if lang == Lang::ZhCn {
+                            "已完成系统磁盘清理".to_string()
+                        } else {
+                            "Windows Disk Cleanup completed".to_string()
+                        });
+                    }
+                    let extra_note = if extras.is_empty() {
                         String::new()
+                    } else {
+                        format!("（{}）", extras.join(" · "))
                     };
                     let msg = if lang == Lang::ZhCn {
                         if skipped_files > 0 {
@@ -1011,8 +1043,8 @@ impl WCleanerApp {
                                 format!("：{}", top.join("、"))
                             };
                             format!(
-                                "清理完成{}：删除 {} 项，释放 {}（跳过 {} 个系统或运行中进程占用的文件{}）",
-                                closed_note,
+                                "清理完成{}：删除 {} 项，释放 {}（跳过 {} 个被占用或受保护文件{}）",
+                                extra_note,
                                 deleted_items,
                                 format_bytes(freed_bytes),
                                 skipped_files,
@@ -1021,21 +1053,26 @@ impl WCleanerApp {
                         } else {
                             format!(
                                 "清理完成{}：成功删除 {} 项，共释放 {}",
-                                closed_note,
+                                extra_note,
                                 deleted_items,
                                 format_bytes(freed_bytes)
                             )
                         }
                     } else {
                         format!(
-                            "Cleaned{} {} items · Freed {} ({} locked/skipped)",
-                            closed_note,
+                            "Cleaned{} {} items · Freed {} ({} skipped)",
+                            extra_note,
                             deleted_items,
                             format_bytes(freed_bytes),
                             skipped_files
                         )
                     };
                     self.toast = Some((msg, ToastKind::Success));
+
+                    // If any files failed due to PermissionDenied and we are not elevated, prompt UAC
+                    if permission_denied_files > 0 && !is_running_as_admin() {
+                        self.confirm_modal = Some(ConfirmAction::ElevateForClean(permission_denied_files));
+                    }
                 }
                 WorkerEvent::DuplicatesScanned(groups) => {
                     let total_reclaim: u64 = groups.iter().map(|g| g.reclaimable_bytes).sum();
@@ -1469,6 +1506,25 @@ impl WCleanerApp {
                             };
                         }
 
+                        let (theme_icon, theme_tip, next_mode) = if pal.dark {
+                            (
+                                VecIcon::Sun,
+                                if lang == Lang::ZhCn { "切换亮色主题" } else { "Light Theme" },
+                                ThemeMode::Light,
+                            )
+                        } else {
+                            (
+                                VecIcon::Moon,
+                                if lang == Lang::ZhCn { "切换暗色主题" } else { "Dark Theme" },
+                                ThemeMode::Dark,
+                            )
+                        };
+                        if icon_button(ui, pal, theme_icon, false, false, theme_tip).clicked() {
+                            self.settings.theme = next_mode;
+                            let _ = self.settings.save();
+                            apply_theme(ctx, next_mode);
+                        }
+
                         let lang_label = match lang {
                             Lang::ZhCn => "中",
                             Lang::EnUs => "EN",
@@ -1519,10 +1575,22 @@ impl WCleanerApp {
                     .filter(|f| self.scan_selected_files.contains(&f.path))
                     .count();
                 if self.busy {
+                    let stage = self.clean_stage.load(Ordering::Relaxed);
+                    let (hl, sub_r) = if stage == 2 {
+                        (
+                            if lang == Lang::ZhCn { "正在运行系统磁盘清理…" } else { "Running Disk Cleanup…" },
+                            if lang == Lang::ZhCn { "完成或关闭系统清理窗口后自动继续" } else { "Waiting for cleanmgr to finish" },
+                        )
+                    } else {
+                        (
+                            if lang == Lang::ZhCn { "正在处理…" } else { "Working…" },
+                            if lang == Lang::ZhCn { "请稍候" } else { "Please wait" },
+                        )
+                    };
                     (
-                        if lang == Lang::ZhCn { "正在处理…" } else { "Working…" }.to_string(),
+                        hl.to_string(),
                         format!("已勾选 {} 项规则", self.selected_entries.len()),
-                        if lang == Lang::ZhCn { "请稍候" } else { "Please wait" }.to_string(),
+                        sub_r.to_string(),
                         Some(VecIcon::Ban),
                         if lang == Lang::ZhCn { "取消" } else { "Cancel" }.to_string(),
                         0u8,
@@ -1801,117 +1869,88 @@ impl WCleanerApp {
                     .inner_margin(Margin::symmetric(12.0, 8.0)),
             )
             .show(ctx, |ui| {
-                ui.horizontal(|ui| {
-                    let tabs = [
-                        (ActiveTab::Cleaner, VecIcon::Shield, if lang == Lang::ZhCn { "清理" } else { "Clean" }),
-                        (ActiveTab::Duplicates, VecIcon::Layers, if lang == Lang::ZhCn { "重复" } else { "Dups" }),
-                        (ActiveTab::AiCache, VecIcon::Spark, if lang == Lang::ZhCn { "AI缓存" } else { "AI" }),
-                        (ActiveTab::Disk, VecIcon::Folder, if lang == Lang::ZhCn { "磁盘" } else { "Disk" }),
-                        (ActiveTab::Registry, VecIcon::FileDoc, if lang == Lang::ZhCn { "注册表" } else { "Reg" }),
-                        (ActiveTab::Tweaks, VecIcon::Wrench, if lang == Lang::ZhCn { "优化" } else { "Tweaks" }),
-                    ];
+                let tabs = [
+                    (ActiveTab::Cleaner, VecIcon::Shield, if lang == Lang::ZhCn { "缓存清理" } else { "Clean" }),
+                    (ActiveTab::Duplicates, VecIcon::Layers, if lang == Lang::ZhCn { "重复文件" } else { "Dups" }),
+                    (ActiveTab::AiCache, VecIcon::Spark, if lang == Lang::ZhCn { "AI工具缓存" } else { "AI Cache" }),
+                    (ActiveTab::Disk, VecIcon::Folder, if lang == Lang::ZhCn { "磁盘分析" } else { "Disk" }),
+                    (ActiveTab::Registry, VecIcon::FileDoc, if lang == Lang::ZhCn { "注册表清理" } else { "Registry" }),
+                    (ActiveTab::Tweaks, VecIcon::Wrench, if lang == Lang::ZhCn { "系统优化" } else { "Tweaks" }),
+                ];
 
-                    egui::Frame::none()
-                        .fill(pal.bg_page)
-                        .stroke(Stroke::new(1.0_f32, pal.border))
-                        .rounding(Rounding::same(9.0))
-                        .inner_margin(Margin::same(0.0))
-                        .show(ui, |ui| {
-                            ui.horizontal(|ui| {
-                                ui.spacing_mut().item_spacing.x = 0.0;
-                                for (idx, &(t, icon, label)) in tabs.iter().enumerate() {
-                                    let active = self.tab == t;
-                                    let col = if active { pal.accent } else { pal.text_primary };
-                                    let galley = ui.painter().layout_no_wrap(
-                                        label.to_string(),
-                                        egui::FontId::proportional(13.0),
-                                        col,
+                let full_w = ui.available_width();
+                let seg_w = (full_w / tabs.len() as f32).max(60.0);
+
+                egui::Frame::none()
+                    .fill(pal.bg_page)
+                    .stroke(Stroke::new(1.0_f32, pal.border))
+                    .rounding(Rounding::same(9.0))
+                    .inner_margin(Margin::same(0.0))
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 0.0;
+                            for (idx, &(t, icon, label)) in tabs.iter().enumerate() {
+                                let active = self.tab == t;
+                                let col = if active { pal.accent } else { pal.text_primary };
+                                let galley = ui.painter().layout_no_wrap(
+                                    label.to_string(),
+                                    egui::FontId::proportional(12.6),
+                                    col,
+                                );
+                                let (rect, resp) =
+                                    ui.allocate_exact_size(Vec2::new(seg_w, 34.0), Sense::click());
+
+                                let rounding = if idx == 0 {
+                                    Rounding { nw: 8.0, sw: 8.0, ne: 0.0, se: 0.0 }
+                                } else if idx + 1 == tabs.len() {
+                                    Rounding { nw: 0.0, sw: 0.0, ne: 8.0, se: 8.0 }
+                                } else {
+                                    Rounding::ZERO
+                                };
+
+                                if active {
+                                    ui.painter().rect_filled(rect, rounding, pal.accent_soft);
+                                } else if resp.hovered() {
+                                    ui.painter().rect_filled(rect, rounding, pal.bg_subtle);
+                                }
+
+                                if idx > 0 {
+                                    ui.painter().line_segment(
+                                        [Pos2::new(rect.left(), rect.top() + 6.0), Pos2::new(rect.left(), rect.bottom() - 6.0)],
+                                        Stroke::new(1.0_f32, pal.border),
                                     );
-                                    let w = galley.size().x + 26.0;
-                                    let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, 32.0), Sense::click());
+                                }
 
-                                    let rounding = if idx == 0 {
-                                        Rounding { nw: 8.0, sw: 8.0, ne: 0.0, se: 0.0 }
-                                    } else if idx + 1 == tabs.len() {
-                                        Rounding { nw: 0.0, sw: 0.0, ne: 8.0, se: 8.0 }
-                                    } else {
-                                        Rounding::ZERO
-                                    };
+                                let content_w = 13.0 + 4.0 + galley.size().x;
+                                let start_x = rect.center().x - content_w * 0.5;
+                                let ic_rect = Rect::from_center_size(
+                                    Pos2::new(start_x + 6.5, rect.center().y),
+                                    Vec2::splat(12.5),
+                                );
+                                draw_vec_icon(ui.painter(), ic_rect, icon, col);
+                                ui.painter().galley(
+                                    Pos2::new(start_x + 17.0, rect.center().y - galley.size().y * 0.5),
+                                    galley,
+                                    col,
+                                );
 
-                                    if active {
-                                        ui.painter().rect_filled(rect, rounding, pal.accent_soft);
-                                    } else if resp.hovered() {
-                                        ui.painter().rect_filled(rect, rounding, pal.bg_subtle);
+                                if resp.clicked() {
+                                    if self.tab != t {
+                                        self.toast = None;
+                                        self.search_query.clear();
                                     }
-
-                                    if idx > 0 {
-                                        ui.painter().line_segment(
-                                            [Pos2::new(rect.left(), rect.top() + 5.0), Pos2::new(rect.left(), rect.bottom() - 5.0)],
-                                            Stroke::new(1.0_f32, pal.border),
-                                        );
+                                    self.tab = t;
+                                    self.last_main_tab = t;
+                                    if t == ActiveTab::Tweaks && self.tweak_states.is_empty() && !self.busy {
+                                        self.start_check_tweaks(false);
                                     }
-
-                                    let ic_rect = Rect::from_center_size(
-                                        Pos2::new(rect.left() + 13.0, rect.center().y),
-                                        Vec2::splat(12.5),
-                                    );
-                                    draw_vec_icon(ui.painter(), ic_rect, icon, col);
-                                    ui.painter().galley(
-                                        Pos2::new(rect.left() + 22.0, rect.center().y - galley.size().y * 0.5),
-                                        galley,
-                                        col,
-                                    );
-
-                                    if resp.clicked() {
-                                        if self.tab != t {
-                                            self.toast = None;
-                                            self.search_query.clear();
-                                        }
-                                        self.tab = t;
-                                        self.last_main_tab = t;
-                                        if t == ActiveTab::Tweaks && self.tweak_states.is_empty() && !self.busy {
-                                            self.start_check_tweaks(false);
-                                        }
-                                        if t == ActiveTab::AiCache && !self.ai_scanned_once && !self.busy {
-                                            self.start_scan_ai_cache();
-                                        }
+                                    if t == ActiveTab::AiCache && !self.ai_scanned_once && !self.busy {
+                                        self.start_scan_ai_cache();
                                     }
                                 }
-                            });
+                            }
                         });
-
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let (icon, label, next_mode) = if pal.dark {
-                            (
-                                VecIcon::Sun,
-                                if lang == Lang::ZhCn { "亮色" } else { "Light" },
-                                ThemeMode::Light,
-                            )
-                        } else {
-                            (
-                                VecIcon::Moon,
-                                if lang == Lang::ZhCn { "暗色" } else { "Dark" },
-                                ThemeMode::Dark,
-                            )
-                        };
-                        let ic_col = if pal.dark { pal.orange } else { pal.purple };
-                        if action_pill_button(
-                            ui,
-                            pal,
-                            Some((icon, ic_col)),
-                            label,
-                            false,
-                            false,
-                            true,
-                        )
-                        .clicked()
-                        {
-                            self.settings.theme = next_mode;
-                            let _ = self.settings.save();
-                            apply_theme(ctx, next_mode);
-                        }
                     });
-                });
             });
     }
 
@@ -2079,20 +2118,6 @@ impl WCleanerApp {
                         .clicked()
                         {
                             self.start_scan();
-                        }
-
-                        if action_pill_button(
-                            ui,
-                            pal,
-                            Some((VecIcon::Wrench, pal.text_secondary)),
-                            if lang == Lang::ZhCn { "系统工具" } else { "Sys Tools" },
-                            false,
-                            false,
-                            true,
-                        )
-                        .clicked()
-                        {
-                            self.show_sys_tools_modal = true;
                         }
                     });
                 });
@@ -3132,17 +3157,50 @@ impl WCleanerApp {
         let lang = self.settings.language;
         let s = strings(lang);
 
-        // Drive selector + custom folder + Up button
+        // Row 1: Filter segmented pills (consistent with all other tabs)
         egui::Frame::none()
             .fill(pal.bg_page)
             .inner_margin(Margin::symmetric(14.0, 8.0))
             .show(ui, |ui| {
-                ui.horizontal_wrapped(|ui| {
+                ui.horizontal(|ui| {
+                    let filter_opts = if lang == Lang::ZhCn {
+                        [(false, "全部"), (true, "仅文件夹")]
+                    } else {
+                        [(false, "All"), (true, "Folders")]
+                    };
+                    segmented_pills(ui, pal, &mut self.disk_only_dirs, &filter_opts);
+
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if !self.disk_nav_path.is_empty()
+                            && action_pill_button(
+                                ui,
+                                pal,
+                                Some((VecIcon::Back, pal.text_primary)),
+                                if lang == Lang::ZhCn { "返回上级" } else { "Up" },
+                                false,
+                                false,
+                                true,
+                            )
+                            .clicked()
+                        {
+                            self.disk_nav_path.pop();
+                        }
+                    });
+                });
+            });
+        draw_hairline(ui, pal);
+
+        // Row 2: Vertically aligned Drive selector + Custom folder button
+        egui::Frame::none()
+            .fill(pal.bg_page)
+            .inner_margin(Margin::symmetric(14.0, 7.0))
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
                     let drives = self.disk_drives.clone();
                     for drv in drives {
                         let active = self.disk_target == drv;
                         let lbl = drv.to_string_lossy().to_string();
-                        if compact_pill_button(ui, pal, &lbl, active).clicked() && !self.busy {
+                        if action_pill_button(ui, pal, None, &lbl, active, false, !self.busy).clicked() {
                             self.disk_target = drv;
                             self.start_analyze_disk();
                         }
@@ -3160,28 +3218,6 @@ impl WCleanerApp {
                     .clicked()
                     {
                         self.pick_folder_sync(FolderPickTarget::DiskAnalyze);
-                    }
-
-                    let filter_opts = if lang == Lang::ZhCn {
-                        [(false, "全部"), (true, "仅文件夹")]
-                    } else {
-                        [(false, "All"), (true, "Folders")]
-                    };
-                    segmented_pills(ui, pal, &mut self.disk_only_dirs, &filter_opts);
-
-                    if !self.disk_nav_path.is_empty()
-                        && action_pill_button(
-                            ui,
-                            pal,
-                            Some((VecIcon::Back, pal.text_primary)),
-                            if lang == Lang::ZhCn { "返回上级" } else { "Up" },
-                            false,
-                            false,
-                            true,
-                        )
-                        .clicked()
-                    {
-                        self.disk_nav_path.pop();
                     }
                 });
             });
@@ -4290,10 +4326,79 @@ impl WCleanerApp {
             return;
         }
 
+        if let ConfirmAction::ElevateForClean(denied_count) = action {
+            let mut open = true;
+            let title = if lang == Lang::ZhCn {
+                "需要管理员权限"
+            } else {
+                "Administrator Privileges Required"
+            };
+            egui::Window::new(title)
+                .open(&mut open)
+                .collapsible(false)
+                .resizable(false)
+                .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+                .show(ctx, |ui| {
+                    ui.set_min_width(350.0);
+                    ui.add(
+                        egui::Label::new(
+                            egui::RichText::new(if lang == Lang::ZhCn {
+                                format!(
+                                    "有 {} 个文件因权限不足未能删除，是否以管理员身份重新启动 WCleaner 以继续清理？",
+                                    denied_count
+                                )
+                            } else {
+                                format!(
+                                    "{} file(s) require Administrator privileges to delete. Restart WCleaner as Administrator?",
+                                    denied_count
+                                )
+                            })
+                            .color(pal.text_secondary),
+                        )
+                        .wrap(),
+                    );
+                    ui.add_space(12.0);
+                    ui.horizontal(|ui| {
+                        if primary_cta_button(
+                            ui,
+                            pal,
+                            None,
+                            if lang == Lang::ZhCn {
+                                "以管理员身份重启"
+                            } else {
+                                "Restart as Admin"
+                            },
+                            true,
+                        )
+                        .clicked()
+                        {
+                            self.confirm_modal = None;
+                            if relaunch_as_admin() {
+                                ctx.send_viewport_cmd(ViewportCommand::Close);
+                            }
+                        }
+                        if compact_pill_button(
+                            ui,
+                            pal,
+                            if lang == Lang::ZhCn { "暂不" } else { "Later" },
+                            false,
+                        )
+                        .clicked()
+                        {
+                            self.confirm_modal = None;
+                        }
+                    });
+                });
+            if !open {
+                self.confirm_modal = None;
+            }
+            return;
+        }
+
         let (count, bytes) = match &action {
             ConfirmAction::PermanentDeleteDuplicates(p, b) => (p.len(), *b),
             ConfirmAction::PermanentDeleteAiCache(i, b) => (i.len(), *b),
-            ConfirmAction::CloseLockingApps { .. } => unreachable!(),
+            ConfirmAction::CloseLockingApps { .. } | ConfirmAction::ElevateForClean(_) => unreachable!(),
         };
 
         let mut open = true;
@@ -4338,7 +4443,7 @@ impl WCleanerApp {
                             ConfirmAction::PermanentDeleteAiCache(items, _) => {
                                 self.start_clean_ai_cache(items, DeleteMode::Permanent);
                             }
-                            ConfirmAction::CloseLockingApps { .. } => {}
+                            ConfirmAction::CloseLockingApps { .. } | ConfirmAction::ElevateForClean(_) => {}
                         }
                         self.confirm_modal = None;
                     }
@@ -4349,183 +4454,6 @@ impl WCleanerApp {
             });
         if !open {
             self.confirm_modal = None;
-        }
-    }
-
-    fn render_sys_tools_modal(&mut self, ctx: &egui::Context, pal: Palette) {
-        if !self.show_sys_tools_modal {
-            return;
-        }
-        let lang = self.settings.language;
-        let mut open = true;
-        let title = if lang == Lang::ZhCn {
-            "Windows 系统辅助清理工具"
-        } else {
-            "Windows System Cleanup Helpers"
-        };
-        egui::Window::new(title)
-            .open(&mut open)
-            .collapsible(false)
-            .resizable(false)
-            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
-            .show(ctx, |ui| {
-                ui.set_min_width(360.0);
-                ui.add(
-                    egui::Label::new(
-                        egui::RichText::new(if lang == Lang::ZhCn {
-                            "针对 Windows 更新残留、系统事件日志、DirectX 着色器缓存、传递优化文件等被系统保护或占用的目录，可调用以下系统原生工具进行深度清理："
-                        } else {
-                            "Use built-in Windows tools to safely clean OS-protected files (Windows Update, Delivery Optimization, DirectX cache, Event Logs):"
-                        })
-                        .size(12.5)
-                        .color(pal.text_secondary),
-                    )
-                    .wrap(),
-                );
-                ui.add_space(10.0);
-
-                // 1. Windows Disk Cleanup (cleanmgr.exe)
-                egui::Frame::none()
-                    .fill(pal.bg_surface)
-                    .stroke(Stroke::new(1.0_f32, pal.border))
-                    .rounding(Rounding::same(8.0))
-                    .inner_margin(Margin::symmetric(12.0, 8.0))
-                    .show(ui, |ui| {
-                        ui.set_min_width(336.0);
-                        ui.horizontal(|ui| {
-                            ui.vertical(|ui| {
-                                ui.label(
-                                    egui::RichText::new(if lang == Lang::ZhCn {
-                                        "Windows 磁盘清理 (cleanmgr)"
-                                    } else {
-                                        "Windows Disk Cleanup (cleanmgr)"
-                                    })
-                                    .strong()
-                                    .color(pal.text_primary),
-                                );
-                                ui.label(
-                                    egui::RichText::new(if lang == Lang::ZhCn {
-                                        "清理 Windows 更新、旧版系统、驱动包与 DirectX 缓存"
-                                    } else {
-                                        "Cleans Windows Update, old drivers & DirectX cache"
-                                    })
-                                    .small()
-                                    .color(pal.text_muted),
-                                );
-                            });
-                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                if compact_pill_button(
-                                    ui,
-                                    pal,
-                                    if lang == Lang::ZhCn { "启动" } else { "Launch" },
-                                    true,
-                                )
-                                .clicked()
-                                {
-                                    launch_windows_disk_cleanup();
-                                    self.show_sys_tools_modal = false;
-                                }
-                            });
-                        });
-                    });
-
-                ui.add_space(6.0);
-
-                // 2. Windows Storage Sense (ms-settings:storagesense)
-                egui::Frame::none()
-                    .fill(pal.bg_surface)
-                    .stroke(Stroke::new(1.0_f32, pal.border))
-                    .rounding(Rounding::same(8.0))
-                    .inner_margin(Margin::symmetric(12.0, 8.0))
-                    .show(ui, |ui| {
-                        ui.set_min_width(336.0);
-                        ui.horizontal(|ui| {
-                            ui.vertical(|ui| {
-                                ui.label(
-                                    egui::RichText::new(if lang == Lang::ZhCn {
-                                        "Windows 存储感知 / 临时文件"
-                                    } else {
-                                        "Windows Storage Sense"
-                                    })
-                                    .strong()
-                                    .color(pal.text_primary),
-                                );
-                                ui.label(
-                                    egui::RichText::new(if lang == Lang::ZhCn {
-                                        "打开系统设置 › 存储，清理传递优化与系统临时文件"
-                                    } else {
-                                        "Opens Settings › Storage for native temp cleanup"
-                                    })
-                                    .small()
-                                    .color(pal.text_muted),
-                                );
-                            });
-                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                if compact_pill_button(
-                                    ui,
-                                    pal,
-                                    if lang == Lang::ZhCn { "打开" } else { "Open" },
-                                    true,
-                                )
-                                .clicked()
-                                {
-                                    launch_windows_storage_settings();
-                                    self.show_sys_tools_modal = false;
-                                }
-                            });
-                        });
-                    });
-
-                ui.add_space(6.0);
-
-                // 3. Open User %Temp% Folder
-                egui::Frame::none()
-                    .fill(pal.bg_surface)
-                    .stroke(Stroke::new(1.0_f32, pal.border))
-                    .rounding(Rounding::same(8.0))
-                    .inner_margin(Margin::symmetric(12.0, 8.0))
-                    .show(ui, |ui| {
-                        ui.set_min_width(336.0);
-                        ui.horizontal(|ui| {
-                            ui.vertical(|ui| {
-                                ui.label(
-                                    egui::RichText::new(if lang == Lang::ZhCn {
-                                        "打开系统临时目录 (%Temp%)"
-                                    } else {
-                                        "Open %Temp% Folder"
-                                    })
-                                    .strong()
-                                    .color(pal.text_primary),
-                                );
-                                ui.label(
-                                    egui::RichText::new(if lang == Lang::ZhCn {
-                                        "在资源管理器中查看或手动清理残留临时文件"
-                                    } else {
-                                        "Inspect remaining temp files in File Explorer"
-                                    })
-                                    .small()
-                                    .color(pal.text_muted),
-                                );
-                            });
-                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                if compact_pill_button(
-                                    ui,
-                                    pal,
-                                    if lang == Lang::ZhCn { "打开" } else { "Open" },
-                                    false,
-                                )
-                                .clicked()
-                                {
-                                    let tmp = std::env::temp_dir();
-                                    open_folder_in_explorer(&tmp);
-                                    self.show_sys_tools_modal = false;
-                                }
-                            });
-                        });
-                    });
-            });
-        if !open {
-            self.show_sys_tools_modal = false;
         }
     }
 }
@@ -4650,7 +4578,6 @@ impl eframe::App for WCleanerApp {
             });
 
         self.render_confirm_modal(ctx, pal);
-        self.render_sys_tools_modal(ctx, pal);
 
         if let Some((title, src)) = self.source_modal.clone() {
             let mut open = true;
@@ -4951,24 +4878,73 @@ fn open_folder_in_explorer(dir: &std::path::Path) {
     }
 }
 
-fn launch_windows_disk_cleanup() {
+/// Runs Windows native Disk Cleanup (`cleanmgr.exe /d C:`) and monitors its process
+/// until it completes, is closed by the user, or cancelled from WCleaner.
+fn run_and_monitor_windows_disk_cleanup(cancel: &AtomicBool) -> bool {
     #[cfg(windows)]
     {
-        let _ = std::process::Command::new("cleanmgr.exe")
+        if let Ok(mut child) = std::process::Command::new("cleanmgr.exe")
             .args(["/d", "C:"])
-            .spawn();
+            .spawn()
+        {
+            loop {
+                if cancel.load(Ordering::Relaxed) {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return false;
+                }
+                match child.try_wait() {
+                    Ok(Some(_status)) => return true,
+                    Ok(None) => std::thread::sleep(std::time::Duration::from_millis(180)),
+                    Err(_) => return false,
+                }
+            }
+        }
+        false
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = cancel;
+        false
     }
 }
 
-fn launch_windows_storage_settings() {
+fn is_running_as_admin() -> bool {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        let _ = std::process::Command::new("cmd.exe")
-            .args(["/C", "start", "", "ms-settings:storagesense"])
+        std::process::Command::new("fltmc.exe")
             .creation_flags(CREATE_NO_WINDOW)
-            .spawn();
+            .output()
+            .map(|o| o.status.success())
+            .unwrap_or(false)
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
+
+fn relaunch_as_admin() -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        if let Ok(exe) = std::env::current_exe() {
+            let exe_str = exe.to_string_lossy().replace('\'', "''");
+            let script = format!("Start-Process -FilePath '{}' -Verb RunAs", exe_str);
+            return std::process::Command::new("powershell.exe")
+                .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &script])
+                .creation_flags(CREATE_NO_WINDOW)
+                .spawn()
+                .is_ok();
+        }
+        false
+    }
+    #[cfg(not(windows))]
+    {
+        false
     }
 }
 
@@ -5040,8 +5016,8 @@ fn main() -> eframe::Result<()> {
             .with_decorations(false)
             .with_transparent(true)
             .with_icon(Arc::new(build_app_icon()))
-            .with_inner_size([560.0, 780.0])
-            .with_min_inner_size([480.0, 620.0]),
+            .with_inner_size([640.0, 780.0])
+            .with_min_inner_size([580.0, 620.0]),
         ..Default::default()
     };
 
