@@ -426,3 +426,8 @@ FodyWeavers.xsd
 !/FluentCleaner.Classic/WHY_CLASSIC_IS_CLOSED_SOURCE.md
 
 /desktop.ini
+
+# Rust build outputs
+/target/
+/dist/
+Cargo.lock

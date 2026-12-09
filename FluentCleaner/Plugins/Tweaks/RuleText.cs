@@ -65,6 +65,17 @@ internal static class RuleText
         if (language.Length == 0) return empty;
 
         var candidates = new List<string> { language };
+        if (language.StartsWith("zh-Hans", StringComparison.OrdinalIgnoreCase)
+            || language.Equals("zh-SG", StringComparison.OrdinalIgnoreCase))
+        {
+            candidates.Add("zh-CN");
+        }
+        else if (language.StartsWith("zh-Hant", StringComparison.OrdinalIgnoreCase)
+            || language.Equals("zh-HK", StringComparison.OrdinalIgnoreCase)
+            || language.Equals("zh-MO", StringComparison.OrdinalIgnoreCase))
+        {
+            candidates.Add("zh-TW");
+        }
         var dash = language.IndexOf('-');
         if (dash > 0) candidates.Add(language.Substring(0, dash));
 

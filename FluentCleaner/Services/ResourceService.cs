@@ -41,6 +41,7 @@ public static class ResourceService
 
         _loader = null;  //force a fresh loader so lookups pick up the new language
         Missing.Clear(); //a key absent in one language may well be present in the next
+        FluentCleaner.Plugins.Tweaks.RuleText.Forget(); //reload plugin rule translations for the new language
     }
 
     // missing string = the key shows up instead, easy to spot

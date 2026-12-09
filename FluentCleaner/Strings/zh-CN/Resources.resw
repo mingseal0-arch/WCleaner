@@ -11,7 +11,7 @@
        Each translator fills this in their own Strings\{lang}\Resources.resw,
        e.g.: Translation: Jane Doe · jane.example.com
   ============================================================ -->
-  <data name="LblTranslatorCredit"><value>翻译：大眼仔~旭</value></data>
+  <data name="LblTranslatorCredit"><value>简体中文翻译：大眼仔~旭 · WCleaner</value></data>
 
   <!-- ============================================================
        MAIN WINDOW
@@ -20,28 +20,149 @@
   <data name="NavTerminal.Content"><value>终端</value></data>
   <data name="NavCustom.Content"><value>自定义</value></data>
   <data name="SearchBox.PlaceholderText"><value>搜索</value></data>
+
+  <!-- Main Window — tab strip and address bar (x:Uid) -->
+  <data name="BtnNewTab.[using:Microsoft.UI.Xaml.Controls]ToolTipService.ToolTip"><value>新建标签页</value></data>
+  <data name="BtnDetailClose.[using:Microsoft.UI.Xaml.Controls]ToolTipService.ToolTip"><value>关闭</value></data>
   <!-- Main Window — donation TeachingTip -->
   <data name="DonationBanner.Title"><value>喜欢 FluentCleaner 吗？</value></data>
   <data name="DonationBanner.Subtitle"><value>如果这款应用为你节省了时间，不妨支持开发者。</value></data>
   <data name="Donation_OtherAmount"><value>其他金额…</value></data>
-  <data name="BtnDonatePayPal.Content"><value>PayPal 捐赠</value></data>
-  <data name="BtnDonateKoFi.Content"><value>Ko-fi 打赏</value></data>
+  <data name="BtnDonatePayPal.Content"><value>PayPal</value></data>
+  <data name="BtnDonateKoFi.Content"><value>Ko-fi</value></data>
   <data name="BtnDonateLater.Content"><value>稍后再说</value></data>
 
   <!-- ============================================================
        CLEANER PAGE — static XAML strings (x:Uid)
   ============================================================ -->
   <data name="CleanerHint.Text"><value>程序启动时将自动加载 Winapp2.ini 文件。</value></data>
+
+  <!-- ============================================================
+       APPS PAGE — uninstaller, classified by Rules\AppRules.ini
+  ============================================================ -->
+  <data name="NavApps.Content"><value>应用</value></data>
+  <data name="AppsHint.Text"><value>正在向 Windows 查询已安装的应用。</value></data>
+  <data name="ColApp.Text"><value>应用</value></data>
+  <data name="ColPublisher.Text"><value>发布者</value></data>
+  <data name="ColKind.Text"><value>类型</value></data>
+  <data name="ColSafety.Text"><value>评级</value></data>
+  <data name="CmbSafety.PlaceholderText"><value>评级</value></data>
+  <data name="ChkOnlyRemovable.Content"><value>仅显示可卸载项</value></data>
+  <data name="BtnAppsScan.Content"><value>重新检查</value></data>
+  <data name="BtnAppsRemove.Content"><value>卸载所选</value></data>
+  <data name="St_AppPackage"><value>商店应用</value></data>
+  <data name="St_AppProgram"><value>桌面程序</value></data>
+  <data name="St_AppProtected"><value>受保护</value></data>
+  <data name="St_AppCandidate"><value>可安全移除</value></data>
+  <data name="St_AppPersonal"><value>个人应用</value></data>
+  <data name="St_AppRemoved"><value>已移除</value></data>
+  <data name="St_AppsAllLevels"><value>全部评级</value></data>
+  <data name="St_AppsFound"><value>已列出 {0} 个应用。</value></data>
+  <data name="St_AppsRemoved"><value>已卸载 {0} 个应用。</value></data>
+  <data name="St_AppsStarted"><value>{0} 个应用已打开独立的卸载程序窗口。</value></data>
+  <data name="St_AppsFailedList"><value>失败：{0}</value></data>
+  <data name="St_AppsPartialTitle"><value>无法列出商店应用</value></data>
+  <data name="St_AppsNothingPicked"><value>未选中任何项目。</value></data>
+  <data name="St_AppsConfirmTitle"><value>确定卸载这 {0} 个应用吗？</value></data>
+  <data name="St_AppsConfirmTitleOne"><value>确定卸载「{0}」吗？</value></data>
+  <data name="St_AppsAndMore"><value>… 以及另外 {0} 项</value></data>
+  <data name="St_AppsConfirmRemove"><value>卸载</value></data>
+  <data name="St_AppsConfirmCancel"><value>取消</value></data>
+  <data name="Apps_Protected"><value>Windows 保护此应用，无法卸载。</value></data>
+  <data name="Apps_Failed"><value>卸载未能完成。</value></data>
+  <data name="Apps_Timeout"><value>卸载耗时过长，已停止。</value></data>
+  <data name="Apps_Removing"><value>正在移除 {0}…</value></data>
+  <data name="Apps_RemovingProgram"><value>正在运行 {0} 的卸载程序…</value></data>
+  <data name="Progress_Apps"><value>正在向 Windows 查询已安装的应用…</value></data>
+  <data name="Progress_AppChecking"><value>正在读取 {0}（{1}/{2}）…</value></data>
+  <data name="Progress_AppsFound"><value>已列出 {0} 个应用。</value></data>
+
+  <!-- ============================================================
+       TWEAKS PAGE — registry catalogue read from Rules\*.ini
+  ============================================================ -->
+  <data name="NavTweaks.Content"><value>系统优化</value></data>
+  <data name="TweaksHint.Text"><value>正在检查此电脑当前的系统设置。</value></data>
+  <!-- Category names of the tweak catalogue. The key is Where_ plus the Category the .ini
+       writes; a pack whose category has no key here simply shows its raw name. -->
+  <data name="Where_Ads"><value>广告</value></data>
+  <data name="Where_AI"><value>AI</value></data>
+  <data name="Where_Appearance"><value>外观</value></data>
+  <data name="Where_Edge"><value>Edge</value></data>
+  <data name="Where_Explorer"><value>文件资源管理器</value></data>
+  <data name="Where_Gaming"><value>游戏</value></data>
+  <data name="Where_Privacy"><value>隐私</value></data>
+  <data name="Where_System"><value>系统</value></data>
+  <data name="Where_Taskbar"><value>任务栏</value></data>
+  <data name="Where_Updates"><value>更新</value></data>
+
+  <!-- Row context menus (tweaks and apps) -->
+  <data name="MenuCopyRegPath.Text"><value>复制注册表路径</value></data>
+  <data name="MenuOpenRegedit.Text"><value>在注册表编辑器中打开</value></data>
+  <data name="MenuUninstallOne.Text"><value>卸载此应用</value></data>
+  <data name="MenuCopyAppId.Text"><value>复制标识符</value></data>
+  <data name="St_TweaksPathCopied"><value>已复制注册表路径。</value></data>
+  <data name="St_AppsIdCopied"><value>已复制标识符。</value></data>
+
+  <data name="ColTweak.Text"><value>设置项</value></data>
+  <data name="ColCategory.Text"><value>分类</value></data>
+  <data name="ColState.Text"><value>状态</value></data>
+  <data name="TweakStateApplied.Text"><value>已应用</value></data>
+  <data name="TweakStateOpen.Text"><value>未应用</value></data>
+  <data name="CmbCategory.PlaceholderText"><value>分类</value></data>
+  <data name="ChkOnlyOpen.Content"><value>仅显示未应用项</value></data>
+  <data name="BtnRestartExplorer.Content"><value>重启资源管理器</value></data>
+  <data name="St_TweaksAllCategories"><value>全部分类</value></data>
+  <data name="St_TweaksNeedAdmin"><value>部分设置需要管理员权限。</value></data>
+  <data name="St_TweaksNeedReboot"><value>需要重启 Windows 才能生效。</value></data>
+  <data name="St_TweaksNeedExplorer"><value>需要重启资源管理器才能看到变化。</value></data>
+  <data name="St_TweaksFailedList"><value>失败：{0}</value></data>
+  <data name="BtnTweaksScan.Content"><value>重新检查</value></data>
+  <data name="BtnTweaksApply.Content"><value>应用所选</value></data>
+  <data name="St_TweakApply"><value>应用</value></data>
+  <data name="St_TweakReset"><value>还原</value></data>
+  <data name="St_TweaksChecked"><value>已检查 {0} 项设置。</value></data>
+  <data name="St_TweaksScanFailed"><value>无法检查规则目录</value></data>
+  <data name="St_TweaksApplied"><value>已应用 {0} 项，已还原 {1} 项。</value></data>
+  <data name="St_TweaksPartly"><value>已应用 {0} 项，已还原 {1} 项，失败 {2} 项。</value></data>
+  <data name="Tweak_Conflict"><value>与另一项已选设置冲突</value></data>
+  <data name="Progress_Checking"><value>正在检查 {0}（{1}/{2}）…</value></data>
+  <data name="Progress_Checked"><value>已检查 {0} 项设置。</value></data>
+  <data name="Progress_Applying"><value>正在应用 {0}…</value></data>
+  <data name="Progress_Resetting"><value>正在还原 {0}…</value></data>
+  <data name="Progress_Completed"><value>已完成 {0}/{1}。</value></data>
+
+  <!-- Cleaner Page — result and detail column headers -->
+  <data name="ColName.Text"><value>名称</value></data>
+  <data name="ColSize.Text"><value>大小</value></data>
+  <data name="BtnRestartElevated.Text"><value>以管理员身份重启</value></data>
+
+  <!-- Cleaner Page — category labels. Only the generic ones CategoryResolver
+       defines are listed; brand names (Firefox, Spotify, …) and section names that
+       come from Winapp2 itself keep whatever the database calls them. -->
+  <data name="Cat_Applications"><value>应用程序</value></data>
+  <data name="Cat_Internet"><value>网络与浏览器</value></data>
+  <data name="Cat_Multimedia"><value>多媒体</value></data>
+  <data name="Cat_Utilities"><value>实用工具</value></data>
+  <data name="Cat_Windows"><value>Windows 系统</value></data>
+  <data name="Cat_StoragebyWindows"><value>存储感知（Windows 内置）</value></data>
+  <data name="St_UpdatedTo"><value>FluentCleaner 已更新至 {0}。</value></data>
+  <data name="BtnWhatsNew.Content"><value>更新日志</value></data>
+  <data name="Cat_OtherApplications"><value>其他应用</value></data>
+
   <data name="MenuSelectAll.Text"><value>全选</value></data>
   <data name="MenuSelectNone.Text"><value>取消全选</value></data>
-  <data name="MenuSelectDefaults.Text"><value>选择默认项</value></data>
+  <data name="MenuSelectDefaults.Text"><value>恢复默认选择</value></data>
+  <data name="MenuAnalyzeNamed"><value>扫描 {0}</value></data>
+  <data name="MenuCleanNamed"><value>清理 {0}</value></data>
   <data name="MenuExplainEntry.Text"><value>AI 解读</value></data>
   <data name="MenuShowSource.Text"><value>显示来源</value></data>
-  <data name="LblAIDesc.Text"><value>在清理页面右键任意条目 → AI 解读。由 Groq (llama-3.3-70b) 提供支持，完全免费、无需付费。仅在你主动操作时才会发送数据。需要自行填写 API 密钥。</value></data>
-  <data name="LblAICustomHint.Text"><value>💡 保存密钥后，“自定义清理器”页面将解锁 AI 功能——只需描述清理需求，它便能为您生成可直接使用的 Winapp2 条目或 PowerShell 脚本。</value></data>
+  <data name="LblAIDesc.Text"><value>在清理页面右键任意条目 → AI 解读。支持 Groq、OpenAI 或 Anthropic。仅在你主动操作时才会发送数据，需要填写你自己的 API 密钥。</value></data>
+  <data name="LblAICustomHint.Text"><value>💡 保存密钥后，“自定义清理规则”页面也将解锁 AI 功能——只需描述清理需求，它便能为你生成可直接使用的 Winapp2 条目。</value></data>
   <data name="BtnCleanDetail.[using:Microsoft.UI.Xaml.Controls]ToolTipService.ToolTip"><value>立即删除这些文件</value></data>
+  <data name="BtnCleanDetail.Content"><value>删除</value></data>
   <data name="MenuExcludeFile.Text"><value>排除此文件</value></data>
   <data name="MenuExcludeFolder.Text"><value>排除此文件夹</value></data>
+  <data name="MenuExcludeRegKey.Text"><value>排除此注册表项</value></data>
   <data name="BtnAnalyze.Content"><value>开始扫描</value></data>
   <data name="BtnCancel.Content"><value>取消</value></data>
   <data name="BtnRunCleaner.Content"><value>执行清理</value></data>
@@ -49,7 +170,7 @@
   <!-- Cleaner Page — IPageActions (built in code) -->
   <data name="St_MenuSelectAll"><value>全选</value></data>
   <data name="St_MenuSelectNone"><value>取消全选</value></data>
-  <data name="St_MenuSelectDefaults"><value>选择默认项</value></data>
+  <data name="St_MenuSelectDefaults"><value>恢复默认选择</value></data>
   <data name="St_MenuRefresh"><value>刷新</value></data>
 
   <!-- Cleaner Page — detail view labels -->
@@ -57,8 +178,8 @@
   <!-- Cleaner Page — result line suffixes (used in code) -->
   <data name="SuffixFiles"><value>个文件</value></data>
   <data name="SuffixRegistry"><value>项注册表内容</value></data>
-  <data name="SuffixFilesSingular"><value>文件</value></data>
-  <data name="SuffixRegistryItems"><value>注册表项</value></data>
+  <data name="SuffixFilesSingular"><value>个文件</value></data>
+  <data name="SuffixRegistryItems"><value>条注册表项</value></data>
   <data name="LabelCleaningComplete"><value>清理完成。</value></data>
 
   <!-- Cleaner Page — dialogs -->
@@ -70,16 +191,16 @@
   <data name="DlgWarningContinue"><value>继续</value></data>
   <data name="DlgWarningCancel"><value>取消</value></data>
   <data name="DlgWarningMessage"><value>选定的 Winapp2 条目包含以下警告：</value></data>
-  <data name="DlgExplainThinking"><value>正在处理...</value></data>
+  <data name="DlgExplainThinking"><value>正在思考…</value></data>
   <data name="DlgExplainClose"><value>关闭</value></data>
   <data name="DlgSourceCopy"><value>复制</value></data>
   <data name="DlgSourceReport"><value>报告条目</value></data>
   <data name="DlgSourceDryRun"><value>模拟运行</value></data>
-  <data name="DlgSourceHint"><value>编辑规则，然后进行模拟运行以预览匹配结果。</value></data>
-  <data name="DlgSourceScanning"><value>正在扫描...</value></data>
+  <data name="DlgSourceHint"><value>编辑规则，然后点击模拟运行以预览匹配结果。</value></data>
+  <data name="DlgSourceScanning"><value>正在扫描…</value></data>
   <data name="DlgSourceNoEntry"><value>无效条目 — 必须包含 Detect 和 FileKey。</value></data>
   <data name="DlgSourceFound"><value>{0} 个文件 · {1}</value></data>
-  <data name="DlgSourceMore"><value>… 和 {0} 更多</value></data>
+  <data name="DlgSourceMore"><value>… 以及另外 {0} 项</value></data>
   <data name="DlgSourceError"><value>扫描失败：{0}</value></data>
   <data name="DlgSourceCancel"><value>取消</value></data>
   <data name="DlgSourceCancelled"><value>已取消。</value></data>
@@ -92,14 +213,19 @@
        STATUS MESSAGES — CleanerPageViewModel (format strings)
   ============================================================ -->
   <data name="St_Loading"><value>正在加载 Winapp2.ini...</value></data>
+
+  <!-- Cleaner Page — status bar (built in code from these parts) -->
+  <data name="St_StatusSelected"><value>已选 {0}/{1} 项</value></data>
+  <data name="St_DetailMore"><value>… 以及另外 {0:N0} 项</value></data>
+
   <data name="St_ParsingDatabases"><value>正在解析数据库...</value></data>
-  <data name="St_AnalysisReady"><value>分析完成 — 在 {1} 个条目中识别到 {0} 款应用。</value></data>
+  <data name="St_AnalysisReady"><value>就绪 — 在 {1} 个条目中识别到 {0} 款应用。</value></data>
   <data name="St_NothingSelected"><value>未选中任何项目。</value></data>
   <data name="St_Scanning"><value>正在扫描...</value></data>
-  <data name="St_ScanComplete"><value>扫描完成 — {0} 个文件，{1} 条注册表项（共 {2}）</value></data>
+  <data name="St_ScanComplete"><value>扫描完成：预计可释放 {2}，共 {0} 个文件、{1} 条注册表项（尚未删除任何内容）。</value></data>
   <data name="St_ScanCancelled"><value>扫描已取消。</value></data>
   <data name="St_Cleaning"><value>正在清理...</value></data>
-  <data name="St_CleanDone"><value>清理完成 — 释放 {0} 空间 · {1} 项因文件占用已跳过</value></data>
+  <data name="St_CleanDone"><value>清理完成 — 释放 {0} 空间 · {1} 因文件占用已跳过</value></data>
   <data name="St_CleanDoneSimple"><value>清理完成 — 删除 {0} 个项目 · 释放 {1} 空间。</value></data>
   <data name="St_CleanCancelledBytes"><value>清理已取消 — 目前已释放 {0} 空间。</value></data>
   <data name="St_CleanCancelled"><value>清理已取消。</value></data>
@@ -111,8 +237,8 @@
   <data name="St_CategoryCleaning"><value>正在清理 {0}...</value></data>
   <data name="St_CategoryCleanDone"><value>{0}：删除 {1} 个项目 · 释放 {2} 空间。</value></data>
   <data name="St_EntryScanningProgress"><value>正在扫描 {0}...</value></data>
-  <data name="St_ExcludedFile"><value>已排除文件：{0}</value></data>
-  <data name="St_ExcludedFolder"><value>已排除文件夹：{0}</value></data>
+  <data name="St_ExcludedFile"><value>已排除：{0}</value></data>
+  <data name="St_ExcludedFolder"><value>已排除：{0}</value></data>
 
   <!-- CleaningService progress messages -->
   <data name="Prog_Deleted"><value>已删除：{0}</value></data>
@@ -122,15 +248,23 @@
        SETTINGS PAGE — static XAML strings (x:Uid)
   ============================================================ -->
   <data name="SettingsTitle.Text"><value>设置</value></data>
+
+  <!-- Settings Page — database download progress -->
+  <data name="LblDownloading.Text"><value>正在下载…</value></data>
   <!-- Settings Page — donation InfoBar -->
-  <data name="DonationBar.Title"><value>FluentCleaner 是开源的。</value></data>
-  <data name="DonationBar.Message"><value>这款软件耗费了大量开发精力，如果它对你有所帮助，若愿意表达支持，捐赠将是对开发者莫大的鼓励。♥</value></data>
-  <data name="SectionAppearance.Text"><value>外观设置</value></data>
+  <data name="DonationBar.Title"><value>支持 FluentCleaner</value></data>
+  <data name="DonationBar.Message"><value>选择 PayPal 金额与币种，或通过 Ko-fi 支持本项目开发。</value></data>
+  <data name="SectionAppearance.Text"><value>外观</value></data>
   <data name="LblTheme.Text"><value>应用主题</value></data>
   <data name="LblThemeDesc.Text"><value>自定义 FluentCleaner 在设备上的显示样式。</value></data>
   <data name="ThemeSystem.Content"><value>跟随系统</value></data>
   <data name="ThemeLight.Content"><value>浅色模式</value></data>
   <data name="ThemeDark.Content"><value>深色模式</value></data>
+  <data name="LblBackdrop.Text"><value>窗口背景材质</value></data>
+  <data name="LblBackdropDesc.Text"><value>标签页和工具栏背后的材质效果。Mica Alt 色彩更鲜明，Acrylic 为半透明磨砂效果。</value></data>
+  <data name="BackdropMica.Content"><value>Mica（云母）</value></data>
+  <data name="BackdropMicaAlt.Content"><value>Mica Alt</value></data>
+  <data name="BackdropAcrylic.Content"><value>Acrylic（亚克力）</value></data>
   <data name="LblLanguage.Text"><value>语言</value></data>
   <data name="LblLanguageDesc.Text"><value>自定义界面显示语言，修改后需重启软件生效。</value></data>
   <data name="St_LangAuto"><value>跟随系统</value></data>
@@ -139,18 +273,19 @@
   <data name="LblWinapp2.Text"><value>Winapp2</value></data>
   <data name="BtnUpdateWinapp2.Content"><value>更新</value></data>
   <data name="LblWinapp3.Text"><value>Winapp3</value></data>
-  <data name="LblWinapp3Tag.Text"><value>实验性功能</value></data>
-  <data name="LblWinapp3Desc.Text"><value>  — 清理规则更激进，请自行承担使用风险。</value></data>
+  <data name="LblWinapp3Tag.Text"><value>激进规则 · 风险自负</value></data>
+  <data name="LblWinapp3Desc.Text"><value>  —  部分规则会跨整块磁盘删除文件。默认均未勾选：请仅勾选你需要的项目，并在清理前检查预览结果。</value></data>
   <data name="BtnDownloadWinapp3.Content"><value>下载</value></data>
   <data name="BtnUpdateWinapp3.Content"><value>更新</value></data>
   <data name="TxtCustomPath.PlaceholderText"><value>自定义数据库路径（.ini 文件）</value></data>
   <data name="BtnBrowse.Content"><value>浏览…</value></data>
   <data name="BtnApplyPath.Content"><value>应用</value></data>
   <data name="BtnRemovePath.[using:Microsoft.UI.Xaml.Controls]ToolTipService.ToolTip"><value>移除自定义数据库</value></data>
-  <data name="SectionPostClean.Text"><value>清理后执行任务</value></data>
+  <data name="SectionPostClean.Text"><value>清理后任务</value></data>
   <data name="LblPostCleanDesc.Text"><value>每行一条命令，每次清理完成后按顺序自动运行。</value></data>
   <data name="SectionExclusions.Text"><value>全局排除项</value></data>
-  <data name="LblExclusionsDesc.Text"><value>列表内路径永远不会被清理，优先级高于所有数据库规则。</value></data>
+  <data name="LblExclusionsDesc.Text"><value>列表内路径永远不会被清理，优先级高于所有数据库规则。最快捷的方式：扫描后在详情中右键某条文件或注册表项。
+每行一条规则：PATH|C:\Temp · FILE|C:\Logs|*.log · REG|HKCU\Software\App</value></data>
   <data name="LnkProtectedPaths.Content"><value>查看受保护路径</value></data>
   <data name="DlgProtectedTitle"><value>受保护路径</value></data>
   <data name="DlgProtectedDesc"><value>无论数据库如何设定，这些路径始终会被跳过。它们包含浏览器扩展程序的数据；若缺少这些数据，某些应用程序（如密码管理器、广告拦截器）可能会无法正常运行。</value></data>
@@ -159,7 +294,7 @@
   <data name="LblCleanHistory.Text"><value>清理历史记录</value></data>
   <data name="BtnClearHistory.Content"><value>清除历史记录</value></data>
   <data name="SectionScheduler.Text"><value>计划清理</value></data>
-  <data name="LblSchedulerDesc.Text"><value>通过 Windows 任务计划程序执行与 /AUTO 相同的清理操作。该任务仅在您登录时运行，且无需管理员权限。</value></data>
+  <data name="LblSchedulerDesc.Text"><value>通过 Windows 任务计划程序执行与 /AUTO 相同的清理操作。该任务仅在你登录时运行，且无需管理员权限。</value></data>
   <data name="SchedulerEnabled.Header"><value>启用计划清理</value></data>
   <data name="SchedulerFrequency.Header"><value>频率</value></data>
   <data name="SchedulerTime.Header"><value>时间</value></data>
@@ -167,15 +302,15 @@
   <data name="SchedulerApply.Content"><value>应用</value></data>
   <data name="SchedulerOpen.Content"><value>打开 Windows 任务计划程序</value></data>
   <data name="SectionAI.Text"><value>AI 条目解读</value></data>
-  <data name="LblAIOptIn.Text"><value>手动启用</value></data>
+  <data name="LblAIOptIn.Text"><value>按需启用</value></data>
   <data name="LblAIPreview.Text"><value>预览</value></data>
   <data name="BtnAIDiscussion.Content"><value>有建议？前往讨论区 →</value></data>
-  <data name="CboAIProvider.Header"><value>提供者</value></data>
+  <data name="CboAIProvider.Header"><value>服务提供商</value></data>
   <data name="BtnSaveApiKey.Content"><value>保存</value></data>
-  <data name="BtnTestApiKey.Content"><value>测试密钥</value></data>
+  <data name="BtnTestApiKey.Content"><value>测试</value></data>
   <data name="BtnGetApiKey.Content"><value>获取密钥</value></data>
   <data name="SectionBackup.Text"><value>配置备份</value></data>
-  <data name="LblBackupDesc.Text"><value>将设置导出/导入为 JSON 文件；将 settings.json 放置程序同目录即可开启便携模式。</value></data>
+  <data name="LblBackupDesc.Text"><value>将设置导出/导入为 JSON 文件；将 settings.json 放置在程序同目录即可开启便携模式。</value></data>
   <data name="BtnExport.Content"><value>导出</value></data>
   <data name="BtnImport.Content"><value>导入</value></data>
   <data name="LblPortableActive.Text"><value>📦 已启用便携模式 — 配置文件存放于程序同目录</value></data>
@@ -198,15 +333,15 @@
   <data name="St_Downloaded"><value>{0} 已下载 — {1} KB</value></data>
   <data name="St_DownloadFailed"><value>下载失败：{0}</value></data>
   <data name="St_FileInfoNotDownloaded"><value>未下载</value></data>
-  <data name="St_FileInfo"><value>{0} 个条目 • {1} KB • {2}</value></data>
+  <data name="St_FileInfo"><value>{0} 个条目  •  {1} KB  •  {2}</value></data>
   <data name="St_ApiKeyMissing"><value>⚠ 请先输入 API 密钥。</value></data>
-  <data name="St_ApiKeyTesting"><value>正在测试...</value></data>
+  <data name="St_ApiKeyTesting"><value>正在测试…</value></data>
   <data name="Scheduler_FreqDaily"><value>每天</value></data>
   <data name="Scheduler_FreqWeekly"><value>每周（周一）</value></data>
   <data name="Scheduler_FreqLogon"><value>登录时</value></data>
   <data name="Scheduler_StatusActive"><value>✓ 计划任务已启用。</value></data>
   <data name="Scheduler_StatusInactive"><value>✗ 未设置计划任务。</value></data>
-  <data name="Scheduler_Applying"><value>正在应用...</value></data>
+  <data name="Scheduler_Applying"><value>正在应用…</value></data>
   <data name="Scheduler_ErrorExecutablePath"><value>无法解析 FluentCleaner 可执行文件路径。</value></data>
   <data name="Scheduler_ResultCreated"><value>已创建计划任务。</value></data>
   <data name="Scheduler_ResultNothingToRemove"><value>没有可移除的项目。</value></data>
@@ -225,7 +360,7 @@
   <data name="CustomEmptyHint2.Text"><value>新建清理规则，创建后会自动显示在此处。</value></data>
   <data name="MenuEditEntry.Text"><value>编辑</value></data>
   <data name="MenuDeleteEntry.Text"><value>删除</value></data>
-  <data name="MenuTestEntry.Text"><value>在规则实验室中进行测试</value></data>
+  <data name="MenuTestEntry.Text"><value>在规则实验室中测试</value></data>
   <data name="BtnNewCleaner.Content"><value>+ 新建清理规则</value></data>
 
   <!-- Custom Page — code strings -->
@@ -237,7 +372,7 @@
   <data name="St_CustomDeleteConfirm"><value>删除</value></data>
   <data name="St_CustomDeleteCancel"><value>取消</value></data>
   <data name="St_CustomEntryNone"><value>未解析到任何清理条目</value></data>
-  <data name="St_CustomEntryOne"><value>1条清理项 · {0}</value></data>
+  <data name="St_CustomEntryOne"><value>1 条清理项 · {0}</value></data>
   <data name="St_CustomEntryMany"><value>{0} 条清理项 · {1}</value></data>
   <data name="St_CustomEntryEnabled"><value>已启用</value></data>
   <data name="St_CustomEntryDisabled"><value>已禁用</value></data>
@@ -246,42 +381,45 @@
   <data name="DlgNewCleanerSave"><value>保存</value></data>
   <data name="DlgNewCleanerCancel"><value>取消</value></data>
   <data name="DlgNewCleanerNameHeader"><value>名称</value></data>
-  <data name="DlgNewCleanerNamePlaceholder"><value>自定义清理规则</value></data>
-  <data name="DlgNewCleanerAiPlaceholder"><value>AI自动生成 - 描述需要清理的内容（生成效果仅供参考）</value></data>
+  <data name="DlgNewCleanerNamePlaceholder"><value>我的清理规则</value></data>
+  <data name="DlgNewCleanerAiPlaceholder"><value>使用 AI 生成 — 描述需要清理的内容（效果仅供参考）</value></data>
   <data name="DlgNewCleanerGenerate.Content"><value>生成</value></data>
   <data name="DlgNewCleanerGenerateBtn"><value>生成</value></data>
   <data name="DlgNewCleanerContentLabel"><value>内容</value></data>
   <data name="DlgNewCleanerLoadTemplate.Content"><value>加载模板</value></data>
+  <data name="DlgNewCleanerNameTaken"><value>已存在同名的自定义清理规则。</value></data>
+  <data name="DlgNewCleanerNameInvalid"><value>名称不能包含 \ / : * ? " &lt; &gt; |</value></data>
+  <data name="DlgNewCleanerSaveFailed"><value>保存失败：{0}</value></data>
   <data name="DlgNewCleanerTitleNew"><value>新建自定义清理规则</value></data>
   <data name="DlgNewCleanerTitleEdit"><value>编辑 — {0}</value></data>
-  <data name="DlgNewCleanerGenerating"><value>...</value></data>
+  <data name="DlgNewCleanerGenerating"><value>…</value></data>
 
   <!-- ============================================================
        AI EXPLAINER
   ============================================================ -->
-  <data name="AI_ApiError"><value>Groq 接口请求出错：{0}</value></data>
+  <data name="AI_ApiError"><value>{0} 接口错误：{1}</value></data>
   <data name="AI_NoResponse"><value>未收到服务返回数据。</value></data>
-  <data name="AI_NetworkError"><value>无法连接 Groq 接口：{0}</value></data>
-  <data name="AI_NoKeyShort"><value>未配置 API 密钥，请前往设置 → AI 条目解读。</value></data>
+  <data name="AI_NetworkError"><value>无法连接 {0}：{1}</value></data>
+  <data name="AI_NoKeyShort"><value>未配置 API 密钥 — 请前往设置 → AI 条目解读。</value></data>
 
   <!-- ============================================================
        TERMINAL / CLI
   ============================================================ -->
   <data name="TerminalPlaceholder.PlaceholderText"><value>clean firefox  ·  analyze chrome  ·  help</value></data>
   <data name="CLI_Welcome"><value>FluentCleaner 终端已就绪。</value></data>
-  <data name="CLI_Databases"><value>已启用数据库：{0} 个 — 共检测 {1} 条清理规则</value></data>
+  <data name="CLI_Databases"><value>已启用数据库：{0} 个 — 共检测到 {1} 条清理规则</value></data>
   <data name="CLI_HelpHint"><value>输入 help 查看全部可用命令。</value></data>
   <data name="CLI_Version"><value>  FluentCleaner {0}</value></data>
   <data name="CLI_UnknownCommand"><value>  未知命令「{0}」，输入 help 查看帮助。</value></data>
   <data name="CLI_NoDrives"><value>  未检测到磁盘分区。</value></data>
-  <data name="CLI_ThemeUsage"><value>  使用格式：theme dark | light | system</value></data>
+  <data name="CLI_ThemeUsage"><value>  用法：theme dark | light | system</value></data>
   <data name="CLI_ThemeSet"><value>  主题已切换为「{0}」。</value></data>
   <data name="CLI_NoMatch"><value>  未找到匹配「{0}」的清理条目。</value></data>
   <data name="CLI_CleanEntry"><value>  {0}：{1} 个项目 · 释放 {2} 空间</value></data>
   <data name="CLI_CleanDone"><value>  执行完成 — 删除 {0} 项 · 释放 {1} 空间。</value></data>
   <data name="CLI_NothingToClean"><value>  无需要清理的内容。</value></data>
   <data name="CLI_AnalyzeEntry"><value>  {0}：{1} 个文件 · {2} 条注册表项 · 合计 {3}</value></data>
-  <data name="CLI_AnalyzeTotal"><value>  总计扫描到：{0} 项垃圾。</value></data>
+  <data name="CLI_AnalyzeTotal"><value>  总计扫描到：{0}。</value></data>
   <data name="CLI_NothingFound"><value>  未扫描到垃圾文件。</value></data>
   <data name="CLI_ListEntries"><value>  — 共 {0} 条清理条目。</value></data>
   <data name="CLI_ListCategories"><value>  — 共 {0} 个分类。</value></data>
@@ -301,21 +439,42 @@
   <data name="Cookies_Kept"><value>要保留的 Cookie</value></data>
   <data name="Cookies_Search"><value>搜索</value></data>
   <data name="Cookies_Refresh"><value>刷新</value></data>
-  <data name="Cookies_Scanning"><value>正在读取浏览器 Cookie...</value></data>
+  <data name="Cookies_Scanning"><value>正在读取浏览器 Cookie…</value></data>
   <data name="Cookies_Status"><value>在 {1} 个浏览器配置文件中找到 {0} 个网站。</value></data>
   <data name="Cookies_StatusUnavailable"><value>在 {1} 个浏览器配置文件中找到 {0} 个网站 · {2} 个不可用。请关闭浏览器并刷新。</value></data>
-  <data name="Cookies_DeleteUnavailable"><value>无法更改 {0} 个浏览器配置文件。关闭浏览器并重试。</value></data>
+  <data name="Cookies_DeleteUnavailable"><value>无法更改 {0} 个浏览器配置文件。请关闭浏览器并重试。</value></data>
   <data name="Cookies_MiKeep"><value>保留</value></data>
   <data name="Cookies_MiDelete"><value>删除</value></data>
   <data name="Cookies_MiRemove"><value>移除</value></data>
-  <data name="Cookies_MiImport"><value>导入...</value></data>
-  <data name="Cookies_MiExport"><value>导出...</value></data>
+  <data name="Cookies_MiImport"><value>导入…</value></data>
+  <data name="Cookies_MiExport"><value>导出…</value></data>
   <data name="Cookies_TextFiles"><value>文本文件</value></data>
   <data name="Cleaning_CleanedCookies"><value>已清理 {0} 个 Cookie：{1}</value></data>
 
   <data name="BtnAppMenu.ToolTipService.ToolTip"><value>设置及其他</value></data>
-  <data name="BtnAppMenu.AutomationProperties.Name"><value>App menu</value></data>
+  <data name="BtnAppMenu.AutomationProperties.Name"><value>应用菜单</value></data>
   <data name="AppMenuSettings.Text"><value>设置</value></data>
   <data name="AppMenuDonate.Text"><value>支持本项目</value></data>
   <data name="AppMenuUpdates.Text"><value>检查更新</value></data>
+  <data name="ShareSelection.Text"><value>分享勾选配置</value></data>
+  <data name="SC_Title"><value>FluentSeed</value></data>
+  <data name="SC_Intro"><value>FluentSeed 可将你当前的勾选配置编码为一行文本。其他人粘贴后即可自动勾选相同条目，不包含任何文件、路径或本机隐私信息。</value></data>
+  <data name="SC_OwnHeader"><value>你的当前勾选</value></data>
+  <data name="SC_OwnSummary"><value>已选 {0} 项</value></data>
+  <data name="SC_OwnEmpty"><value>清理工具中尚未勾选任何项目。</value></data>
+  <data name="SC_Copy"><value>复制</value></data>
+  <data name="SC_Copied"><value>已复制</value></data>
+  <data name="SC_CopyLink"><value>复制为链接</value></data>
+  <data name="SC_PasteHeader"><value>使用 FluentSeed</value></data>
+  <data name="SC_PastePlaceholder"><value>粘贴以 FC1- 开头的 FluentSeed</value></data>
+  <data name="SC_Invalid"><value>这不是有效的 FluentSeed。</value></data>
+  <data name="SC_Match"><value>此电脑上匹配到 {0}/{1} 个条目</value></data>
+  <data name="SC_None"><value>这些条目均不适用于当前电脑。</value></data>
+  <data name="SC_NotInstalled"><value>{0} 个条目对应的应用未安装。</value></data>
+  <data name="SC_Unknown"><value>{0} 个条目在当前 Winapp2 数据库中未知，更新数据库后可能会包含它们。</value></data>
+  <data name="SC_ApplyNote"><value>应用后会替换当前勾选并立即开始扫描。在点击“执行清理”之前不会删除任何文件。</value></data>
+  <data name="SC_Busy"><value>请等待当前扫描完成后再重新打开此窗口。</value></data>
+  <data name="SC_Apply"><value>应用并扫描</value></data>
+  <data name="SC_Restore"><value>恢复上次勾选</value></data>
+  <data name="SC_Close"><value>关闭</value></data>
 </root>
