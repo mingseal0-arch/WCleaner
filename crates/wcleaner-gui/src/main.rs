@@ -186,6 +186,7 @@ struct WCleanerApp {
     ai_items: Vec<AiCacheItem>,
     ai_selected: HashSet<String>,
     ai_scanned_once: bool,
+    expanded_ai_group: Option<String>,
     ai_path_input: String,
 
     // Registry Cleaner state
@@ -257,6 +258,7 @@ impl WCleanerApp {
             ai_items: Vec::new(),
             ai_selected: HashSet::new(),
             ai_scanned_once: false,
+            expanded_ai_group: None,
             ai_path_input: String::new(),
             reg_filter: RegFilter::All,
             reg_issues: Vec::new(),
@@ -599,6 +601,7 @@ impl WCleanerApp {
         self.toast = None;
         self.ai_items.clear();
         self.ai_selected.clear();
+        self.expanded_ai_group = None;
         self.cancel_flag.store(true, Ordering::Relaxed);
         self.cancel_flag = Arc::new(AtomicBool::new(false));
 
@@ -2700,33 +2703,133 @@ impl WCleanerApp {
                 return;
             }
 
+            // Group items by display name so multiple subdirectories of the same tool
+            // collapse into one expandable row with full-width path details.
+            let mut grouped: Vec<(String, AiCacheKind, Vec<AiCacheItem>)> = Vec::new();
             for item in visible {
-                let selected = self.ai_selected.contains(&item.id);
-                let (code, col, tag) = match item.kind {
-                    AiCacheKind::AiTools => ("AI", pal.purple, "AI工具"),
-                    AiCacheKind::AiModelsAndGpu => ("GPU", pal.accent, "模型/GPU"),
-                    AiCacheKind::PackageManagers => ("PKG", pal.green, "包缓存"),
-                    AiCacheKind::BuildArtifacts => ("BLD", pal.orange, "编译产物"),
-                    AiCacheKind::AiTempFiles => ("TMP", pal.red, "临时文件"),
+                let name = item.display_name(lang).to_string();
+                if let Some(slot) = grouped
+                    .iter_mut()
+                    .find(|(n, k, _)| *n == name && *k == item.kind)
+                {
+                    slot.2.push(item.clone());
+                } else {
+                    grouped.push((name, item.kind, vec![item.clone()]));
+                }
+            }
+            grouped.sort_by(|a, b| {
+                let sa: u64 = a.2.iter().map(|i| i.size).sum();
+                let sb: u64 = b.2.iter().map(|i| i.size).sum();
+                sb.cmp(&sa)
+            });
+
+            for (group_name, kind, items) in grouped {
+                let group_key = format!("{:?}:{}", kind, group_name);
+                let expanded = self.expanded_ai_group.as_deref() == Some(group_key.as_str());
+                let group_bytes: u64 = items.iter().map(|i| i.size).sum();
+                let sel_count = items
+                    .iter()
+                    .filter(|i| self.ai_selected.contains(&i.id))
+                    .count();
+                let (code, col) = match kind {
+                    AiCacheKind::AiTools => ("AI", pal.purple),
+                    AiCacheKind::AiModelsAndGpu => ("GPU", pal.accent),
+                    AiCacheKind::PackageManagers => ("PKG", pal.green),
+                    AiCacheKind::BuildArtifacts => ("BLD", pal.orange),
+                    AiCacheKind::AiTempFiles => ("TMP", pal.red),
+                };
+                let count_tag = if lang == Lang::ZhCn {
+                    format!("{} 项", items.len())
+                } else {
+                    format!("{} items", items.len())
                 };
                 let resp = render_flat_row(
                     ui,
                     pal,
-                    selected,
-                    true,
+                    expanded,
+                    false,
                     code,
                     col,
-                    item.display_name(lang),
-                    tag,
-                    &format_bytes(item.size),
-                    if selected { pal.green } else { pal.text_secondary },
+                    &group_name,
+                    &count_tag,
+                    &format_bytes(group_bytes),
+                    if sel_count > 0 { pal.green } else { pal.text_secondary },
                 );
-                if resp.on_hover_text(item.display_desc(lang)).clicked() {
-                    if selected {
-                        self.ai_selected.remove(&item.id);
-                    } else {
-                        self.ai_selected.insert(item.id.clone());
-                    }
+                if resp.clicked() {
+                    self.expanded_ai_group = if expanded { None } else { Some(group_key) };
+                }
+
+                if expanded {
+                    egui::Frame::none()
+                        .fill(pal.bg_surface)
+                        .inner_margin(Margin {
+                            left: 14.0,
+                            right: 16.0,
+                            top: 6.0,
+                            bottom: 6.0,
+                        })
+                        .show(ui, |ui| {
+                            ui.set_min_width(ui.available_width());
+                            for item in &items {
+                                let mut checked = self.ai_selected.contains(&item.id);
+                                let row_w = ui.available_width();
+                                let (row_rect, _) =
+                                    ui.allocate_exact_size(Vec2::new(row_w, 28.0), Sense::hover());
+
+                                let right_w = 148.0_f32.min(row_w * 0.40);
+                                let left_rect = Rect::from_min_max(
+                                    row_rect.left_top(),
+                                    Pos2::new(
+                                        (row_rect.right() - right_w - 8.0)
+                                            .max(row_rect.left() + 100.0),
+                                        row_rect.bottom(),
+                                    ),
+                                );
+                                let right_rect = Rect::from_min_max(
+                                    Pos2::new(row_rect.right() - right_w, row_rect.top()),
+                                    row_rect.right_bottom(),
+                                );
+
+                                let mut left_ui = ui.new_child(
+                                    egui::UiBuilder::new()
+                                        .max_rect(left_rect)
+                                        .layout(egui::Layout::left_to_right(egui::Align::Center)),
+                                );
+                                let path_str = item.path.to_string_lossy().to_string();
+                                let short = truncate_middle(&path_str, 46);
+                                if vector_checkbox_row(&mut left_ui, pal, &mut checked, &short) {
+                                    if checked {
+                                        self.ai_selected.insert(item.id.clone());
+                                    } else {
+                                        self.ai_selected.remove(&item.id);
+                                    }
+                                }
+
+                                let mut right_ui = ui.new_child(
+                                    egui::UiBuilder::new()
+                                        .max_rect(right_rect)
+                                        .layout(egui::Layout::right_to_left(egui::Align::Center)),
+                                );
+                                if compact_pill_button(
+                                    &mut right_ui,
+                                    pal,
+                                    if lang == Lang::ZhCn { "打开目录" } else { "Open Dir" },
+                                    false,
+                                )
+                                .on_hover_text(item.display_desc(lang))
+                                .clicked()
+                                {
+                                    open_file_in_explorer(&path_str);
+                                }
+                                right_ui.add_space(6.0);
+                                right_ui.label(
+                                    egui::RichText::new(format_bytes(item.size))
+                                        .small()
+                                        .color(pal.text_muted),
+                                );
+                            }
+                        });
+                    draw_hairline(ui, pal);
                 }
             }
         });
