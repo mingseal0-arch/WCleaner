@@ -13,22 +13,20 @@ pub mod tweaks;
 
 use std::path::{Path, PathBuf};
 
-/// Resolves a rule or resource file by checking:
-/// 1. Next to the running executable (portable mode)
-/// 2. `./rules/<name>`
-/// 3. `./<name>`
-/// 4. `%AppData%/WCleaner/<name>`
+/// Built-in rule databases embedded directly into the binary so `WCleaner.exe`
+/// runs as a 100% standalone single-file executable with zero external files required.
+pub const EMBEDDED_WINAPP2_INI: &str = include_str!("../../../Winapp2.ini");
+pub const EMBEDDED_WINAPP_CN_INI: &str = include_str!("../../../rules/winapp_cn.ini");
+pub const EMBEDDED_WIN_RULES_INI: &str = include_str!("../../../rules/tweaks/WinRules.ini");
+pub const EMBEDDED_WIN_RULES_ZH_CN_INI: &str = include_str!("../../../rules/tweaks/Lang/zh-CN.ini");
+
+/// Resolves an optional external override file next to the executable, `./rules/`, or `%AppData%/WCleaner/`.
 pub fn resolve_data_file(name: &str) -> Option<PathBuf> {
     let mut candidates = Vec::new();
     if let Ok(exe) = std::env::current_exe() {
         if let Some(dir) = exe.parent() {
             candidates.push(dir.join("rules").join(name));
             candidates.push(dir.join(name));
-            // Also check repo root when running via `cargo run` from target/debug
-            if let Some(root) = dir.parent().and_then(|p| p.parent()) {
-                candidates.push(root.join("rules").join(name));
-                candidates.push(root.join(name));
-            }
         }
     }
     if let Ok(cwd) = std::env::current_dir() {
@@ -69,7 +67,7 @@ pub fn is_portable_mode() -> bool {
         .unwrap_or(false)
 }
 
-/// Convenience helper for checking if any path in a list exists.
+/// Ensures a directory exists on disk.
 pub fn ensure_dir(path: &Path) -> std::io::Result<()> {
     if !path.exists() {
         std::fs::create_dir_all(path)?;

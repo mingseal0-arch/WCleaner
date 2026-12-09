@@ -29,8 +29,8 @@
 - **完整简体中文支持**：
   - Rust 版默认简体中文并支持一键切换 English。
   - 同步补全原 WinUI 3 版 `Resources.resw`（388/388）与全部 98 条系统优化规则翻译（`zh-CN.ini`）。
-- **GitHub Actions 自动编译与打包**：
-  - 每次推送自动在 `windows-latest`（MSVC）上运行单元测试并编译发布 `WCleaner-win-x64.zip` 便携包。
+- **单文件独立 EXE + GitHub Actions 自动编译**：
+  - 全部规则库（`Winapp2.ini`、`winapp_cn.ini`、`WinRules.ini` 及简体中文翻译）直接内嵌于程序内部，双击单个 **`WCleaner-win-x64.exe`** 即可运行，无需解压或携带任何外部文件夹。
 
 ## 清理规则数据库
 

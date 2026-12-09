@@ -588,6 +588,26 @@ pub fn segmented_pills<T: Copy + PartialEq>(
     changed
 }
 
+/// Draws a crisp 16x16 vector checkbox (blue filled + white check when ticked).
+pub fn draw_vector_checkbox(ui: &mut egui::Ui, pal: Palette, checked: bool) {
+    let (rect, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
+    let p = ui.painter();
+    if checked {
+        p.rect_filled(rect, Rounding::same(4.0), pal.accent);
+        let c = rect.center();
+        let st = Stroke::new(1.8_f32, Color32::WHITE);
+        p.line_segment([c + Vec2::new(-3.8, 0.2), c + Vec2::new(-1.0, 3.0)], st);
+        p.line_segment([c + Vec2::new(-1.0, 3.0), c + Vec2::new(4.2, -3.0)], st);
+    } else {
+        p.rect(
+            rect,
+            Rounding::same(4.0),
+            pal.bg_page,
+            Stroke::new(1.3_f32, pal.border),
+        );
+    }
+}
+
 /// Draws a rounded colored square badge (`WIN`, `CN`, `AI`, `DUP`) like `GL` in Screenshot 2.
 pub fn draw_square_tag(ui: &mut egui::Ui, text: &str, color: Color32) {
     let (rect, _) = ui.allocate_exact_size(Vec2::new(32.0, 22.0), Sense::hover());

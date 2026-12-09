@@ -310,8 +310,67 @@ pub fn scan_ai_and_build_caches(
 }
 
 pub fn clean_ai_cache_items(items: &[AiCacheItem], mode: DeleteMode) -> DeleteSummary {
-    let paths: Vec<PathBuf> = items.iter().map(|i| i.path.clone()).collect();
-    delete_paths(&paths, mode)
+    let mut summary = DeleteSummary::default();
+
+    for item in items {
+        if !item.path.exists() {
+            continue;
+        }
+        if item.path.is_file() {
+            let sub = delete_paths(std::slice::from_ref(&item.path), mode);
+            merge_summary(&mut summary, sub);
+            continue;
+        }
+
+        // For directories: try whole-directory deletion first; if any file inside is locked
+        // by a running app (e.g. Cursor/Chrome/Ollama), fall back to deleting individual
+        // unlocked files inside the folder so we still reclaim as much space as possible.
+        let sub = delete_paths(std::slice::from_ref(&item.path), mode);
+        if sub.failed_count == 0 {
+            merge_summary(&mut summary, sub);
+        } else {
+            let fallback = clean_directory_contents_best_effort(&item.path, mode);
+            merge_summary(&mut summary, fallback);
+        }
+    }
+
+    summary
+}
+
+fn merge_summary(dst: &mut DeleteSummary, src: DeleteSummary) {
+    dst.deleted_count += src.deleted_count;
+    dst.freed_bytes = dst.freed_bytes.saturating_add(src.freed_bytes);
+    dst.failed_count += src.failed_count;
+    dst.failed_paths.extend(src.failed_paths);
+}
+
+fn clean_directory_contents_best_effort(dir: &Path, mode: DeleteMode) -> DeleteSummary {
+    let mut summary = DeleteSummary::default();
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return summary;
+    };
+
+    for entry in rd.flatten() {
+        let p = entry.path();
+        if p.is_dir() && !p.is_symlink() {
+            let sub = clean_directory_contents_best_effort(&p, mode);
+            merge_summary(&mut summary, sub);
+            let _ = std::fs::remove_dir(&p);
+        } else if p.is_file() {
+            let size = entry.metadata().map(|m| m.len()).unwrap_or(0);
+            let res = match mode {
+                DeleteMode::RecycleBin => trash::delete(&p).is_ok(),
+                DeleteMode::Permanent => std::fs::remove_file(&p).is_ok(),
+            };
+            if res {
+                summary.deleted_count += 1;
+                summary.freed_bytes = summary.freed_bytes.saturating_add(size);
+            } else {
+                summary.failed_count += 1;
+            }
+        }
+    }
+    summary
 }
 
 fn scan_project_dir(

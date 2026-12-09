@@ -9,7 +9,9 @@ use wcleaner_core::parser::Winapp2Parser;
 use wcleaner_core::scanner::CleaningService;
 use wcleaner_core::settings::AppSettings;
 use wcleaner_core::tweaks::{localize_tweak_category, TweakDatabase, TweakState};
-use wcleaner_core::{custom_rules_dir, resolve_data_file};
+use wcleaner_core::{
+    custom_rules_dir, resolve_data_file, EMBEDDED_WINAPP2_INI, EMBEDDED_WINAPP_CN_INI,
+};
 
 #[derive(Parser)]
 #[command(name = "wcleaner-cli", version, about = "WCleaner CLI — Windows 清理与系统优化工具")]
@@ -64,6 +66,8 @@ fn load_detected_entries(settings: &AppSettings) -> Vec<CleanerEntry> {
             if let Ok(list) = Winapp2Parser::parse_file(&p) {
                 raw.extend(list);
             }
+        } else {
+            raw.extend(Winapp2Parser::parse(EMBEDDED_WINAPP_CN_INI, "winapp_cn.ini"));
         }
     }
     if settings.enable_winapp2 {
@@ -71,6 +75,8 @@ fn load_detected_entries(settings: &AppSettings) -> Vec<CleanerEntry> {
             if let Ok(list) = Winapp2Parser::parse_file(&p) {
                 raw.extend(list);
             }
+        } else {
+            raw.extend(Winapp2Parser::parse(EMBEDDED_WINAPP2_INI, "Winapp2.ini"));
         }
     }
     if let Some(custom) = &settings.custom_database_path {
@@ -213,13 +219,7 @@ fn main() -> Result<()> {
             }
         }
         Commands::Tweaks { apply, reset } => {
-            let Some(rules_path) = resolve_data_file("tweaks/WinRules.ini")
-                .or_else(|| resolve_data_file("WinRules.ini"))
-            else {
-                anyhow::bail!("WinRules.ini not found");
-            };
-            let lang_path = resolve_data_file("tweaks/Lang/zh-CN.ini");
-            let db = TweakDatabase::load(&rules_path, lang_path.as_deref())?;
+            let db = TweakDatabase::load_default();
 
             if let Some(target) = apply {
                 let q = target.to_lowercase();

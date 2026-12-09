@@ -50,15 +50,36 @@ pub struct TweakDatabase {
 impl TweakDatabase {
     pub fn load(rules_path: &Path, lang_path: Option<&Path>) -> Result<Self> {
         let content = std::fs::read_to_string(rules_path)?;
-        let rules = parse_win_rules(&content);
-        let translations = lang_path
-            .and_then(|p| std::fs::read_to_string(p).ok())
-            .map(|c| parse_rule_translations(&c))
+        let lang_content = lang_path.and_then(|p| std::fs::read_to_string(p).ok());
+        Ok(Self::from_str(&content, lang_content.as_deref()))
+    }
+
+    /// Loads from embedded or in-memory INI strings (used in standalone single-EXE mode).
+    pub fn from_str(rules_ini: &str, lang_ini: Option<&str>) -> Self {
+        let rules = parse_win_rules(rules_ini);
+        let translations = lang_ini
+            .map(parse_rule_translations)
             .unwrap_or_default();
-        Ok(Self {
+        Self {
             rules,
             translations,
-        })
+        }
+    }
+
+    /// Loads external override files if present, otherwise uses built-in embedded rules.
+    pub fn load_default() -> Self {
+        if let Some(rules_path) = crate::resolve_data_file("tweaks/WinRules.ini")
+            .or_else(|| crate::resolve_data_file("WinRules.ini"))
+        {
+            let lang_path = crate::resolve_data_file("tweaks/Lang/zh-CN.ini");
+            if let Ok(db) = Self::load(&rules_path, lang_path.as_deref()) {
+                return db;
+            }
+        }
+        Self::from_str(
+            crate::EMBEDDED_WIN_RULES_INI,
+            Some(crate::EMBEDDED_WIN_RULES_ZH_CN_INI),
+        )
     }
 
     pub fn display_name<'a>(&'a self, rule: &'a TweakRule, lang: Lang) -> &'a str {

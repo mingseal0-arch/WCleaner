@@ -13,7 +13,7 @@ env:
 
 jobs:
   build-windows:
-    name: Build Windows x64 (MSVC)
+    name: Build Standalone WCleaner.exe (Windows x64 MSVC)
     runs-on: windows-latest
     permissions:
       contents: write
@@ -33,33 +33,24 @@ jobs:
       - name: Run unit tests
         run: cargo test --workspace
 
-      - name: Build release binaries
-        run: cargo build --release --workspace
+      - name: Build standalone release EXE
+        run: cargo build --release --bin wcleaner
 
-      - name: Package portable ZIP
+      - name: Prepare standalone EXE
         shell: pwsh
         run: |
-          $dist = "dist/WCleaner"
-          New-Item -ItemType Directory -Force -Path "$dist/rules/tweaks/Lang" | Out-Null
-          Copy-Item "target/release/wcleaner.exe" "$dist/"
-          Copy-Item "target/release/wcleaner-cli.exe" "$dist/"
-          Copy-Item "Winapp2.ini" "$dist/"
-          Copy-Item "Winsys.ini" "$dist/"
-          Copy-Item "rules/winapp_cn.ini" "$dist/rules/"
-          Copy-Item "rules/tweaks/WinRules.ini" "$dist/rules/tweaks/"
-          Copy-Item "rules/tweaks/Lang/zh-CN.ini" "$dist/rules/tweaks/Lang/"
-          Copy-Item "README_ZH.md" "$dist/"
-          Compress-Archive -Path "$dist/*" -DestinationPath "dist/WCleaner-win-x64.zip" -Force
+          New-Item -ItemType Directory -Force -Path "dist" | Out-Null
+          Copy-Item "target/release/wcleaner.exe" "dist/WCleaner-win-x64.exe" -Force
 
-      - name: Upload WCleaner portable ZIP
+      - name: Upload standalone WCleaner.exe
         uses: actions/upload-artifact@v4
         with:
-          name: WCleaner-win-x64
-          path: dist/WCleaner-win-x64.zip
+          name: WCleaner-win-x64.exe
+          path: dist/WCleaner-win-x64.exe
 
       - name: Publish GitHub Release on tag
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
-          files: dist/WCleaner-win-x64.zip
+          files: dist/WCleaner-win-x64.exe
           generate_release_notes: true
