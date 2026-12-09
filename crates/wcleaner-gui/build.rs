@@ -1,4 +1,8 @@
 fn main() {
+    println!("cargo:rerun-if-env-changed=WCLEANER_SKIP_RES");
+    if std::env::var_os("WCLEANER_SKIP_RES").is_some() {
+        return;
+    }
     #[cfg(windows)]
     {
         let mut res = winresource::WindowsResource::new();

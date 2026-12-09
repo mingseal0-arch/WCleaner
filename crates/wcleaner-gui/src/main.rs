@@ -2588,7 +2588,7 @@ impl WCleanerApp {
                         if action_pill_button(
                             ui,
                             pal,
-                            Some((VecIcon::ListCheck, pal.text_primary)),
+                            Some((VecIcon::Sort, pal.text_primary)),
                             if all_selected {
                                 if lang == Lang::ZhCn { "取消全选" } else { "Clear" }
                             } else if lang == Lang::ZhCn {
@@ -2645,7 +2645,15 @@ impl WCleanerApp {
             });
         draw_hairline(ui, pal);
 
-        self.render_search_bar(ui, pal);
+        self.render_search_bar(
+            ui,
+            pal,
+            if lang == Lang::ZhCn {
+                "搜索注册表路径、名称或原因..."
+            } else {
+                "Search registry path, name, or reason..."
+            },
+        );
 
         egui::ScrollArea::vertical()
             .id_salt("registry_scroll")
