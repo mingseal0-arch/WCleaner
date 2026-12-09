@@ -210,8 +210,9 @@ struct WCleanerApp {
     new_exclusion_input: String,
     selected_exclusions: HashSet<String>,
 
-    // Confirmation modal
+    // Confirmation & auxiliary tool modals
     confirm_modal: Option<ConfirmAction>,
+    show_sys_tools_modal: bool,
 
     // Async worker state
     egui_ctx: egui::Context,
@@ -274,6 +275,7 @@ impl WCleanerApp {
             new_exclusion_input: String::new(),
             selected_exclusions: HashSet::new(),
             confirm_modal: None,
+            show_sys_tools_modal: false,
             egui_ctx: cc.egui_ctx.clone(),
             busy: false,
             toast: None,
@@ -1937,6 +1939,20 @@ impl WCleanerApp {
                         {
                             self.start_scan();
                         }
+
+                        if action_pill_button(
+                            ui,
+                            pal,
+                            Some((VecIcon::Wrench, pal.text_secondary)),
+                            if lang == Lang::ZhCn { "系统工具" } else { "Sys Tools" },
+                            false,
+                            false,
+                            true,
+                        )
+                        .clicked()
+                        {
+                            self.show_sys_tools_modal = true;
+                        }
                     });
                 });
             });
@@ -2413,7 +2429,7 @@ impl WCleanerApp {
                         })
                         .show(ui, |ui| {
                             ui.set_min_width(ui.available_width());
-                            for (idx, item) in g.files.iter().enumerate() {
+                            for item in &g.files {
                                 let mut checked = self.dup_selected.contains(&item.path);
                                 let row_w = ui.available_width();
                                 let (row_rect, _) =
@@ -2438,11 +2454,8 @@ impl WCleanerApp {
                                         .max_rect(left_rect)
                                         .layout(egui::Layout::left_to_right(egui::Align::Center)),
                                 );
-                                if idx == 0 {
-                                    draw_subtle_tag(&mut left_ui, pal, s.dup_keep_badge);
-                                }
                                 let path_str = item.path.to_string_lossy().to_string();
-                                let short = truncate_middle(&path_str, 44);
+                                let short = truncate_middle(&path_str, 52);
                                 if vector_checkbox_row(&mut left_ui, pal, &mut checked, &short) {
                                     if checked {
                                         self.dup_selected.insert(item.path.clone());
@@ -3907,6 +3920,183 @@ impl WCleanerApp {
             self.confirm_modal = None;
         }
     }
+
+    fn render_sys_tools_modal(&mut self, ctx: &egui::Context, pal: Palette) {
+        if !self.show_sys_tools_modal {
+            return;
+        }
+        let lang = self.settings.language;
+        let mut open = true;
+        let title = if lang == Lang::ZhCn {
+            "Windows 系统辅助清理工具"
+        } else {
+            "Windows System Cleanup Helpers"
+        };
+        egui::Window::new(title)
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+            .show(ctx, |ui| {
+                ui.set_min_width(360.0);
+                ui.add(
+                    egui::Label::new(
+                        egui::RichText::new(if lang == Lang::ZhCn {
+                            "针对 Windows 更新残留、系统事件日志、DirectX 着色器缓存、传递优化文件等被系统保护或占用的目录，可调用以下系统原生工具进行深度清理："
+                        } else {
+                            "Use built-in Windows tools to safely clean OS-protected files (Windows Update, Delivery Optimization, DirectX cache, Event Logs):"
+                        })
+                        .size(12.5)
+                        .color(pal.text_secondary),
+                    )
+                    .wrap(),
+                );
+                ui.add_space(10.0);
+
+                // 1. Windows Disk Cleanup (cleanmgr.exe)
+                egui::Frame::none()
+                    .fill(pal.bg_surface)
+                    .stroke(Stroke::new(1.0_f32, pal.border))
+                    .rounding(Rounding::same(8.0))
+                    .inner_margin(Margin::symmetric(12.0, 8.0))
+                    .show(ui, |ui| {
+                        ui.set_min_width(336.0);
+                        ui.horizontal(|ui| {
+                            ui.vertical(|ui| {
+                                ui.label(
+                                    egui::RichText::new(if lang == Lang::ZhCn {
+                                        "Windows 磁盘清理 (cleanmgr)"
+                                    } else {
+                                        "Windows Disk Cleanup (cleanmgr)"
+                                    })
+                                    .strong()
+                                    .color(pal.text_primary),
+                                );
+                                ui.label(
+                                    egui::RichText::new(if lang == Lang::ZhCn {
+                                        "清理 Windows 更新、旧版系统、驱动包与 DirectX 缓存"
+                                    } else {
+                                        "Cleans Windows Update, old drivers & DirectX cache"
+                                    })
+                                    .small()
+                                    .color(pal.text_muted),
+                                );
+                            });
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                if compact_pill_button(
+                                    ui,
+                                    pal,
+                                    if lang == Lang::ZhCn { "启动" } else { "Launch" },
+                                    true,
+                                )
+                                .clicked()
+                                {
+                                    launch_windows_disk_cleanup();
+                                    self.show_sys_tools_modal = false;
+                                }
+                            });
+                        });
+                    });
+
+                ui.add_space(6.0);
+
+                // 2. Windows Storage Sense (ms-settings:storagesense)
+                egui::Frame::none()
+                    .fill(pal.bg_surface)
+                    .stroke(Stroke::new(1.0_f32, pal.border))
+                    .rounding(Rounding::same(8.0))
+                    .inner_margin(Margin::symmetric(12.0, 8.0))
+                    .show(ui, |ui| {
+                        ui.set_min_width(336.0);
+                        ui.horizontal(|ui| {
+                            ui.vertical(|ui| {
+                                ui.label(
+                                    egui::RichText::new(if lang == Lang::ZhCn {
+                                        "Windows 存储感知 / 临时文件"
+                                    } else {
+                                        "Windows Storage Sense"
+                                    })
+                                    .strong()
+                                    .color(pal.text_primary),
+                                );
+                                ui.label(
+                                    egui::RichText::new(if lang == Lang::ZhCn {
+                                        "打开系统设置 › 存储，清理传递优化与系统临时文件"
+                                    } else {
+                                        "Opens Settings › Storage for native temp cleanup"
+                                    })
+                                    .small()
+                                    .color(pal.text_muted),
+                                );
+                            });
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                if compact_pill_button(
+                                    ui,
+                                    pal,
+                                    if lang == Lang::ZhCn { "打开" } else { "Open" },
+                                    true,
+                                )
+                                .clicked()
+                                {
+                                    launch_windows_storage_settings();
+                                    self.show_sys_tools_modal = false;
+                                }
+                            });
+                        });
+                    });
+
+                ui.add_space(6.0);
+
+                // 3. Open User %Temp% Folder
+                egui::Frame::none()
+                    .fill(pal.bg_surface)
+                    .stroke(Stroke::new(1.0_f32, pal.border))
+                    .rounding(Rounding::same(8.0))
+                    .inner_margin(Margin::symmetric(12.0, 8.0))
+                    .show(ui, |ui| {
+                        ui.set_min_width(336.0);
+                        ui.horizontal(|ui| {
+                            ui.vertical(|ui| {
+                                ui.label(
+                                    egui::RichText::new(if lang == Lang::ZhCn {
+                                        "打开系统临时目录 (%Temp%)"
+                                    } else {
+                                        "Open %Temp% Folder"
+                                    })
+                                    .strong()
+                                    .color(pal.text_primary),
+                                );
+                                ui.label(
+                                    egui::RichText::new(if lang == Lang::ZhCn {
+                                        "在资源管理器中查看或手动清理残留临时文件"
+                                    } else {
+                                        "Inspect remaining temp files in File Explorer"
+                                    })
+                                    .small()
+                                    .color(pal.text_muted),
+                                );
+                            });
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                if compact_pill_button(
+                                    ui,
+                                    pal,
+                                    if lang == Lang::ZhCn { "打开" } else { "Open" },
+                                    false,
+                                )
+                                .clicked()
+                                {
+                                    let tmp = std::env::temp_dir();
+                                    open_folder_in_explorer(&tmp);
+                                    self.show_sys_tools_modal = false;
+                                }
+                            });
+                        });
+                    });
+            });
+        if !open {
+            self.show_sys_tools_modal = false;
+        }
+    }
 }
 
 impl eframe::App for WCleanerApp {
@@ -4028,6 +4218,7 @@ impl eframe::App for WCleanerApp {
             });
 
         self.render_confirm_modal(ctx, pal);
+        self.render_sys_tools_modal(ctx, pal);
 
         if let Some((title, src)) = self.source_modal.clone() {
             let mut open = true;
@@ -4311,6 +4502,40 @@ fn open_file_in_explorer(path: &str) {
     {
         let _ = std::process::Command::new("explorer.exe")
             .arg(format!("/select,{}", path))
+            .spawn();
+    }
+}
+
+fn open_folder_in_explorer(dir: &std::path::Path) {
+    #[cfg(windows)]
+    {
+        let _ = std::process::Command::new("explorer.exe")
+            .arg(dir)
+            .spawn();
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = dir;
+    }
+}
+
+fn launch_windows_disk_cleanup() {
+    #[cfg(windows)]
+    {
+        let _ = std::process::Command::new("cleanmgr.exe")
+            .args(["/d", "C:"])
+            .spawn();
+    }
+}
+
+fn launch_windows_storage_settings() {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let _ = std::process::Command::new("cmd.exe")
+            .args(["/C", "start", "", "ms-settings:storagesense"])
+            .creation_flags(CREATE_NO_WINDOW)
             .spawn();
     }
 }

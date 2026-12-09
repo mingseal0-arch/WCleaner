@@ -127,6 +127,44 @@ const BUILTIN_TARGETS: &[BuiltinAiTarget] = &[
         default_selected: true,
     },
     BuiltinAiTarget {
+        name_zh: "腾讯 WorkBuddy 缓存、日志与临时文件",
+        name_en: "Tencent WorkBuddy Cache, Logs & Temp",
+        desc_zh: "清理 WorkBuddy 在用户目录 (.workbuddy / WorkBuddy) 及 AppData 产生的缓存、日志、快照与临时文件，不影响账号配置。",
+        desc_en: "WorkBuddy caches, logs, snapshots, and temp files in UserProfile and AppData.",
+        kind: AiCacheKind::AiTools,
+        raw_paths: &[
+            r"%UserProfile%\.workbuddy\cache",
+            r"%UserProfile%\.workbuddy\caches",
+            r"%UserProfile%\.workbuddy\logs",
+            r"%UserProfile%\.workbuddy\log",
+            r"%UserProfile%\.workbuddy\tmp",
+            r"%UserProfile%\.workbuddy\temp",
+            r"%UserProfile%\.workbuddy\snapshots",
+            r"%UserProfile%\.workbuddy\downloads",
+            r"%UserProfile%\WorkBuddy\cache",
+            r"%UserProfile%\WorkBuddy\logs",
+            r"%UserProfile%\WorkBuddy\temp",
+            r"%AppData%\WorkBuddy\Cache",
+            r"%AppData%\WorkBuddy\Code Cache",
+            r"%AppData%\WorkBuddy\GPUCache",
+            r"%AppData%\WorkBuddy\DawnCache",
+            r"%AppData%\WorkBuddy\DawnGraphiteCache",
+            r"%AppData%\WorkBuddy\DawnWebGPUCache",
+            r"%AppData%\WorkBuddy\CachedData",
+            r"%AppData%\WorkBuddy\logs",
+            r"%AppData%\WorkBuddy\Crashpad\reports",
+            r"%AppData%\WorkBuddy\Service Worker\CacheStorage",
+            r"%LocalAppData%\WorkBuddy\Cache",
+            r"%LocalAppData%\WorkBuddy\Code Cache",
+            r"%LocalAppData%\WorkBuddy\GPUCache",
+            r"%LocalAppData%\WorkBuddy\logs",
+            r"%LocalAppData%\WorkBuddy\EBWebView\Default\Cache",
+            r"%LocalAppData%\Tencent\WorkBuddy\Cache",
+            r"%LocalAppData%\Tencent\WorkBuddy\logs",
+        ],
+        default_selected: true,
+    },
+    BuiltinAiTarget {
         name_zh: "豆包 (Doubao) 桌面端缓存与日志",
         name_en: "Doubao Desktop Cache & Logs",
         desc_zh: "字节跳动豆包客户端的渲染缓存、GPU 缓存与运行日志，不影响对话与账号。",
@@ -449,6 +487,15 @@ pub fn scan_ai_and_build_caches(
         })
         .collect();
 
+    // Dynamically discover Chinese & global AI tool caches under %UserProfile%, %AppData%, %LocalAppData%
+    if !cancel.load(Ordering::Relaxed) {
+        let mut seen_paths: std::collections::HashSet<String> = items
+            .iter()
+            .map(|i| i.path.to_string_lossy().to_ascii_lowercase())
+            .collect();
+        scan_dynamic_user_ai_caches(cancel, &mut seen_paths, &mut items);
+    }
+
     // Scan user-specified project roots for compilation caches and AI-generated temporary files
     for root in project_roots {
         if cancel.load(Ordering::Relaxed) {
@@ -461,6 +508,217 @@ pub fn scan_ai_and_build_caches(
 
     items.sort_by(|a, b| b.size.cmp(&a.size));
     items
+}
+
+const DYNAMIC_AI_TOOL_KEYWORDS: &[(&str, &str)] = &[
+    ("workbuddy", "WorkBuddy"),
+    ("codebuddy", "CodeBuddy"),
+    ("doubao", "豆包 (Doubao)"),
+    ("yuanbao", "腾讯元宝 (Yuanbao)"),
+    ("kimi", "Kimi"),
+    ("deepseek", "DeepSeek"),
+    ("qwen", "通义千问 (Qwen)"),
+    ("tongyi", "通义 (Tongyi)"),
+    ("lingma", "通义灵码 (Lingma)"),
+    ("comate", "文心快码 (Comate)"),
+    ("codegeex", "CodeGeeX"),
+    ("marscode", "MarsCode"),
+    ("trae", "Trae"),
+    ("qoder", "Qoder"),
+    ("cursor", "Cursor"),
+    ("windsurf", "Windsurf"),
+    ("codeium", "Codeium"),
+    ("claude", "Claude"),
+    ("codex", "Codex"),
+    ("kiro", "Kiro"),
+    ("cherrystudio", "Cherry Studio"),
+    ("chatbox", "ChatBox"),
+    ("ollama", "Ollama"),
+    ("lm studio", "LM Studio"),
+    ("anythingllm", "AnythingLLM"),
+    ("comfyui", "ComfyUI"),
+    ("dify", "Dify"),
+    ("iflow", "iFlow"),
+    ("opencode", "OpenCode"),
+    ("cline", "Cline"),
+    ("sparkdesk", "讯飞星火"),
+    ("wenxin", "文心一言"),
+    ("chatglm", "智谱清言 (ChatGLM)"),
+    ("zhipu", "智谱 AI"),
+    ("nanoai", "纳米 AI"),
+    ("coze", "扣子 (Coze)"),
+    ("jimeng", "即梦 AI"),
+    ("minimax", "MiniMax"),
+];
+
+const SAFE_AI_CACHE_SUBDIRS: &[&str] = &[
+    "cache",
+    "caches",
+    "cache_data",
+    "code cache",
+    "gpucache",
+    "dawncache",
+    "dawngraphitecache",
+    "dawnwebgpucache",
+    "cacheddata",
+    "log",
+    "logs",
+    "tmp",
+    "temp",
+    "debug",
+    "crashpad",
+    "crashdumps",
+    "snapshots",
+    "shell-snapshots",
+    "paste-cache",
+    "file-history",
+    "updater",
+    "update-cache",
+    "cachestorage",
+];
+
+fn match_ai_tool_label(dir_name_lower: &str) -> Option<&'static str> {
+    let clean = dir_name_lower.trim_start_matches('.');
+    for &(kw, label) in DYNAMIC_AI_TOOL_KEYWORDS {
+        if clean == kw
+            || clean.starts_with(&format!("{}-", kw))
+            || clean.starts_with(&format!("{}_", kw))
+            || clean.starts_with(&format!("{} ", kw))
+            || clean.contains(kw)
+        {
+            return Some(label);
+        }
+    }
+    None
+}
+
+fn scan_dynamic_user_ai_caches(
+    cancel: &AtomicBool,
+    seen_paths: &mut std::collections::HashSet<String>,
+    out: &mut Vec<AiCacheItem>,
+) {
+    let mut base_roots: Vec<PathBuf> = Vec::new();
+    if let Some(home) = dirs::home_dir() {
+        base_roots.push(home);
+    }
+    if let Some(roaming) = dirs::config_dir() {
+        base_roots.push(roaming.join("Tencent"));
+        base_roots.push(roaming);
+    }
+    if let Some(local) = dirs::data_local_dir() {
+        base_roots.push(local.join("Tencent"));
+        base_roots.push(local);
+    }
+
+    for base in base_roots {
+        if cancel.load(Ordering::Relaxed) || !base.is_dir() {
+            continue;
+        }
+        let Ok(rd) = std::fs::read_dir(&base) else {
+            continue;
+        };
+        for entry in rd.flatten() {
+            if cancel.load(Ordering::Relaxed) {
+                return;
+            }
+            let Ok(ft) = entry.file_type() else {
+                continue;
+            };
+            if !ft.is_dir() || ft.is_symlink() {
+                continue;
+            }
+            let name = entry.file_name().to_string_lossy().to_string();
+            let lower = name.to_ascii_lowercase();
+            let Some(tool_label) = match_ai_tool_label(&lower) else {
+                continue;
+            };
+
+            let tool_dir = entry.path();
+            collect_ai_tool_cache_subdirs(&tool_dir, tool_label, 0, cancel, seen_paths, out);
+        }
+    }
+}
+
+fn collect_ai_tool_cache_subdirs(
+    dir: &Path,
+    tool_label: &str,
+    depth: usize,
+    cancel: &AtomicBool,
+    seen_paths: &mut std::collections::HashSet<String>,
+    out: &mut Vec<AiCacheItem>,
+) {
+    if cancel.load(Ordering::Relaxed) || depth > 2 {
+        return;
+    }
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in rd.flatten() {
+        if cancel.load(Ordering::Relaxed) {
+            return;
+        }
+        let Ok(ft) = entry.file_type() else {
+            continue;
+        };
+        if ft.is_symlink() {
+            continue;
+        }
+        let path = entry.path();
+        let name_lower = entry.file_name().to_string_lossy().to_ascii_lowercase();
+
+        if ft.is_dir() {
+            if SAFE_AI_CACHE_SUBDIRS.contains(&name_lower.as_str()) {
+                let key = path.to_string_lossy().to_ascii_lowercase();
+                if seen_paths.insert(key.clone()) {
+                    let size = path_size_cancellable(&path, cancel, 10);
+                    if size > 0 {
+                        out.push(AiCacheItem {
+                            id: format!("dyn_ai:{}", key),
+                            name_zh: format!("{} 缓存与临时文件", tool_label),
+                            name_en: format!("{} Cache & Temp", tool_label),
+                            desc_zh: format!(
+                                "自动识别的 {} 缓存/日志目录 ({})",
+                                tool_label,
+                                path.to_string_lossy()
+                            ),
+                            desc_en: format!(
+                                "Detected {} cache/log folder ({})",
+                                tool_label,
+                                path.to_string_lossy()
+                            ),
+                            kind: AiCacheKind::AiTools,
+                            path,
+                            size,
+                            default_selected: true,
+                        });
+                    }
+                }
+            } else if matches!(
+                name_lower.as_str(),
+                "ebwebview" | "default" | "user data" | "service worker"
+            ) {
+                collect_ai_tool_cache_subdirs(&path, tool_label, depth + 1, cancel, seen_paths, out);
+            }
+        } else if ft.is_file() && depth == 0 && (name_lower.ends_with(".log") || name_lower.ends_with(".tmp")) {
+            let size = entry.metadata().map(|m| m.len()).unwrap_or(0);
+            if size >= 4096 {
+                let key = path.to_string_lossy().to_ascii_lowercase();
+                if seen_paths.insert(key.clone()) {
+                    out.push(AiCacheItem {
+                        id: format!("dyn_ai_file:{}", key),
+                        name_zh: format!("{} 缓存与临时文件", tool_label),
+                        name_en: format!("{} Cache & Temp", tool_label),
+                        desc_zh: format!("{} 日志/临时文件 ({})", tool_label, path.to_string_lossy()),
+                        desc_en: format!("{} log/temp file ({})", tool_label, path.to_string_lossy()),
+                        kind: AiCacheKind::AiTools,
+                        path,
+                        size,
+                        default_selected: true,
+                    });
+                }
+            }
+        }
+    }
 }
 
 pub fn clean_ai_cache_items(items: &[AiCacheItem], mode: DeleteMode) -> DeleteSummary {
