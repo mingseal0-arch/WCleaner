@@ -126,137 +126,99 @@ pub fn scan_duplicates(options: &DuplicateScanOptions, cancel: &AtomicBool) -> V
     let mut groups: Vec<DuplicateGroup> = Vec::new();
     let mut seen_group_keys: HashSet<String> = HashSet::new();
 
-    // 1. Same size (optionally verified with fast partial + full SHA-256 hash)
-    if options.match_same_size {
-        let mut by_size: HashMap<u64, Vec<usize>> = HashMap::new();
-        for (idx, f) in all_files.iter().enumerate() {
-            by_size.entry(f.size).or_default().push(idx);
-        }
+    // Group strictly by identical file size (and SHA-256 hex hash when enabled),
+    // never by filename similarity alone.
+    let mut by_size: HashMap<u64, Vec<usize>> = HashMap::new();
+    for (idx, f) in all_files.iter().enumerate() {
+        by_size.entry(f.size).or_default().push(idx);
+    }
 
-        let candidates: Vec<(u64, Vec<usize>)> = by_size
-            .into_iter()
-            .filter(|(_, idxs)| idxs.len() >= 2)
+    let candidates: Vec<(u64, Vec<usize>)> = by_size
+        .into_iter()
+        .filter(|(_, idxs)| idxs.len() >= 2)
+        .collect();
+
+    let classify_group = |list: &[DuplicateFileItem], verified_hash: bool| -> DuplicateReason {
+        let first_name = list[0].file_name.to_lowercase();
+        let all_same_name = list
+            .iter()
+            .all(|f| f.file_name.to_lowercase() == first_name);
+        if all_same_name && options.match_same_name {
+            return DuplicateReason::SameName;
+        }
+        let (first_base, _) = normalize_numbered_filename(&list[0].file_name);
+        let all_same_base = list
+            .iter()
+            .all(|f| normalize_numbered_filename(&f.file_name).0 == first_base);
+        let any_numbered = list.iter().any(|f| f.is_numbered_copy);
+        if all_same_base && any_numbered && options.match_numbered_copies {
+            return DuplicateReason::NumberedCopy;
+        }
+        if verified_hash {
+            DuplicateReason::SameContent
+        } else {
+            DuplicateReason::SameSize
+        }
+    };
+
+    if options.verify_content_hash {
+        let hashed_groups: Vec<DuplicateGroup> = candidates
+            .par_iter()
+            .flat_map(|(size, idxs)| {
+                if cancel.load(Ordering::Relaxed) {
+                    return Vec::new();
+                }
+                let mut by_hash: HashMap<String, Vec<DuplicateFileItem>> = HashMap::new();
+                for &i in idxs {
+                    if cancel.load(Ordering::Relaxed) {
+                        break;
+                    }
+                    if let Ok(h) = hash_file(&all_files[i].path) {
+                        by_hash.entry(h).or_default().push(all_files[i].clone());
+                    }
+                }
+                by_hash
+                    .into_iter()
+                    .filter(|(_, list)| list.len() >= 2)
+                    .map(|(hash, mut list)| {
+                        sort_group_files(&mut list);
+                        let reason = classify_group(&list, true);
+                        let reclaimable = size.saturating_mul((list.len() - 1) as u64);
+                        let label = list[0].file_name.clone();
+                        DuplicateGroup {
+                            id: format!("content:{}", &hash[..12.min(hash.len())]),
+                            reason,
+                            label,
+                            files: list,
+                            reclaimable_bytes: reclaimable,
+                        }
+                    })
+                    .collect::<Vec<_>>()
+            })
             .collect();
 
-        if options.verify_content_hash {
-            let hashed_groups: Vec<DuplicateGroup> = candidates
-                .par_iter()
-                .flat_map(|(size, idxs)| {
-                    if cancel.load(Ordering::Relaxed) {
-                        return Vec::new();
-                    }
-                    let mut by_hash: HashMap<String, Vec<DuplicateFileItem>> = HashMap::new();
-                    for &i in idxs {
-                        if cancel.load(Ordering::Relaxed) {
-                            break;
-                        }
-                        if let Ok(h) = hash_file(&all_files[i].path) {
-                            by_hash.entry(h).or_default().push(all_files[i].clone());
-                        }
-                    }
-                    by_hash
-                        .into_iter()
-                        .filter(|(_, list)| list.len() >= 2)
-                        .map(|(hash, mut list)| {
-                            sort_group_files(&mut list);
-                            let reclaimable = size.saturating_mul((list.len() - 1) as u64);
-                            let label = list[0].file_name.clone();
-                            DuplicateGroup {
-                                id: format!("content:{}", &hash[..12.min(hash.len())]),
-                                reason: DuplicateReason::SameContent,
-                                label,
-                                files: list,
-                                reclaimable_bytes: reclaimable,
-                            }
-                        })
-                        .collect::<Vec<_>>()
-                })
-                .collect();
-
-            for g in hashed_groups {
-                if seen_group_keys.insert(group_signature(&g.files)) {
-                    groups.push(g);
-                }
-            }
-        } else {
-            for (size, idxs) in candidates {
-                let mut list: Vec<DuplicateFileItem> =
-                    idxs.into_iter().map(|i| all_files[i].clone()).collect();
-                sort_group_files(&mut list);
-                let sig = group_signature(&list);
-                if seen_group_keys.insert(sig) {
-                    let reclaimable = size.saturating_mul((list.len() - 1) as u64);
-                    let label = list[0].file_name.clone();
-                    groups.push(DuplicateGroup {
-                        id: format!("size:{}:{}", size, groups.len()),
-                        reason: DuplicateReason::SameSize,
-                        label,
-                        files: list,
-                        reclaimable_bytes: reclaimable,
-                    });
-                }
+        for g in hashed_groups {
+            if seen_group_keys.insert(group_signature(&g.files)) {
+                groups.push(g);
             }
         }
-    }
-
-    // 2. Same filename (case-insensitive)
-    if options.match_same_name && !cancel.load(Ordering::Relaxed) {
-        let mut by_name: HashMap<String, Vec<usize>> = HashMap::new();
-        for (idx, f) in all_files.iter().enumerate() {
-            by_name
-                .entry(f.file_name.to_lowercase())
-                .or_default()
-                .push(idx);
-        }
-        for (name_lower, idxs) in by_name {
-            if idxs.len() < 2 {
-                continue;
+    } else if options.match_same_size || options.match_same_name || options.match_numbered_copies {
+        for (size, idxs) in candidates {
+            if cancel.load(Ordering::Relaxed) {
+                break;
             }
             let mut list: Vec<DuplicateFileItem> =
                 idxs.into_iter().map(|i| all_files[i].clone()).collect();
             sort_group_files(&mut list);
+            let reason = classify_group(&list, false);
             let sig = group_signature(&list);
             if seen_group_keys.insert(sig) {
-                let reclaimable: u64 = list.iter().skip(1).map(|f| f.size).sum();
+                let reclaimable = size.saturating_mul((list.len() - 1) as u64);
                 let label = list[0].file_name.clone();
                 groups.push(DuplicateGroup {
-                    id: format!("name:{}", name_lower),
-                    reason: DuplicateReason::SameName,
+                    id: format!("size:{}:{}", size, groups.len()),
+                    reason,
                     label,
-                    files: list,
-                    reclaimable_bytes: reclaimable,
-                });
-            }
-        }
-    }
-
-    // 3. Numbered copies (e.g. report.pdf + report (1).pdf + report - 副本.pdf + report_2.pdf)
-    if options.match_numbered_copies && !cancel.load(Ordering::Relaxed) {
-        let mut by_base: HashMap<String, Vec<usize>> = HashMap::new();
-        for (idx, f) in all_files.iter().enumerate() {
-            let (base_key, _) = normalize_numbered_filename(&f.file_name);
-            by_base.entry(base_key).or_default().push(idx);
-        }
-
-        for (base_key, idxs) in by_base {
-            if idxs.len() < 2 {
-                continue;
-            }
-            // Only treat as a numbered-copy group if at least one file has a copy/index suffix
-            let has_numbered = idxs.iter().any(|&i| all_files[i].is_numbered_copy);
-            if !has_numbered {
-                continue;
-            }
-            let mut list: Vec<DuplicateFileItem> =
-                idxs.into_iter().map(|i| all_files[i].clone()).collect();
-            sort_group_files(&mut list);
-            let sig = group_signature(&list);
-            if seen_group_keys.insert(sig) {
-                let reclaimable: u64 = list.iter().skip(1).map(|f| f.size).sum();
-                groups.push(DuplicateGroup {
-                    id: format!("numbered:{}", base_key),
-                    reason: DuplicateReason::NumberedCopy,
-                    label: base_key,
                     files: list,
                     reclaimable_bytes: reclaimable,
                 });
@@ -609,5 +571,33 @@ mod tests {
             normalize_numbered_filename("2026-12-09.log"),
             ("2026-12-09.log".into(), false)
         );
+    }
+
+    #[test]
+    fn different_size_similar_names_are_not_duplicates() {
+        let dir = std::env::temp_dir().join(format!("wcleaner_dup_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        // Different sizes, numbered names -> MUST NOT match
+        std::fs::write(dir.join("8月巡查-1.jpg"), vec![1u8; 2048]).unwrap();
+        std::fs::write(dir.join("8月巡查-2.jpg"), vec![2u8; 4096]).unwrap();
+
+        // Same size & same content, numbered copy -> MUST match as NumberedCopy
+        std::fs::write(dir.join("report.pdf"), vec![9u8; 3000]).unwrap();
+        std::fs::write(dir.join("report (1).pdf"), vec![9u8; 3000]).unwrap();
+
+        let opts = DuplicateScanOptions {
+            roots: vec![dir.clone()],
+            min_size_bytes: 1,
+            ..Default::default()
+        };
+        let cancel = AtomicBool::new(false);
+        let groups = scan_duplicates(&opts, &cancel);
+        assert_eq!(groups.len(), 1);
+        assert_eq!(groups[0].reason, DuplicateReason::NumberedCopy);
+        assert_eq!(groups[0].files.len(), 2);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

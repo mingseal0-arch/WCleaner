@@ -2403,47 +2403,73 @@ impl WCleanerApp {
                     egui::Frame::none()
                         .fill(pal.bg_surface)
                         .inner_margin(Margin {
-                            left: 16.0,
-                            right: 20.0,
+                            left: 14.0,
+                            right: 16.0,
                             top: 6.0,
                             bottom: 6.0,
                         })
                         .show(ui, |ui| {
+                            ui.set_min_width(ui.available_width());
                             for (idx, item) in g.files.iter().enumerate() {
                                 let mut checked = self.dup_selected.contains(&item.path);
-                                ui.horizontal(|ui| {
-                                    let right_w = if idx == 0 { 124.0 } else { 70.0 };
-                                    let left_w = (ui.available_width() - right_w - 8.0).max(140.0);
-                                    ui.allocate_ui_with_layout(
-                                        Vec2::new(left_w, 24.0),
-                                        egui::Layout::left_to_right(egui::Align::Center),
-                                        |ui| {
-                                            let short = truncate_middle(&item.path.to_string_lossy(), 48);
-                                            if vector_checkbox_row(ui, pal, &mut checked, &short) {
-                                                if checked {
-                                                    self.dup_selected.insert(item.path.clone());
-                                                } else {
-                                                    self.dup_selected.remove(&item.path);
-                                                }
-                                            }
-                                        },
-                                    );
-                                    ui.allocate_ui_with_layout(
-                                        Vec2::new(right_w, 24.0),
-                                        egui::Layout::right_to_left(egui::Align::Center),
-                                        |ui| {
-                                            ui.label(
-                                                egui::RichText::new(format_bytes(item.size))
-                                                    .small()
-                                                    .color(pal.text_muted),
-                                            );
-                                            if idx == 0 {
-                                                ui.add_space(4.0);
-                                                draw_subtle_tag(ui, pal, s.dup_keep_badge);
-                                            }
-                                        },
-                                    );
-                                });
+                                let row_w = ui.available_width();
+                                let (row_rect, _) =
+                                    ui.allocate_exact_size(Vec2::new(row_w, 28.0), Sense::hover());
+
+                                let right_w = 148.0_f32.min(row_w * 0.40);
+                                let left_rect = Rect::from_min_max(
+                                    row_rect.left_top(),
+                                    Pos2::new(
+                                        (row_rect.right() - right_w - 8.0)
+                                            .max(row_rect.left() + 100.0),
+                                        row_rect.bottom(),
+                                    ),
+                                );
+                                let right_rect = Rect::from_min_max(
+                                    Pos2::new(row_rect.right() - right_w, row_rect.top()),
+                                    row_rect.right_bottom(),
+                                );
+
+                                let mut left_ui = ui.new_child(
+                                    egui::UiBuilder::new()
+                                        .max_rect(left_rect)
+                                        .layout(egui::Layout::left_to_right(egui::Align::Center)),
+                                );
+                                if idx == 0 {
+                                    draw_subtle_tag(&mut left_ui, pal, s.dup_keep_badge);
+                                }
+                                let path_str = item.path.to_string_lossy().to_string();
+                                let short = truncate_middle(&path_str, 44);
+                                if vector_checkbox_row(&mut left_ui, pal, &mut checked, &short) {
+                                    if checked {
+                                        self.dup_selected.insert(item.path.clone());
+                                    } else {
+                                        self.dup_selected.remove(&item.path);
+                                    }
+                                }
+
+                                let mut right_ui = ui.new_child(
+                                    egui::UiBuilder::new()
+                                        .max_rect(right_rect)
+                                        .layout(egui::Layout::right_to_left(egui::Align::Center)),
+                                );
+                                if compact_pill_button(
+                                    &mut right_ui,
+                                    pal,
+                                    if lang == Lang::ZhCn { "打开目录" } else { "Open Dir" },
+                                    false,
+                                )
+                                .on_hover_text(&path_str)
+                                .clicked()
+                                {
+                                    open_file_in_explorer(&path_str);
+                                }
+                                right_ui.add_space(6.0);
+                                right_ui.label(
+                                    egui::RichText::new(format_bytes(item.size))
+                                        .small()
+                                        .color(pal.text_muted),
+                                );
                             }
                         });
                     draw_hairline(ui, pal);
