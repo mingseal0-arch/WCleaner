@@ -503,6 +503,78 @@ pub fn scan_registry_issues(cancel: &AtomicBool) -> Vec<RegIssue> {
         }
     }
 
+    // 8. Invalid Registered Applications (HKCR\Applications\*\shell\open\command)
+    if !cancel.load(Ordering::Relaxed) {
+        if let Ok(apps_root) = RegKey::predef(HKEY_CLASSES_ROOT).open_subkey_with_flags("Applications", KEY_READ) {
+            for app_name in apps_root.enum_keys().flatten() {
+                if cancel.load(Ordering::Relaxed) {
+                    break;
+                }
+                let cmd_sub = format!("{}\\shell\\open\\command", app_name);
+                if let Ok(cmd_key) = apps_root.open_subkey_with_flags(&cmd_sub, KEY_READ) {
+                    if let Ok(cmd) = cmd_key.get_value::<String, _>("") {
+                        if let Some(exe_path) = extract_local_exe_path(&cmd, &expander) {
+                            if !Path::new(&exe_path).exists() {
+                                push_issue(
+                                    RegIssueKind::InvalidAppPaths,
+                                    "HKCR",
+                                    format!("Applications\\{}", app_name),
+                                    None,
+                                    format!("打开方式残留: {}", app_name),
+                                    exe_path,
+                                    "文件“打开方式”关联的程序已不存在".to_string(),
+                                    "Open-With application executable is missing".to_string(),
+                                    true,
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // 9. Invalid Windows Firewall Rules pointing to deleted executables
+    if !cancel.load(Ordering::Relaxed) {
+        let fw_key = r"SYSTEM\CurrentControlSet\Services\SharedAccess\Parameters\FirewallPolicy\FirewallRules";
+        if let Ok(key) = RegKey::predef(HKEY_LOCAL_MACHINE).open_subkey_with_flags(fw_key, KEY_READ) {
+            for item in key.enum_values().flatten() {
+                if cancel.load(Ordering::Relaxed) {
+                    break;
+                }
+                let (val_name, _) = item;
+                if let Ok(rule_str) = key.get_value::<String, _>(&val_name) {
+                    if let Some(app_part) = rule_str
+                        .split('|')
+                        .find(|seg| seg.len() > 4 && seg[..4].eq_ignore_ascii_case("App="))
+                    {
+                        let raw_app = &app_part[4..];
+                        if let Some(exe_path) = extract_local_exe_path(raw_app, &expander) {
+                            if !Path::new(&exe_path).exists() {
+                                let fname = Path::new(&exe_path)
+                                    .file_name()
+                                    .and_then(|n| n.to_str())
+                                    .unwrap_or(&exe_path)
+                                    .to_string();
+                                push_issue(
+                                    RegIssueKind::InvalidCompat,
+                                    "HKLM",
+                                    fw_key.to_string(),
+                                    Some(val_name),
+                                    format!("失效防火墙规则: {}", fname),
+                                    exe_path,
+                                    "防火墙放行规则对应的程序已不存在".to_string(),
+                                    "Firewall rule points to a missing executable".to_string(),
+                                    true,
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     out
 }
 

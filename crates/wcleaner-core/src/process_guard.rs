@@ -40,6 +40,12 @@ const KNOWN_APPS: &[AppSignature] = &[
         keywords: &["microsoft edge", r"\microsoft\edge\"],
     },
     AppSignature {
+        process_name: "msedgewebview2.exe",
+        display_name_zh: "Edge WebView2 渲染进程",
+        display_name_en: "Edge WebView2 Runtime",
+        keywords: &["webview", "ebwebview", "microsoft edge"],
+    },
+    AppSignature {
         process_name: "firefox.exe",
         display_name_zh: "Mozilla Firefox 浏览器",
         display_name_en: "Mozilla Firefox",
@@ -92,6 +98,24 @@ const KNOWN_APPS: &[AppSignature] = &[
         display_name_zh: "微信 (Weixin 4.0)",
         display_name_en: "Weixin",
         keywords: &["xwechat", "wechat", "微信"],
+    },
+    AppSignature {
+        process_name: "WeChatAppEx.exe",
+        display_name_zh: "微信小程序/内置浏览器进程",
+        display_name_en: "WeChat Web Engine",
+        keywords: &["xwechat", "wechat", "微信"],
+    },
+    AppSignature {
+        process_name: "baidunetdisk.exe",
+        display_name_zh: "百度网盘",
+        display_name_en: "Baidu Netdisk",
+        keywords: &["baidunetdisk", "百度网盘"],
+    },
+    AppSignature {
+        process_name: "bilibili.exe",
+        display_name_zh: "哔哩哔哩客户端",
+        display_name_en: "Bilibili Desktop",
+        keywords: &["bilibili", "哔哩哔哩"],
     },
     AppSignature {
         process_name: "QQ.exe",
