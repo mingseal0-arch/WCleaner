@@ -136,6 +136,7 @@ struct WCleanerApp {
     selected_entries: HashSet<String>,
     total_parsed_rules: usize,
     scan_results: Vec<ScanResult>,
+    scan_selected_files: HashSet<String>,
     expanded_scan_entry: Option<String>,
     source_modal: Option<(String, String)>,
 
@@ -200,6 +201,7 @@ impl WCleanerApp {
             selected_entries: HashSet::new(),
             total_parsed_rules: 0,
             scan_results: Vec::new(),
+            scan_selected_files: HashSet::new(),
             expanded_scan_entry: None,
             source_modal: None,
             dup_filter: DupFilter::All,
@@ -324,6 +326,7 @@ impl WCleanerApp {
 
         self.busy = true;
         self.scan_results.clear();
+        self.scan_selected_files.clear();
         self.expanded_scan_entry = None;
         self.toast = None;
         self.cancel_flag.store(false, Ordering::Relaxed);
@@ -346,10 +349,41 @@ impl WCleanerApp {
             self.start_scan();
             return;
         }
+        // Only clean files that remain checked in scan_selected_files
+        let scans: Vec<ScanResult> = self
+            .scan_results
+            .iter()
+            .filter_map(|r| {
+                let files: Vec<_> = r
+                    .files
+                    .iter()
+                    .filter(|f| self.scan_selected_files.contains(&f.path))
+                    .cloned()
+                    .collect();
+                if files.is_empty() && r.reg_keys.is_empty() {
+                    return None;
+                }
+                let total_bytes = files.iter().map(|f| f.size).sum();
+                Some(ScanResult {
+                    entry_name: r.entry_name.clone(),
+                    files,
+                    reg_keys: r.reg_keys.clone(),
+                    total_bytes,
+                })
+            })
+            .collect();
+
+        if scans.is_empty() {
+            self.toast = Some((
+                strings(self.settings.language).status_nothing_selected.to_string(),
+                ToastKind::Warning,
+            ));
+            return;
+        }
+
         self.busy = true;
         self.cancel_flag.store(false, Ordering::Relaxed);
 
-        let scans = self.scan_results.clone();
         let entries = self.entries.clone();
         let exclusions = self.settings.parsed_exclusions();
         let cancel = self.cancel_flag.clone();
@@ -574,6 +608,10 @@ impl WCleanerApp {
                 WorkerEvent::ScanFinished(results) => {
                     let total_bytes: u64 = results.iter().map(|r| r.total_bytes).sum();
                     let total_files: usize = results.iter().map(|r| r.files.len()).sum();
+                    self.scan_selected_files = results
+                        .iter()
+                        .flat_map(|r| r.files.iter().map(|f| f.path.clone()))
+                        .collect();
                     self.scan_results = results;
                     if !self.scan_results.is_empty() {
                         // Auto-jump to ScanResults when hits are found
@@ -609,6 +647,7 @@ impl WCleanerApp {
                     skipped_files,
                 } => {
                     self.scan_results.clear();
+                    self.scan_selected_files.clear();
                     self.expanded_scan_entry = None;
                     self.settings.record_clean(freed_bytes, deleted_items);
                     let msg = if lang == Lang::ZhCn {
@@ -850,6 +889,12 @@ impl WCleanerApp {
             .frame(
                 egui::Frame::none()
                     .fill(pal.bg_page)
+                    .rounding(Rounding {
+                        nw: 12.0,
+                        ne: 12.0,
+                        sw: 0.0,
+                        se: 0.0,
+                    })
                     .stroke(Stroke::new(1.0_f32, pal.border_light))
                     .inner_margin(Margin::symmetric(12.0, 8.0)),
             )
@@ -991,8 +1036,19 @@ impl WCleanerApp {
 
         let (headline, sub_left, sub_right, cta_icon, cta_label, cta_action) = match self.tab {
             ActiveTab::Cleaner => {
-                let reclaim: u64 = self.scan_results.iter().map(|r| r.total_bytes).sum();
-                let files: usize = self.scan_results.iter().map(|r| r.files.len()).sum();
+                let reclaim: u64 = self
+                    .scan_results
+                    .iter()
+                    .flat_map(|r| r.files.iter())
+                    .filter(|f| self.scan_selected_files.contains(&f.path))
+                    .map(|f| f.size)
+                    .sum();
+                let files: usize = self
+                    .scan_results
+                    .iter()
+                    .flat_map(|r| r.files.iter())
+                    .filter(|f| self.scan_selected_files.contains(&f.path))
+                    .count();
                 if self.busy {
                     (
                         if lang == Lang::ZhCn { "正在处理…" } else { "Working…" }.to_string(),
@@ -1182,6 +1238,12 @@ impl WCleanerApp {
             .frame(
                 egui::Frame::none()
                     .fill(pal.bg_surface)
+                    .rounding(Rounding {
+                        nw: 0.0,
+                        ne: 0.0,
+                        sw: 12.0,
+                        se: 12.0,
+                    })
                     .stroke(Stroke::new(1.0_f32, pal.border))
                     .inner_margin(Margin::symmetric(12.0, 8.0)),
             )
@@ -1515,35 +1577,39 @@ impl WCleanerApp {
                     if expanded {
                         egui::Frame::none()
                             .fill(pal.bg_surface)
+                            .stroke(Stroke::new(1.0_f32, pal.border_light))
+                            .rounding(Rounding::same(8.0))
+                            .outer_margin(Margin::symmetric(10.0, 4.0))
                             .inner_margin(Margin {
-                                left: 16.0,
-                                right: 20.0,
+                                left: 12.0,
+                                right: 14.0,
                                 top: 6.0,
                                 bottom: 6.0,
                             })
                             .show(ui, |ui| {
                                 for f in r.files.iter().take(60) {
+                                    let mut checked = self.scan_selected_files.contains(&f.path);
                                     ui.horizontal(|ui| {
                                         let total_w = ui.available_width();
-                                        let right_w = 118.0;
+                                        let right_w = 116.0;
                                         let left_w = (total_w - right_w - 8.0).max(140.0);
 
                                         ui.allocate_ui_with_layout(
                                             Vec2::new(left_w, 24.0),
                                             egui::Layout::left_to_right(egui::Align::Center),
                                             |ui| {
-                                                let short_path = truncate_middle(&f.path, 50);
-                                                ui.add(
-                                                    egui::Label::new(
-                                                        egui::RichText::new(short_path)
-                                                            .small()
-                                                            .color(pal.text_secondary),
-                                                    )
-                                                    .truncate(),
-                                                )
-                                                .on_hover_text(&f.path);
+                                                let short_path = truncate_middle(&f.path, 46);
+                                                if vector_checkbox_row(ui, pal, &mut checked, &short_path) {
+                                                    if checked {
+                                                        self.scan_selected_files.insert(f.path.clone());
+                                                    } else {
+                                                        self.scan_selected_files.remove(&f.path);
+                                                    }
+                                                }
                                             },
-                                        );
+                                        )
+                                        .response
+                                        .on_hover_text(&f.path);
 
                                         ui.allocate_ui_with_layout(
                                             Vec2::new(right_w, 24.0),
@@ -1586,7 +1652,6 @@ impl WCleanerApp {
                                     );
                                 }
                             });
-                        draw_hairline(ui, pal);
                     }
                 }
 
@@ -1597,6 +1662,8 @@ impl WCleanerApp {
                         let _ = self.settings.save();
                     }
                     let target_lower = file_path.to_ascii_lowercase();
+                    self.scan_selected_files
+                        .retain(|p| p.to_ascii_lowercase() != target_lower);
                     for r in &mut self.scan_results {
                         if r.entry_name == entry_name {
                             r.files
@@ -2601,28 +2668,47 @@ impl WCleanerApp {
 
                         if !self.settings.global_exclusions.is_empty() {
                             ui.add_space(6.0);
-                            egui::ScrollArea::vertical().max_height(170.0).show(ui, |ui| {
+                            egui::ScrollArea::vertical().max_height(200.0).show(ui, |ui| {
                                 for rule in &self.settings.global_exclusions {
-                                    let mut checked = self.selected_exclusions.contains(rule);
-                                    let short = truncate_middle(rule, 58);
-                                    ui.horizontal(|ui| {
-                                        let w = (ui.available_width() - 12.0).max(160.0);
-                                        ui.allocate_ui_with_layout(
-                                            Vec2::new(w, 24.0),
-                                            egui::Layout::left_to_right(egui::Align::Center),
-                                            |ui| {
-                                                if vector_checkbox_row(ui, pal, &mut checked, &short) {
+                                    let checked = self.selected_exclusions.contains(rule);
+                                    egui::Frame::none()
+                                        .fill(if checked { pal.bg_row_selected } else { pal.bg_page })
+                                        .stroke(Stroke::new(1.0_f32, pal.border_light))
+                                        .rounding(Rounding::same(6.0))
+                                        .inner_margin(Margin::symmetric(10.0, 6.0))
+                                        .show(ui, |ui| {
+                                            ui.horizontal_top(|ui| {
+                                                let (cb_rect, cb_resp) =
+                                                    ui.allocate_exact_size(Vec2::splat(16.0), Sense::click());
+                                                let p = ui.painter();
+                                                if checked {
+                                                    p.rect_filled(cb_rect, Rounding::same(4.0), pal.accent);
+                                                    let c = cb_rect.center();
+                                                    let st = Stroke::new(1.8_f32, Color32::WHITE);
+                                                    p.line_segment([c + Vec2::new(-3.8, 0.2), c + Vec2::new(-1.0, 3.0)], st);
+                                                    p.line_segment([c + Vec2::new(-1.0, 3.0), c + Vec2::new(4.2, -3.0)], st);
+                                                } else {
+                                                    p.rect(cb_rect, Rounding::same(4.0), pal.bg_page, Stroke::new(1.3_f32, pal.border));
+                                                }
+                                                let text_resp = ui.add(
+                                                    egui::Label::new(
+                                                        egui::RichText::new(rule)
+                                                            .size(12.2)
+                                                            .color(pal.text_secondary),
+                                                    )
+                                                    .wrap()
+                                                    .sense(Sense::click()),
+                                                );
+                                                if cb_resp.clicked() || text_resp.clicked() {
                                                     if checked {
-                                                        self.selected_exclusions.insert(rule.clone());
-                                                    } else {
                                                         self.selected_exclusions.remove(rule);
+                                                    } else {
+                                                        self.selected_exclusions.insert(rule.clone());
                                                     }
                                                 }
-                                            },
-                                        )
-                                        .response
-                                        .on_hover_text(rule);
-                                    });
+                                            });
+                                        });
+                                    ui.add_space(4.0);
                                 }
                             });
                         }
@@ -2711,17 +2797,6 @@ impl WCleanerApp {
                                 draw_subtle_tag(ui, pal, "Portable");
                             }
                         });
-
-                        ui.add_space(8.0);
-                        ui.label(
-                            egui::RichText::new(format!(
-                                "v{} · {}",
-                                env!("CARGO_PKG_VERSION"),
-                                s.about_desc
-                            ))
-                            .small()
-                            .color(pal.text_muted),
-                        );
                     });
                 });
         });
@@ -2795,6 +2870,10 @@ impl WCleanerApp {
 }
 
 impl eframe::App for WCleanerApp {
+    fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
+        egui::Rgba::TRANSPARENT.to_array()
+    }
+
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.poll_worker();
         if self.busy {
@@ -2882,13 +2961,22 @@ impl eframe::App for WCleanerApp {
             }
         }
 
-        // Crisp 1px outer frame border for the frameless window
+        // Crisp rounded outer frame border for the frameless window
         let screen = ctx.screen_rect();
+        let border_col = if pal.dark {
+            Color32::from_rgb(64, 74, 94)
+        } else {
+            Color32::from_rgb(203, 213, 225)
+        };
         ctx.layer_painter(egui::LayerId::new(
             egui::Order::Foreground,
             egui::Id::new("window_border"),
         ))
-        .rect_stroke(screen, Rounding::ZERO, Stroke::new(1.0_f32, pal.border));
+        .rect_stroke(
+            screen.shrink(0.5),
+            Rounding::same(12.0),
+            Stroke::new(1.2_f32, border_col),
+        );
     }
 }
 
@@ -3107,6 +3195,7 @@ fn main() -> eframe::Result<()> {
         viewport: egui::ViewportBuilder::default()
             .with_title("WCleaner")
             .with_decorations(false)
+            .with_transparent(true)
             .with_icon(Arc::new(build_app_icon()))
             .with_inner_size([560.0, 780.0])
             .with_min_inner_size([480.0, 620.0]),
