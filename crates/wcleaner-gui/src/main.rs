@@ -3375,7 +3375,7 @@ impl WCleanerApp {
 
     // --- Unified Settings View (Aligned Rows + Checkbox Exclusions) ----------
 
-    fn render_settings_view(&mut self, ctx: &egui::Context, ui: &mut egui::Ui, pal: Palette) {
+    fn render_settings_view(&mut self, _ctx: &egui::Context, ui: &mut egui::Ui, pal: Palette) {
         let lang = self.settings.language;
         let s = strings(lang);
         egui::ScrollArea::vertical().show(ui, |ui| {
@@ -3659,11 +3659,14 @@ impl WCleanerApp {
 
                     ui.add_space(10.0);
 
-                    // Card 3: History & Backup
+                    // Card 3: Cleaning History
                     section_card(pal).show(ui, |ui| {
                         ui.set_min_width(ui.available_width());
                         ui.horizontal(|ui| {
                             ui.label(egui::RichText::new(s.settings_history).size(14.5).strong());
+                            if is_portable_mode() {
+                                draw_subtle_tag(ui, pal, "Portable");
+                            }
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                 if !self.settings.clean_history.is_empty()
                                     && compact_pill_button(ui, pal, s.settings_clear_history, false).clicked()
@@ -3673,73 +3676,70 @@ impl WCleanerApp {
                                 }
                             });
                         });
-                        ui.add_space(4.0);
+                        ui.add_space(6.0);
                         if self.settings.clean_history.is_empty() {
-                            ui.label(egui::RichText::new(s.settings_no_history).small().color(pal.text_muted));
+                            ui.label(
+                                egui::RichText::new(s.settings_no_history)
+                                    .size(13.0)
+                                    .color(pal.text_muted),
+                            );
                         } else {
-                            for h in self.settings.clean_history.iter().rev().take(8) {
-                                ui.label(
-                                    egui::RichText::new(format!(
-                                        "{}  ·  {}  ·  {} 项",
-                                        h.timestamp.format("%Y-%m-%d %H:%M"),
-                                        format_bytes(h.bytes_freed),
-                                        h.items_removed
-                                    ))
-                                    .small()
-                                    .color(pal.text_secondary),
-                                );
-                            }
-                        }
-
-                        ui.add_space(10.0);
-                        draw_hairline(ui, pal);
-                        ui.add_space(8.0);
-
-                        ui.horizontal_wrapped(|ui| {
-                            if action_pill_button(
-                                ui,
-                                pal,
-                                Some((VecIcon::Export, pal.accent)),
-                                s.settings_export,
-                                false,
-                                false,
-                                true,
-                            )
-                            .clicked()
-                            {
-                                if let Some(p) = rfd::FileDialog::new()
-                                    .set_file_name("wcleaner-settings.json")
-                                    .save_file()
-                                {
-                                    let _ = self.settings.export_to(&p);
-                                }
-                            }
-                            if action_pill_button(
-                                ui,
-                                pal,
-                                Some((VecIcon::Import, pal.accent)),
-                                s.settings_import,
-                                false,
-                                false,
-                                true,
-                            )
-                            .clicked()
-                            {
-                                if let Some(p) = rfd::FileDialog::new()
-                                    .add_filter("JSON", &["json"])
-                                    .pick_file()
-                                {
-                                    if let Ok(loaded) = AppSettings::import_from(&p) {
-                                        self.settings = loaded;
-                                        apply_theme(ctx, self.settings.theme);
-                                        self.start_load_entries();
+                            egui::ScrollArea::vertical()
+                                .id_salt("history_scroll")
+                                .max_height(220.0)
+                                .auto_shrink([false, true])
+                                .show(ui, |ui| {
+                                    let card_w = (ui.available_width() - 4.0).max(180.0);
+                                    for h in self.settings.clean_history.iter().rev().take(30) {
+                                        egui::Frame::none()
+                                            .fill(pal.bg_page)
+                                            .stroke(Stroke::new(1.0_f32, pal.border_light))
+                                            .rounding(Rounding::same(6.0))
+                                            .inner_margin(Margin::symmetric(10.0, 6.0))
+                                            .show(ui, |ui| {
+                                                ui.set_min_width(card_w - 20.0);
+                                                ui.horizontal(|ui| {
+                                                    ui.label(
+                                                        egui::RichText::new(
+                                                            h.timestamp
+                                                                .format("%Y-%m-%d %H:%M")
+                                                                .to_string(),
+                                                        )
+                                                        .size(13.0)
+                                                        .color(pal.text_primary),
+                                                    );
+                                                    ui.with_layout(
+                                                        egui::Layout::right_to_left(
+                                                            egui::Align::Center,
+                                                        ),
+                                                        |ui| {
+                                                            let items_lbl = if lang == Lang::ZhCn {
+                                                                format!("{} 项", h.items_removed)
+                                                            } else {
+                                                                format!("{} items", h.items_removed)
+                                                            };
+                                                            draw_subtle_tag(ui, pal, &items_lbl);
+                                                            ui.add_space(6.0);
+                                                            ui.label(
+                                                                egui::RichText::new(format_bytes(
+                                                                    h.bytes_freed,
+                                                                ))
+                                                                .size(13.0)
+                                                                .strong()
+                                                                .color(if h.bytes_freed > 0 {
+                                                                    pal.green
+                                                                } else {
+                                                                    pal.text_muted
+                                                                }),
+                                                            );
+                                                        },
+                                                    );
+                                                });
+                                            });
+                                        ui.add_space(4.0);
                                     }
-                                }
-                            }
-                            if is_portable_mode() {
-                                draw_subtle_tag(ui, pal, "Portable");
-                            }
-                        });
+                                });
+                        }
                     });
                 });
         });
