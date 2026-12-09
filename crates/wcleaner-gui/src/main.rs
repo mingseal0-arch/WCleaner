@@ -3450,10 +3450,12 @@ impl WCleanerApp {
                                     )
                                     .clicked()
                                     {
-                                        if let Some(p) = rfd::FileDialog::new()
-                                            .add_filter("INI", &["ini"])
-                                            .pick_file()
-                                        {
+                                        let title = if lang == Lang::ZhCn {
+                                            "选择自定义 INI 规则库"
+                                        } else {
+                                            "Select Custom INI Database"
+                                        };
+                                        if let Some(p) = pick_ini_file_windows_sta(title) {
                                             self.settings.custom_database_path =
                                                 Some(p.to_string_lossy().to_string());
                                             db_changed = true;
@@ -4257,6 +4259,51 @@ fn pick_folder_windows_sta(title: &str) -> Option<PathBuf> {
 #[cfg(not(windows))]
 fn pick_folder_windows_sta(title: &str) -> Option<PathBuf> {
     rfd::FileDialog::new().set_title(title).pick_folder()
+}
+
+#[cfg(windows)]
+fn pick_ini_file_windows_sta(title: &str) -> Option<PathBuf> {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+    let safe_title = title.replace('\'', "''");
+    let script = format!(
+        "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; \
+         Add-Type -AssemblyName System.Windows.Forms; \
+         $f = New-Object System.Windows.Forms.Form; \
+         $f.TopMost = $true; \
+         $d = New-Object System.Windows.Forms.OpenFileDialog; \
+         $d.Title = '{}'; \
+         $d.Filter = 'INI Files (*.ini)|*.ini|All Files (*.*)|*.*'; \
+         if ($d.ShowDialog($f) -eq [System.Windows.Forms.DialogResult]::OK) {{ Write-Output $d.FileName }}; \
+         $f.Dispose()",
+        safe_title
+    );
+
+    if let Ok(output) = std::process::Command::new("powershell.exe")
+        .args(["-NoProfile", "-STA", "-WindowStyle", "Hidden", "-Command", &script])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+    {
+        if output.status.success() {
+            let text = String::from_utf8_lossy(&output.stdout).trim().to_string();
+            if !text.is_empty() {
+                let p = PathBuf::from(text);
+                if p.is_file() {
+                    return Some(p);
+                }
+            }
+        }
+    }
+    None
+}
+
+#[cfg(not(windows))]
+fn pick_ini_file_windows_sta(title: &str) -> Option<PathBuf> {
+    rfd::FileDialog::new()
+        .set_title(title)
+        .add_filter("INI", &["ini"])
+        .pick_file()
 }
 
 fn open_file_in_explorer(path: &str) {
