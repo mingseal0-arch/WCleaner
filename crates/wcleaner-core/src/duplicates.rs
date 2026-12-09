@@ -319,8 +319,21 @@ pub fn path_size(path: &Path) -> u64 {
     path_size_cancellable(path, &never, 16)
 }
 
+fn is_reparse_point(path: &Path) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        if let Ok(meta) = std::fs::symlink_metadata(path) {
+            const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+            return (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0;
+        }
+    }
+    let _ = path;
+    false
+}
+
 pub fn path_size_cancellable(path: &Path, cancel: &AtomicBool, max_depth: usize) -> u64 {
-    if cancel.load(Ordering::Relaxed) {
+    if cancel.load(Ordering::Relaxed) || is_reparse_point(path) {
         return 0;
     }
     if path.is_file() {
@@ -337,7 +350,7 @@ pub fn path_size_cancellable(path: &Path, cancel: &AtomicBool, max_depth: usize)
                 if let Ok(ft) = entry.file_type() {
                     if ft.is_file() {
                         total = total.saturating_add(entry.metadata().map(|m| m.len()).unwrap_or(0));
-                    } else if ft.is_dir() && !ft.is_symlink() {
+                    } else if ft.is_dir() && !ft.is_symlink() && !is_reparse_point(&p) {
                         total = total.saturating_add(path_size_cancellable(&p, cancel, max_depth - 1));
                     }
                 }

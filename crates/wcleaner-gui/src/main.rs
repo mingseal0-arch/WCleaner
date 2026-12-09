@@ -837,7 +837,7 @@ impl WCleanerApp {
                     let msg = if lang == Lang::ZhCn {
                         if skipped_files > 0 {
                             format!(
-                                "清理完成：删除 {} 项，释放 {}（跳过 {} 个正在占用的文件）",
+                                "清理完成：删除 {} 项，释放 {}（跳过 {} 个被占用或需管理员权限的文件，关闭浏览器或以管理员身份运行可继续清理）",
                                 deleted_items,
                                 format_bytes(freed_bytes),
                                 skipped_files

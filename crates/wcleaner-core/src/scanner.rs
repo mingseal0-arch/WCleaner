@@ -80,7 +80,7 @@ impl CleaningService {
                 }
 
                 let recursive = matches!(fk.flag, FileKeyFlag::Recurse | FileKeyFlag::RemoveSelf);
-                visit_files(&dir, recursive, cancel, &mut |path, size| {
+                visit_files(&dir, recursive, 24, cancel, &mut |path, size| {
                     let file_name = path
                         .file_name()
                         .map(|s| s.to_string_lossy().to_string())
@@ -127,8 +127,14 @@ impl CleaningService {
         entries: &[CleanerEntry],
         cancel: &AtomicBool,
     ) -> Vec<CleanResult> {
+        use std::sync::Mutex;
+
+        // Deduplicate file paths across multiple ScanResults so a file deleted by one rule
+        // isn't falsely counted as "skipped" by another rule.
+        let claimed: Mutex<HashSet<String>> = Mutex::new(HashSet::new());
+
         scans
-            .iter()
+            .par_iter()
             .map(|scan| {
                 let mut res = CleanResult {
                     entry_name: scan.entry_name.clone(),
@@ -142,10 +148,21 @@ impl CleaningService {
                     if cancel.load(Ordering::Relaxed) {
                         break;
                     }
-                    match std::fs::remove_file(&file.path) {
-                        Ok(()) => {
+                    let key = file.path.to_ascii_lowercase();
+                    {
+                        let mut guard = claimed.lock().unwrap_or_else(|e| e.into_inner());
+                        if !guard.insert(key) {
+                            continue;
+                        }
+                    }
+
+                    match force_remove_file(Path::new(&file.path)) {
+                        Ok(true) => {
                             res.deleted_files += 1;
                             res.freed_bytes = res.freed_bytes.saturating_add(file.size);
+                        }
+                        Ok(false) => {
+                            // Already gone (NotFound) — do not count as skipped
                         }
                         Err(_) => {
                             res.skipped_files += 1;
@@ -154,12 +171,17 @@ impl CleaningService {
                     }
                 }
 
-                // Prune empty directories for REMOVESELF FileKeys
-                if let Some(entry) = entries.iter().find(|e| e.name == scan.entry_name) {
-                    for fk in &entry.file_keys {
-                        if fk.flag == FileKeyFlag::RemoveSelf {
-                            for dir in self.expander.resolve_paths(&fk.path) {
-                                prune_empty_dirs(&dir);
+                // Safely prune empty directories for REMOVESELF FileKeys (skipping symlinks/junctions)
+                if !cancel.load(Ordering::Relaxed) {
+                    if let Some(entry) = entries.iter().find(|e| e.name == scan.entry_name) {
+                        for fk in &entry.file_keys {
+                            if cancel.load(Ordering::Relaxed) {
+                                break;
+                            }
+                            if fk.flag == FileKeyFlag::RemoveSelf {
+                                for dir in self.expander.resolve_paths(&fk.path) {
+                                    prune_empty_dirs(&dir, 12, cancel);
+                                }
                             }
                         }
                     }
@@ -257,12 +279,74 @@ fn is_reg_excluded(raw_reg: &str, excludes: &[ResolvedExclude]) -> bool {
         .any(|ex| ex.kind == ExcludeType::Reg && lower.starts_with(&ex.path_lower))
 }
 
+fn is_reparse_point(path: &Path) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        if let Ok(meta) = std::fs::symlink_metadata(path) {
+            const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+            return (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0;
+        }
+    }
+    let _ = path;
+    false
+}
+
+/// Removes a file on Windows even if it has the Read-Only attribute or a path longer than MAX_PATH (260).
+/// Returns `Ok(true)` if deleted, `Ok(false)` if already absent (`NotFound`), or `Err` if locked/denied.
+fn force_remove_file(path: &Path) -> std::io::Result<bool> {
+    let target: PathBuf = {
+        #[cfg(windows)]
+        {
+            let s = path.to_string_lossy();
+            if s.len() >= 240 && !s.starts_with(r"\\?\") {
+                if let Some(unc) = s.strip_prefix(r"\\") {
+                    PathBuf::from(format!(r"\\?\UNC\{}", unc))
+                } else {
+                    PathBuf::from(format!(r"\\?\{}", s))
+                }
+            } else {
+                path.to_path_buf()
+            }
+        }
+        #[cfg(not(windows))]
+        {
+            path.to_path_buf()
+        }
+    };
+
+    match std::fs::remove_file(&target) {
+        Ok(()) => Ok(true),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
+            if let Ok(meta) = std::fs::metadata(&target) {
+                let mut perms = meta.permissions();
+                if perms.readonly() {
+                    perms.set_readonly(false);
+                    let _ = std::fs::set_permissions(&target, perms);
+                    return match std::fs::remove_file(&target) {
+                        Ok(()) => Ok(true),
+                        Err(e2) if e2.kind() == std::io::ErrorKind::NotFound => Ok(false),
+                        Err(e2) => Err(e2),
+                    };
+                }
+            }
+            Err(e)
+        }
+        Err(e) => Err(e),
+    }
+}
+
 fn visit_files(
     dir: &Path,
     recursive: bool,
+    max_depth: usize,
     cancel: &AtomicBool,
     on_file: &mut impl FnMut(&Path, u64),
 ) {
+    if cancel.load(Ordering::Relaxed) || max_depth == 0 || is_reparse_point(dir) {
+        return;
+    }
     let Ok(rd) = std::fs::read_dir(dir) else {
         return;
     };
@@ -277,21 +361,29 @@ fn visit_files(
         if ft.is_file() {
             let size = entry.metadata().map(|m| m.len()).unwrap_or(0);
             on_file(&path, size);
-        } else if recursive && ft.is_dir() && !ft.is_symlink() {
-            visit_files(&path, true, cancel, on_file);
+        } else if recursive && ft.is_dir() && !ft.is_symlink() && !is_reparse_point(&path) {
+            visit_files(&path, true, max_depth - 1, cancel, on_file);
         }
     }
 }
 
-fn prune_empty_dirs(root: &PathBuf) {
-    if !root.is_dir() {
+fn prune_empty_dirs(root: &Path, max_depth: usize, cancel: &AtomicBool) {
+    if cancel.load(Ordering::Relaxed) || max_depth == 0 || is_reparse_point(root) {
         return;
     }
     if let Ok(rd) = std::fs::read_dir(root) {
         for entry in rd.flatten() {
-            let p = entry.path();
-            if p.is_dir() {
-                prune_empty_dirs(&p);
+            if cancel.load(Ordering::Relaxed) {
+                return;
+            }
+            let Ok(ft) = entry.file_type() else {
+                continue;
+            };
+            if ft.is_dir() && !ft.is_symlink() {
+                let p = entry.path();
+                if !is_reparse_point(&p) {
+                    prune_empty_dirs(&p, max_depth - 1, cancel);
+                }
             }
         }
     }
