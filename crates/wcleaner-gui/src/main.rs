@@ -695,7 +695,7 @@ impl WCleanerApp {
             .frame(
                 egui::Frame::none()
                     .fill(pal.bg_sidebar)
-                    .stroke(Stroke::new(1.0, pal.border))
+                    .stroke(Stroke::new(1.0_f32, pal.border))
                     .inner_margin(Margin::symmetric(12.0, 14.0)),
             )
             .show(ctx, |ui| {
@@ -786,7 +786,7 @@ impl WCleanerApp {
             .frame(
                 egui::Frame::none()
                     .fill(pal.bg_canvas)
-                    .stroke(Stroke::new(1.0, pal.border))
+                    .stroke(Stroke::new(1.0_f32, pal.border))
                     .inner_margin(Margin::symmetric(18.0, 10.0)),
             )
             .show(ctx, |ui| {
@@ -810,7 +810,7 @@ impl WCleanerApp {
             .frame(
                 egui::Frame::none()
                     .fill(pal.bg_sidebar)
-                    .stroke(Stroke::new(1.0, pal.border))
+                    .stroke(Stroke::new(1.0_f32, pal.border))
                     .inner_margin(Margin::symmetric(16.0, 8.0)),
             )
             .show(ctx, |ui| {
@@ -856,7 +856,7 @@ impl WCleanerApp {
             .frame(
                 egui::Frame::none()
                     .fill(pal.bg_canvas)
-                    .stroke(Stroke::new(1.0, pal.border))
+                    .stroke(Stroke::new(1.0_f32, pal.border))
                     .inner_margin(Margin::same(12.0)),
             )
             .show(ctx, |ui| {
@@ -1676,7 +1676,7 @@ impl WCleanerApp {
             .frame(
                 egui::Frame::none()
                     .fill(pal.bg_canvas)
-                    .stroke(Stroke::new(1.0, pal.border))
+                    .stroke(Stroke::new(1.0_f32, pal.border))
                     .inner_margin(Margin::same(12.0)),
             )
             .show(ctx, |ui| {

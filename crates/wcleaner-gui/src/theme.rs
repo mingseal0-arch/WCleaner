@@ -97,13 +97,13 @@ pub fn apply_fluent_theme(ctx: &egui::Context, mode: ThemeMode) {
     };
     visuals.faint_bg_color = pal.bg_card;
     visuals.window_rounding = Rounding::same(10.0);
-    visuals.window_stroke = Stroke::new(1.0, pal.border);
+    visuals.window_stroke = Stroke::new(1.0_f32, pal.border);
     visuals.selection.bg_fill = pal.accent;
-    visuals.selection.stroke = Stroke::new(1.0, pal.accent);
+    visuals.selection.stroke = Stroke::new(1.0_f32, pal.accent);
 
     let r = Rounding::same(6.0);
     visuals.widgets.noninteractive.rounding = r;
-    visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0, pal.border);
+    visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, pal.border);
     visuals.widgets.inactive.rounding = r;
     visuals.widgets.inactive.bg_fill = if dark {
         Color32::from_rgb(42, 47, 58)
@@ -111,14 +111,14 @@ pub fn apply_fluent_theme(ctx: &egui::Context, mode: ThemeMode) {
         Color32::from_rgb(245, 247, 251)
     };
     visuals.widgets.inactive.weak_bg_fill = visuals.widgets.inactive.bg_fill;
-    visuals.widgets.inactive.bg_stroke = Stroke::new(1.0, pal.border);
+    visuals.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, pal.border);
     visuals.widgets.hovered.rounding = r;
     visuals.widgets.hovered.bg_fill = if dark {
         Color32::from_rgb(54, 60, 74)
     } else {
         Color32::from_rgb(232, 238, 248)
     };
-    visuals.widgets.hovered.bg_stroke = Stroke::new(1.0, pal.accent);
+    visuals.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, pal.accent);
     visuals.widgets.active.rounding = r;
 
     ctx.set_visuals(visuals);
@@ -134,7 +134,7 @@ pub fn apply_fluent_theme(ctx: &egui::Context, mode: ThemeMode) {
 pub fn card_frame(pal: Palette) -> egui::Frame {
     egui::Frame::none()
         .fill(pal.bg_card)
-        .stroke(Stroke::new(1.0, pal.border))
+        .stroke(Stroke::new(1.0_f32, pal.border))
         .rounding(Rounding::same(10.0))
         .inner_margin(Margin::symmetric(14.0, 12.0))
 }
@@ -157,7 +157,7 @@ pub fn pill_badge(ui: &mut egui::Ui, text: &str, color: Color32) {
     let bg = Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 32);
     egui::Frame::none()
         .fill(bg)
-        .stroke(Stroke::new(1.0, Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 90)))
+        .stroke(Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 90)))
         .rounding(Rounding::same(10.0))
         .inner_margin(Margin::symmetric(8.0, 2.0))
         .show(ui, |ui| {
@@ -202,7 +202,7 @@ pub fn nav_button(
     )
     .fill(fill)
     .stroke(if selected {
-        Stroke::new(1.0, Color32::from_rgba_unmultiplied(pal.accent.r(), pal.accent.g(), pal.accent.b(), 90))
+        Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(pal.accent.r(), pal.accent.g(), pal.accent.b(), 90))
     } else {
         Stroke::NONE
     })
