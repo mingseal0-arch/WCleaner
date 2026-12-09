@@ -94,6 +94,12 @@ impl CleaningService {
                     {
                         return;
                     }
+                    // Filter out files currently locked by Windows OS/drivers/services
+                    // (which cannot be deleted even as Administrator), while keeping
+                    // files belonging to user apps that our pre-clean dialog can close.
+                    if !can_delete_file_now(path) && !is_closeable_app_path(&path_str) {
+                        return;
+                    }
                     let key = path_str.to_ascii_lowercase();
                     if seen_files.insert(key) {
                         result.total_bytes = result.total_bytes.saturating_add(size);
@@ -277,6 +283,58 @@ fn is_reg_excluded(raw_reg: &str, excludes: &[ResolvedExclude]) -> bool {
     excludes
         .iter()
         .any(|ex| ex.kind == ExcludeType::Reg && lower.starts_with(&ex.path_lower))
+}
+
+/// Tests whether a file can currently be opened with Windows `DELETE` access
+/// (does not modify the file or its timestamps). Returns `false` for files locked
+/// by Windows services/drivers (`ERROR_SHARING_VIOLATION`) or protected by TrustedInstaller.
+fn can_delete_file_now(path: &Path) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        const DELETE: u32 = 0x0001_0000;
+        const FILE_SHARE_ALL: u32 = 0x0000_0001 | 0x0000_0002 | 0x0000_0004;
+        std::fs::OpenOptions::new()
+            .access_mode(DELETE)
+            .share_mode(FILE_SHARE_ALL)
+            .open(path)
+            .is_ok()
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = path;
+        true
+    }
+}
+
+/// Returns `true` for paths belonging to closeable desktop apps (browsers, WeChat, QQ, IDEs)
+/// whose locks can be released by our pre-clean "Close Apps & Clean" prompt.
+fn is_closeable_app_path(path_str: &str) -> bool {
+    let lower = path_str.to_ascii_lowercase();
+    const APP_HINTS: &[&str] = &[
+        r"\google\chrome\",
+        r"\microsoft\edge\",
+        r"\mozilla\firefox\",
+        r"\bravesoftware\",
+        r"\opera software\",
+        r"\vivaldi\",
+        r"\360se\",
+        r"\360chrome\",
+        r"\qqbrowser\",
+        r"\tencent\wechat\",
+        r"\tencent\xwechat\",
+        r"\tencent\qq\",
+        r"\dingtalk\",
+        r"\feishu\",
+        r"\kingsoft\",
+        r"\netease\cloudmusic\",
+        r"\steam\",
+        r"\cursor\",
+        r"\trae\",
+        r"\baidunetdisk\",
+        r"\bilibili\",
+    ];
+    APP_HINTS.iter().any(|h| lower.contains(h))
 }
 
 fn is_reparse_point(path: &Path) -> bool {
