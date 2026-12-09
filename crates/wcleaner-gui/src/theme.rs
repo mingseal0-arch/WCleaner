@@ -133,177 +133,100 @@ pub fn apply_theme(ctx: &egui::Context, mode: ThemeMode) {
     ctx.set_style(style);
 }
 
-// --- Custom Vector Graphics (Zero Emoji / Zero Tofu) -------------------------
+/// Generates a crisp 32x32 royal-blue circular app icon for the Windows titlebar & taskbar.
+pub fn build_app_icon() -> egui::IconData {
+    let size = 32usize;
+    let mut rgba = vec![0u8; size * size * 4];
+    let center = (size as f32 - 1.0) * 0.5;
+    let outer_r = 15.0_f32;
+    let inner_r = 12.2_f32;
 
-/// Draws the circular royal-blue brand logo badge (top-left, like RealVPN's 'T' circle).
+    for y in 0..size {
+        for x in 0..size {
+            let dx = x as f32 - center;
+            let dy = y as f32 - center;
+            let dist = (dx * dx + dy * dy).sqrt();
+            let idx = (y * size + x) * 4;
+
+            if dist <= inner_r {
+                // Royal blue core (#2563EB)
+                rgba[idx] = 37;
+                rgba[idx + 1] = 99;
+                rgba[idx + 2] = 235;
+                rgba[idx + 3] = 255;
+            } else if dist <= outer_r {
+                // Soft light-blue halo
+                let alpha = ((outer_r - dist) / (outer_r - inner_r) * 140.0).clamp(0.0, 255.0) as u8;
+                rgba[idx] = 96;
+                rgba[idx + 1] = 165;
+                rgba[idx + 2] = 250;
+                rgba[idx + 3] = alpha;
+            }
+        }
+    }
+
+    // Draw a crisp white checkmark/broom-spark glyph inside the circle
+    let mut plot = |px: f32, py: f32| {
+        for oy in -1..=1 {
+            for ox in -1..=1 {
+                let ix = (px.round() as i32 + ox).clamp(0, size as i32 - 1) as usize;
+                let iy = (py.round() as i32 + oy).clamp(0, size as i32 - 1) as usize;
+                let idx = (iy * size + ix) * 4;
+                rgba[idx] = 255;
+                rgba[idx + 1] = 255;
+                rgba[idx + 2] = 255;
+                rgba[idx + 3] = 255;
+            }
+        }
+    };
+    // Crisp white 'W' strokes
+    let segs = [
+        ((9.0, 11.0), (12.0, 21.0)),
+        ((12.0, 21.0), (15.5, 14.0)),
+        ((15.5, 14.0), (19.0, 21.0)),
+        ((19.0, 21.0), (22.0, 11.0)),
+    ];
+    for ((x0, y0), (x1, y1)) in segs {
+        for step in 0..=20 {
+            let t = step as f32 / 20.0;
+            plot(x0 + (x1 - x0) * t, y0 + (y1 - y0) * t);
+        }
+    }
+
+    egui::IconData {
+        rgba,
+        width: size as u32,
+        height: size as u32,
+    }
+}
+
+/// Draws the circular royal-blue brand logo badge (top-left).
 pub fn draw_brand_badge(ui: &mut egui::Ui, pal: Palette) {
-    let size = Vec2::splat(32.0);
+    let size = Vec2::splat(30.0);
     let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
     let p = ui.painter();
     let c = rect.center();
     let halo = Color32::from_rgba_unmultiplied(pal.accent.r(), pal.accent.g(), pal.accent.b(), 36);
-    p.circle_filled(c, 16.0, halo);
-    p.circle_filled(c, 13.0, pal.accent);
+    p.circle_filled(c, 15.0, halo);
+    p.circle_filled(c, 12.0, pal.accent);
     p.text(
         c + Vec2::new(0.0, 0.5),
         egui::Align2::CENTER_CENTER,
         "W",
-        egui::FontId::proportional(15.5),
+        egui::FontId::proportional(14.5),
         Color32::WHITE,
     );
-}
-
-/// Draws the subtle dot-matrix background pattern behind the Hero card (matching Screenshot 2).
-pub fn draw_hero_dot_matrix(painter: &egui::Painter, rect: Rect, pal: Palette) {
-    let dot_color = if pal.dark {
-        Color32::from_rgba_unmultiplied(147, 197, 253, 24)
-    } else {
-        Color32::from_rgba_unmultiplied(59, 130, 246, 30)
-    };
-    let step = 8.0;
-    let start_x = rect.left() + 62.0;
-    let end_x = (rect.right() - 130.0).max(start_x);
-    let start_y = rect.top() + 10.0;
-    let end_y = rect.bottom() - 8.0;
-
-    let mut y = start_y;
-    let mut row = 0usize;
-    while y < end_y {
-        let mut x = start_x;
-        let mut col = 0usize;
-        while x < end_x {
-            // Organic soft cluster mask (world-map-like dotted feel)
-            let wave = ((col as f32 * 0.28).sin() + (row as f32 * 0.45).cos()) * 0.5;
-            if wave > -0.18 {
-                painter.circle_filled(Pos2::new(x, y), 1.35, dot_color);
-            }
-            x += step;
-            col += 1;
-        }
-        y += step;
-        row += 1;
-    }
-}
-
-/// Draws the signature circular radar/globe orb on the right of the Hero card.
-/// Clicking it triggers the primary action (Scan / Clean).
-pub fn draw_hero_orb(ui: &mut egui::Ui, pal: Palette, busy: bool, time: f64) -> egui::Response {
-    let size = Vec2::splat(98.0);
-    let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
-    let p = ui.painter();
-    let c = rect.center();
-
-    let outer_r = 44.0;
-    let mid_r = 35.0;
-    let inner_r = 25.0;
-
-    // Soft outer tint
-    let ring_tint = Color32::from_rgba_unmultiplied(pal.accent.r(), pal.accent.g(), pal.accent.b(), 22);
-    p.circle_filled(c, outer_r, ring_tint);
-    p.circle_stroke(c, outer_r, Stroke::new(1.0_f32, pal.accent_border));
-
-    // Tick marks around outer ring
-    let spin = if busy { (time * 1.8) as f32 } else { 0.0 };
-    for i in 0..16 {
-        let ang = (i as f32 / 16.0) * TAU + spin * 0.25;
-        let len = if i % 4 == 0 { 5.0 } else { 2.5 };
-        let a = c + Vec2::angled(ang) * (outer_r - len);
-        let b = c + Vec2::angled(ang) * outer_r;
-        p.line_segment([a, b], Stroke::new(1.2_f32, pal.accent_border));
-    }
-
-    // Middle ring
-    p.circle_stroke(
-        c,
-        mid_r,
-        Stroke::new(
-            1.2_f32,
-            Color32::from_rgba_unmultiplied(pal.accent.r(), pal.accent.g(), pal.accent.b(), 90),
-        ),
-    );
-
-    // Core glowing blue globe
-    let core_fill = if resp.hovered() {
-        Color32::from_rgb(29, 78, 216)
-    } else {
-        pal.accent
-    };
-    p.circle_filled(c, inner_r, core_fill);
-
-    // Latitude / longitude arcs inside globe (stylized clean vector)
-    let line_c = Color32::from_rgba_unmultiplied(255, 255, 255, 195);
-    p.circle_stroke(c, inner_r - 1.0, Stroke::new(1.2_f32, line_c));
-    p.line_segment(
-        [c + Vec2::new(-inner_r + 3.0, 0.0), c + Vec2::new(inner_r - 3.0, 0.0)],
-        Stroke::new(1.1_f32, line_c),
-    );
-    p.line_segment(
-        [c + Vec2::new(0.0, -inner_r + 3.0), c + Vec2::new(0.0, inner_r - 3.0)],
-        Stroke::new(1.1_f32, line_c),
-    );
-    // Curved meridian hint
-    let mut pts_l = Vec::with_capacity(13);
-    let mut pts_r = Vec::with_capacity(13);
-    for i in 0..=12 {
-        let t = (i as f32 / 12.0) * std::f32::consts::PI - std::f32::consts::FRAC_PI_2;
-        let y = t.sin() * (inner_r - 2.0);
-        let x = t.cos() * (inner_r * 0.48);
-        pts_l.push(c + Vec2::new(-x, y));
-        pts_r.push(c + Vec2::new(x, y));
-    }
-    p.add(egui::Shape::line(pts_l, Stroke::new(1.1_f32, line_c)));
-    p.add(egui::Shape::line(pts_r, Stroke::new(1.1_f32, line_c)));
-
-    // Orbiting satellite dot (rotates while busy, rests on bottom-right when idle)
-    let orb_ang = if busy { spin } else { 0.35 };
-    let sat = c + Vec2::angled(orb_ang) * mid_r;
-    p.circle_filled(sat, 4.0, pal.accent);
-    p.circle_stroke(sat, 6.0, Stroke::new(1.2_f32, pal.accent_border));
-
-    resp
-}
-
-/// Draws the tiny blue sparkline wave used in the Hero metrics row.
-pub fn draw_mini_sparkline(ui: &mut egui::Ui, pal: Palette) {
-    let (rect, _) = ui.allocate_exact_size(Vec2::new(44.0, 14.0), Sense::hover());
-    let p = ui.painter();
-    let heights = [0.2, 0.22, 0.25, 0.2, 0.85, 0.35, 0.55, 0.25, 0.22, 0.2];
-    let n = heights.len() - 1;
-    let pts: Vec<Pos2> = heights
-        .iter()
-        .enumerate()
-        .map(|(i, &h)| {
-            let x = rect.left() + (i as f32 / n as f32) * rect.width();
-            let y = rect.bottom() - h * rect.height();
-            Pos2::new(x, y)
-        })
-        .collect();
-    p.add(egui::Shape::line(pts, Stroke::new(1.6_f32, pal.accent)));
-}
-
-/// Draws the tiny blue ring gauge used in the Hero metrics row.
-pub fn draw_mini_ring(ui: &mut egui::Ui, pal: Palette) {
-    let (rect, _) = ui.allocate_exact_size(Vec2::splat(14.0), Sense::hover());
-    let p = ui.painter();
-    let c = rect.center();
-    p.circle_stroke(c, 5.2, Stroke::new(2.2_f32, pal.accent_border));
-    let mut arc = Vec::with_capacity(14);
-    for i in 0..=13 {
-        let a = -1.2 + (i as f32 / 13.0) * 4.4;
-        arc.push(c + Vec2::angled(a) * 5.2);
-    }
-    p.add(egui::Shape::line(arc, Stroke::new(2.2_f32, pal.accent)));
 }
 
 #[derive(Clone, Copy)]
 pub enum VecIcon {
     Gear,
-    Code,
+    FileDoc,
     Search,
     Bolt,
     Sliders,
     Sort,
-    Globe,
+    Shield,
     Layers,
     Spark,
     Wrench,
@@ -311,9 +234,14 @@ pub enum VecIcon {
     Sun,
     Trash,
     Folder,
+    Back,
+    Ban,
+    Check,
+    Export,
+    Import,
 }
 
-/// Draws a crisp 14x14 vector icon using `egui::Painter`.
+/// Draws a crisp vector icon using `egui::Painter` (zero emoji, zero tofu boxes).
 pub fn draw_vec_icon(painter: &egui::Painter, rect: Rect, icon: VecIcon, color: Color32) {
     let c = rect.center();
     let r = rect.width().min(rect.height()) * 0.44;
@@ -321,23 +249,31 @@ pub fn draw_vec_icon(painter: &egui::Painter, rect: Rect, icon: VecIcon, color: 
 
     match icon {
         VecIcon::Gear => {
-            painter.circle_stroke(c, r * 0.65, st);
-            painter.circle_stroke(c, r * 0.25, st);
+            painter.circle_stroke(c, r * 0.62, st);
+            painter.circle_stroke(c, r * 0.24, st);
             for i in 0..6 {
                 let a = (i as f32 / 6.0) * TAU;
                 painter.line_segment(
-                    [c + Vec2::angled(a) * (r * 0.72), c + Vec2::angled(a) * (r * 1.08)],
+                    [c + Vec2::angled(a) * (r * 0.70), c + Vec2::angled(a) * (r * 1.05)],
                     Stroke::new(1.6_f32, color),
                 );
             }
         }
-        VecIcon::Code => {
-            let dx = r * 0.55;
-            let dy = r * 0.45;
-            painter.line_segment([c + Vec2::new(-dx, 0.0), c + Vec2::new(-dx * 0.2, -dy)], st);
-            painter.line_segment([c + Vec2::new(-dx, 0.0), c + Vec2::new(-dx * 0.2, dy)], st);
-            painter.line_segment([c + Vec2::new(dx, 0.0), c + Vec2::new(dx * 0.2, -dy)], st);
-            painter.line_segment([c + Vec2::new(dx, 0.0), c + Vec2::new(dx * 0.2, dy)], st);
+        VecIcon::FileDoc => {
+            let doc = Rect::from_center_size(c, Vec2::new(r * 1.45, r * 1.75));
+            painter.rect_stroke(doc, Rounding::same(2.0), st);
+            painter.line_segment(
+                [c + Vec2::new(-r * 0.42, -r * 0.32), c + Vec2::new(r * 0.42, -r * 0.32)],
+                Stroke::new(1.3_f32, color),
+            );
+            painter.line_segment(
+                [c + Vec2::new(-r * 0.42, 0.05), c + Vec2::new(r * 0.42, 0.05)],
+                Stroke::new(1.3_f32, color),
+            );
+            painter.line_segment(
+                [c + Vec2::new(-r * 0.42, r * 0.42), c + Vec2::new(r * 0.15, r * 0.42)],
+                Stroke::new(1.3_f32, color),
+            );
         }
         VecIcon::Search => {
             let gc = c + Vec2::new(-r * 0.18, -r * 0.18);
@@ -359,7 +295,7 @@ pub fn draw_vec_icon(painter: &egui::Painter, rect: Rect, icon: VecIcon, color: 
             painter.add(egui::Shape::convex_polygon(pts, color, Stroke::NONE));
         }
         VecIcon::Sliders => {
-            for (y_off, dot_x) in [(-r * 0.48, -r * 0.25), (r * 0.48, r * 0.3)] {
+            for (y_off, dot_x) in [(-r * 0.46, -r * 0.25), (r * 0.46, r * 0.3)] {
                 painter.line_segment(
                     [c + Vec2::new(-r * 0.85, y_off), c + Vec2::new(r * 0.85, y_off)],
                     st,
@@ -372,41 +308,61 @@ pub fn draw_vec_icon(painter: &egui::Painter, rect: Rect, icon: VecIcon, color: 
             painter.line_segment([c + Vec2::new(-r * 0.75, 0.0), c + Vec2::new(r * 0.35, 0.0)], st);
             painter.line_segment([c + Vec2::new(-r * 0.75, r * 0.5), c + Vec2::new(0.0, r * 0.5)], st);
         }
-        VecIcon::Globe => {
-            painter.circle_stroke(c, r * 0.85, st);
-            painter.line_segment([c + Vec2::new(-r * 0.82, 0.0), c + Vec2::new(r * 0.82, 0.0)], Stroke::new(1.1_f32, color));
-            painter.line_segment([c + Vec2::new(0.0, -r * 0.82), c + Vec2::new(0.0, r * 0.82)], Stroke::new(1.1_f32, color));
+        VecIcon::Shield => {
+            let pts = vec![
+                c + Vec2::new(0.0, -r * 0.95),
+                c + Vec2::new(r * 0.82, -r * 0.55),
+                c + Vec2::new(r * 0.68, r * 0.35),
+                c + Vec2::new(0.0, r * 0.95),
+                c + Vec2::new(-r * 0.68, r * 0.35),
+                c + Vec2::new(-r * 0.82, -r * 0.55),
+            ];
+            painter.add(egui::Shape::closed_line(pts, st));
+            painter.line_segment(
+                [c + Vec2::new(-r * 0.28, r * 0.02), c + Vec2::new(-r * 0.04, r * 0.28)],
+                st,
+            );
+            painter.line_segment(
+                [c + Vec2::new(-r * 0.04, r * 0.28), c + Vec2::new(r * 0.36, -r * 0.24)],
+                st,
+            );
         }
         VecIcon::Layers => {
-            let w = r * 0.85;
+            let w = r * 0.82;
             let h = r * 0.45;
             painter.rect_stroke(
-                Rect::from_center_size(c + Vec2::new(-1.5, -1.5), Vec2::new(w * 1.4, h * 2.2)),
+                Rect::from_center_size(c + Vec2::new(-1.5, -1.5), Vec2::new(w * 1.35, h * 2.1)),
                 Rounding::same(2.0),
                 st,
             );
             painter.line_segment(
-                [c + Vec2::new(-w * 0.3, h * 1.4), c + Vec2::new(w * 0.9, h * 1.4)],
+                [c + Vec2::new(-w * 0.25, h * 1.4), c + Vec2::new(w * 0.88, h * 1.4)],
                 st,
             );
             painter.line_segment(
-                [c + Vec2::new(w * 0.9, h * 1.4), c + Vec2::new(w * 0.9, -h * 0.4)],
+                [c + Vec2::new(w * 0.88, h * 1.4), c + Vec2::new(w * 0.88, -h * 0.35)],
                 st,
             );
         }
         VecIcon::Spark => {
-            painter.line_segment([c + Vec2::new(0.0, -r), c + Vec2::new(0.0, r)], st);
-            painter.line_segment([c + Vec2::new(-r, 0.0), c + Vec2::new(r, 0.0)], st);
-            let d = r * 0.58;
-            painter.line_segment([c + Vec2::new(-d, -d), c + Vec2::new(d, d)], Stroke::new(1.2_f32, color));
-            painter.line_segment([c + Vec2::new(d, -d), c + Vec2::new(-d, d)], Stroke::new(1.2_f32, color));
+            let pts = vec![
+                c + Vec2::new(0.0, -r * 0.98),
+                c + Vec2::new(r * 0.26, -r * 0.26),
+                c + Vec2::new(r * 0.98, 0.0),
+                c + Vec2::new(r * 0.26, r * 0.26),
+                c + Vec2::new(0.0, r * 0.98),
+                c + Vec2::new(-r * 0.26, r * 0.26),
+                c + Vec2::new(-r * 0.98, 0.0),
+                c + Vec2::new(-r * 0.26, -r * 0.26),
+            ];
+            painter.add(egui::Shape::closed_line(pts, st));
         }
         VecIcon::Wrench => {
             painter.line_segment(
-                [c + Vec2::new(-r * 0.7, r * 0.7), c + Vec2::new(r * 0.45, -r * 0.45)],
+                [c + Vec2::new(-r * 0.72, r * 0.72), c + Vec2::new(r * 0.38, -r * 0.38)],
                 Stroke::new(2.0_f32, color),
             );
-            painter.circle_stroke(c + Vec2::new(r * 0.5, -r * 0.5), r * 0.38, st);
+            painter.circle_stroke(c + Vec2::new(r * 0.46, -r * 0.46), r * 0.36, st);
         }
         VecIcon::Moon => {
             let mut pts = Vec::with_capacity(14);
@@ -428,8 +384,9 @@ pub fn draw_vec_icon(painter: &egui::Painter, rect: Rect, icon: VecIcon, color: 
         }
         VecIcon::Trash => {
             painter.line_segment([c + Vec2::new(-r * 0.75, -r * 0.55), c + Vec2::new(r * 0.75, -r * 0.55)], st);
+            painter.line_segment([c + Vec2::new(-r * 0.28, -r * 0.85), c + Vec2::new(r * 0.28, -r * 0.85)], st);
             painter.rect_stroke(
-                Rect::from_center_size(c + Vec2::new(0.0, r * 0.15), Vec2::new(r * 1.15, r * 1.25)),
+                Rect::from_center_size(c + Vec2::new(0.0, r * 0.16), Vec2::new(r * 1.15, r * 1.28)),
                 Rounding::same(2.0),
                 st,
             );
@@ -441,14 +398,42 @@ pub fn draw_vec_icon(painter: &egui::Painter, rect: Rect, icon: VecIcon, color: 
                 st,
             );
             painter.line_segment(
-                [c + Vec2::new(-r * 0.8, -r * 0.42), c + Vec2::new(-r * 0.15, -r * 0.42)],
+                [c + Vec2::new(-r * 0.8, -r * 0.42), c + Vec2::new(-r * 0.12, -r * 0.42)],
                 Stroke::new(2.0_f32, color),
             );
+        }
+        VecIcon::Back => {
+            painter.line_segment([c + Vec2::new(r * 0.75, 0.0), c + Vec2::new(-r * 0.65, 0.0)], st);
+            painter.line_segment([c + Vec2::new(-r * 0.65, 0.0), c + Vec2::new(-r * 0.05, -r * 0.58)], st);
+            painter.line_segment([c + Vec2::new(-r * 0.65, 0.0), c + Vec2::new(-r * 0.05, r * 0.58)], st);
+        }
+        VecIcon::Ban => {
+            painter.circle_stroke(c, r * 0.82, st);
+            painter.line_segment(
+                [c + Vec2::new(-r * 0.55, -r * 0.55), c + Vec2::new(r * 0.55, r * 0.55)],
+                st,
+            );
+        }
+        VecIcon::Check => {
+            painter.line_segment([c + Vec2::new(-r * 0.6, 0.0), c + Vec2::new(-r * 0.12, r * 0.5)], Stroke::new(1.8_f32, color));
+            painter.line_segment([c + Vec2::new(-r * 0.12, r * 0.5), c + Vec2::new(r * 0.65, -r * 0.48)], Stroke::new(1.8_f32, color));
+        }
+        VecIcon::Export => {
+            painter.line_segment([c + Vec2::new(0.0, r * 0.45), c + Vec2::new(0.0, -r * 0.75)], st);
+            painter.line_segment([c + Vec2::new(0.0, -r * 0.75), c + Vec2::new(-r * 0.45, -r * 0.25)], st);
+            painter.line_segment([c + Vec2::new(0.0, -r * 0.75), c + Vec2::new(r * 0.45, -r * 0.25)], st);
+            painter.line_segment([c + Vec2::new(-r * 0.7, r * 0.72), c + Vec2::new(r * 0.7, r * 0.72)], st);
+        }
+        VecIcon::Import => {
+            painter.line_segment([c + Vec2::new(0.0, -r * 0.75), c + Vec2::new(0.0, r * 0.45)], st);
+            painter.line_segment([c + Vec2::new(0.0, r * 0.45), c + Vec2::new(-r * 0.45, -r * 0.05)], st);
+            painter.line_segment([c + Vec2::new(0.0, r * 0.45), c + Vec2::new(r * 0.45, -r * 0.05)], st);
+            painter.line_segment([c + Vec2::new(-r * 0.7, r * 0.72), c + Vec2::new(r * 0.7, r * 0.72)], st);
         }
     }
 }
 
-/// Top-bar icon-only button (clean hover background).
+/// Top-bar icon-only button.
 pub fn icon_button(ui: &mut egui::Ui, pal: Palette, icon: VecIcon, active: bool, tooltip: &str) -> egui::Response {
     let (rect, resp) = ui.allocate_exact_size(Vec2::splat(30.0), Sense::click());
     if active {
@@ -461,7 +446,46 @@ pub fn icon_button(ui: &mut egui::Ui, pal: Palette, icon: VecIcon, active: bool,
     resp.on_hover_text(tooltip)
 }
 
-/// Outlined pill action button with leading vector icon (matches `⚡ 测速`, `标准`, `排序` in Screenshot 2).
+/// Primary filled royal-blue button with leading vector icon.
+pub fn primary_cta_button(
+    ui: &mut egui::Ui,
+    pal: Palette,
+    icon: VecIcon,
+    label: &str,
+    enabled: bool,
+) -> egui::Response {
+    let bg = if !enabled { pal.bg_subtle } else { pal.accent };
+    let fg = if !enabled { pal.text_muted } else { Color32::WHITE };
+    let galley = ui.painter().layout_no_wrap(
+        label.to_string(),
+        egui::FontId::proportional(13.5),
+        fg,
+    );
+    let desired = Vec2::new(galley.size().x + 38.0, 34.0);
+    let sense = if enabled { Sense::click() } else { Sense::hover() };
+    let (rect, resp) = ui.allocate_exact_size(desired, sense);
+
+    let fill = if enabled && resp.hovered() {
+        Color32::from_rgb(29, 78, 216)
+    } else {
+        bg
+    };
+    ui.painter().rect_filled(rect, Rounding::same(8.0), fill);
+
+    let icon_rect = Rect::from_center_size(
+        Pos2::new(rect.left() + 16.0, rect.center().y),
+        Vec2::splat(13.5),
+    );
+    draw_vec_icon(ui.painter(), icon_rect, icon, fg);
+    ui.painter().galley(
+        Pos2::new(rect.left() + 28.0, rect.center().y - galley.size().y * 0.5),
+        galley,
+        fg,
+    );
+    resp
+}
+
+/// Outlined pill action button with leading vector icon.
 pub fn action_pill_button(
     ui: &mut egui::Ui,
     pal: Palette,
@@ -484,7 +508,7 @@ pub fn action_pill_button(
     let bg = if !enabled {
         pal.bg_surface
     } else if danger {
-        Color32::from_rgba_unmultiplied(pal.red.r(), pal.red.g(), pal.red.b(), 20)
+        Color32::from_rgba_unmultiplied(pal.red.r(), pal.red.g(), pal.red.b(), 18)
     } else if highlighted {
         pal.accent_soft
     } else {
@@ -502,10 +526,10 @@ pub fn action_pill_button(
 
     let galley = ui.painter().layout_no_wrap(
         label.to_string(),
-        egui::FontId::proportional(13.0),
+        egui::FontId::proportional(12.8),
         text_color,
     );
-    let desired = Vec2::new(galley.size().x + 34.0, 29.0);
+    let desired = Vec2::new(galley.size().x + 32.0, 28.0);
     let sense = if enabled { Sense::click() } else { Sense::hover() };
     let (rect, resp) = ui.allocate_exact_size(desired, sense);
 
@@ -518,20 +542,53 @@ pub fn action_pill_button(
         .rect(rect, Rounding::same(8.0), fill, Stroke::new(1.0_f32, border));
 
     let icon_rect = Rect::from_center_size(
-        Pos2::new(rect.left() + 14.0, rect.center().y),
-        Vec2::splat(13.0),
+        Pos2::new(rect.left() + 13.0, rect.center().y),
+        Vec2::splat(12.5),
     );
     let ic = if enabled { icon_color } else { pal.text_muted };
     draw_vec_icon(ui.painter(), icon_rect, icon, ic);
     ui.painter().galley(
-        Pos2::new(rect.left() + 24.0, rect.center().y - galley.size().y * 0.5),
+        Pos2::new(rect.left() + 23.0, rect.center().y - galley.size().y * 0.5),
         galley,
         text_color,
     );
     resp
 }
 
-/// Segmented pill control (exact match to `规则 | 全局 | 直连` with solid dark active pill!).
+/// Compact outlined text pill button (for chips / compact actions like `排除`, `下载`).
+pub fn compact_pill_button(
+    ui: &mut egui::Ui,
+    pal: Palette,
+    label: &str,
+    active: bool,
+) -> egui::Response {
+    let fg = if active { pal.accent } else { pal.text_secondary };
+    let bg = if active { pal.accent_soft } else { pal.bg_page };
+    let border = if active { pal.accent_border } else { pal.border };
+
+    let galley = ui.painter().layout_no_wrap(
+        label.to_string(),
+        egui::FontId::proportional(11.8),
+        fg,
+    );
+    let desired = Vec2::new(galley.size().x + 16.0, 23.0);
+    let (rect, resp) = ui.allocate_exact_size(desired, Sense::click());
+    let fill = if resp.hovered() && !active {
+        pal.bg_subtle
+    } else {
+        bg
+    };
+    ui.painter()
+        .rect(rect, Rounding::same(6.0), fill, Stroke::new(1.0_f32, border));
+    ui.painter().galley(
+        Pos2::new(rect.left() + 8.0, rect.center().y - galley.size().y * 0.5),
+        galley,
+        fg,
+    );
+    resp
+}
+
+/// Segmented pill control (solid dark active pill on soft track).
 pub fn segmented_pills<T: Copy + PartialEq>(
     ui: &mut egui::Ui,
     pal: Palette,
@@ -555,10 +612,10 @@ pub fn segmented_pills<T: Copy + PartialEq>(
                     };
                     let galley = ui.painter().layout_no_wrap(
                         label.to_string(),
-                        egui::FontId::proportional(13.0),
+                        egui::FontId::proportional(12.8),
                         text_col,
                     );
-                    let desired = Vec2::new(galley.size().x + 22.0, 26.0);
+                    let desired = Vec2::new(galley.size().x + 20.0, 26.0);
                     let (rect, resp) = ui.allocate_exact_size(desired, Sense::click());
                     if active {
                         ui.painter()
@@ -588,10 +645,40 @@ pub fn segmented_pills<T: Copy + PartialEq>(
     changed
 }
 
+/// Clean card container for Settings / Custom sections.
+pub fn section_card(pal: Palette) -> egui::Frame {
+    egui::Frame::none()
+        .fill(pal.bg_surface)
+        .stroke(Stroke::new(1.0_f32, pal.border))
+        .rounding(Rounding::same(10.0))
+        .inner_margin(Margin::symmetric(14.0, 12.0))
+}
+
+/// Clickable row with crisp vector checkbox + label (replaces raw egui::checkbox in Settings).
+pub fn vector_checkbox_row(ui: &mut egui::Ui, pal: Palette, checked: &mut bool, label: &str) -> bool {
+    let mut changed = false;
+    ui.horizontal(|ui| {
+        let (rect, resp) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::click());
+        draw_vector_checkbox_in_rect(ui.painter(), rect, pal, *checked);
+        let text_resp = ui.add(
+            egui::Label::new(egui::RichText::new(label).size(13.0).color(pal.text_primary))
+                .sense(Sense::click()),
+        );
+        if resp.clicked() || text_resp.clicked() {
+            *checked = !*checked;
+            changed = true;
+        }
+    });
+    changed
+}
+
 /// Draws a crisp 16x16 vector checkbox (blue filled + white check when ticked).
 pub fn draw_vector_checkbox(ui: &mut egui::Ui, pal: Palette, checked: bool) {
     let (rect, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
-    let p = ui.painter();
+    draw_vector_checkbox_in_rect(ui.painter(), rect, pal, checked);
+}
+
+fn draw_vector_checkbox_in_rect(p: &egui::Painter, rect: Rect, pal: Palette, checked: bool) {
     if checked {
         p.rect_filled(rect, Rounding::same(4.0), pal.accent);
         let c = rect.center();
@@ -608,7 +695,7 @@ pub fn draw_vector_checkbox(ui: &mut egui::Ui, pal: Palette, checked: bool) {
     }
 }
 
-/// Draws a rounded colored square badge (`WIN`, `CN`, `AI`, `DUP`) like `GL` in Screenshot 2.
+/// Draws a rounded colored square badge (`WIN`, `CN`, `AI`, `DUP`).
 pub fn draw_square_tag(ui: &mut egui::Ui, text: &str, color: Color32) {
     let (rect, _) = ui.allocate_exact_size(Vec2::new(32.0, 22.0), Sense::hover());
     ui.painter().rect_filled(rect, Rounding::same(5.0), color);
@@ -621,7 +708,7 @@ pub fn draw_square_tag(ui: &mut egui::Ui, text: &str, color: Color32) {
     );
 }
 
-/// Draws a subtle grey pill tag (like `VLESS` in Screenshot 2).
+/// Draws a subtle grey pill tag.
 pub fn draw_subtle_tag(ui: &mut egui::Ui, pal: Palette, text: &str) {
     let galley = ui.painter().layout_no_wrap(
         text.to_string(),
