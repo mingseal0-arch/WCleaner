@@ -2,14 +2,20 @@
 
 mod theme;
 
-use eframe::egui::{self, Color32, Margin, Rounding, Stroke};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use eframe::egui::{self, Color32, Margin, Pos2, Rect, Rounding, Sense, Stroke, Vec2};
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver};
 use std::sync::Arc;
-use theme::{apply_fluent_theme, card_frame, danger_button, metric_card, nav_button, pill_badge, primary_button, Palette};
-use wcleaner_core::ai_cache::{clean_ai_cache_items, scan_ai_and_build_caches, AiCacheItem, AiCacheKind};
+use theme::{
+    action_pill_button, apply_theme, draw_brand_badge, draw_hero_dot_matrix, draw_hero_orb,
+    draw_mini_ring, draw_mini_sparkline, draw_square_tag, draw_subtle_tag, draw_vec_icon,
+    icon_button, segmented_pills, Palette, VecIcon,
+};
+use wcleaner_core::ai_cache::{
+    clean_ai_cache_items, scan_ai_and_build_caches, AiCacheItem, AiCacheKind,
+};
 use wcleaner_core::category::{localize_category, resolve_category};
 use wcleaner_core::detector::DetectionService;
 use wcleaner_core::duplicates::{
@@ -32,6 +38,37 @@ enum ActiveTab {
     Tweaks,
     Custom,
     Settings,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CleanerFilter {
+    DefaultSafe,
+    ChineseApps,
+    AllRules,
+    ScanResults,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DupFilter {
+    All,
+    SameContent,
+    SameName,
+    Numbered,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AiFilter {
+    All,
+    Tools,
+    ModelsGpu,
+    BuildTemp,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TweakFilter {
+    All,
+    Open,
+    Applied,
 }
 
 #[derive(Debug, Clone)]
@@ -73,32 +110,37 @@ enum WorkerEvent {
 
 struct WCleanerApp {
     tab: ActiveTab,
+    last_main_tab: ActiveTab,
     settings: AppSettings,
     search_query: String,
 
     // Cleaner state
+    cleaner_filter: CleanerFilter,
     entries: Vec<CleanerEntry>,
     selected_entries: HashSet<String>,
     total_parsed_rules: usize,
     scan_results: Vec<ScanResult>,
+    expanded_scan_entry: Option<String>,
     source_modal: Option<(String, String)>,
 
     // Duplicates state
+    dup_filter: DupFilter,
     dup_options: DuplicateScanOptions,
     dup_groups: Vec<DuplicateGroup>,
     dup_selected: HashSet<PathBuf>,
+    expanded_dup_group: Option<String>,
 
     // AI & Build Cache state
+    ai_filter: AiFilter,
     ai_project_roots: Vec<PathBuf>,
     ai_items: Vec<AiCacheItem>,
     ai_selected: HashSet<String>,
 
     // Tweaks state
+    tweak_filter: TweakFilter,
     tweak_db: Option<TweakDatabase>,
     tweak_states: HashMap<String, TweakState>,
     tweak_selected: HashSet<String>,
-    tweak_category_filter: String,
-    tweak_only_open: bool,
 
     // Custom rules editor state
     custom_files: Vec<(String, PathBuf)>,
@@ -121,8 +163,12 @@ struct WCleanerApp {
 impl WCleanerApp {
     fn new(cc: &eframe::CreationContext<'_>) -> Self {
         install_chinese_fonts(&cc.egui_ctx);
-        let settings = AppSettings::load();
-        apply_fluent_theme(&cc.egui_ctx, settings.theme);
+        let mut settings = AppSettings::load();
+        // Default to crisp Light mode (matching reference design) unless user explicitly picked Dark
+        if settings.theme == ThemeMode::System {
+            settings.theme = ThemeMode::Light;
+        }
+        apply_theme(&cc.egui_ctx, settings.theme);
 
         let exclusions_buf = settings.global_exclusions.join("\n");
         let tweak_db = load_tweak_db();
@@ -130,24 +176,29 @@ impl WCleanerApp {
 
         let mut app = Self {
             tab: ActiveTab::Cleaner,
+            last_main_tab: ActiveTab::Cleaner,
             settings,
             search_query: String::new(),
+            cleaner_filter: CleanerFilter::DefaultSafe,
             entries: Vec::new(),
             selected_entries: HashSet::new(),
             total_parsed_rules: 0,
             scan_results: Vec::new(),
+            expanded_scan_entry: None,
             source_modal: None,
+            dup_filter: DupFilter::All,
             dup_options: DuplicateScanOptions::default(),
             dup_groups: Vec::new(),
             dup_selected: HashSet::new(),
+            expanded_dup_group: None,
+            ai_filter: AiFilter::All,
             ai_project_roots: Vec::new(),
             ai_items: Vec::new(),
             ai_selected: HashSet::new(),
+            tweak_filter: TweakFilter::All,
             tweak_db,
             tweak_states: HashMap::new(),
             tweak_selected: HashSet::new(),
-            tweak_category_filter: String::new(),
-            tweak_only_open: false,
             custom_files,
             custom_name: String::new(),
             custom_content: String::new(),
@@ -163,15 +214,15 @@ impl WCleanerApp {
         app
     }
 
-    // --- Background tasks ----------------------------------------------------
+    // --- Background Workers --------------------------------------------------
 
     fn start_load_entries(&mut self) {
         self.busy = true;
         self.scan_results.clear();
         self.status_text = if self.settings.language == Lang::ZhCn {
-            "正在加载规则库并检测本机已安装应用…".into()
+            "正在加载规则库…".into()
         } else {
-            "Loading rule databases and detecting installed apps…".into()
+            "Loading rules…".into()
         };
 
         let settings = self.settings.clone();
@@ -295,9 +346,9 @@ impl WCleanerApp {
     fn start_scan_duplicates(&mut self) {
         if self.dup_options.roots.is_empty() {
             self.status_text = if self.settings.language == Lang::ZhCn {
-                "请先添加至少一个需要扫描的目录。".into()
+                "请先添加扫描目录".into()
             } else {
-                "Please add at least one folder to scan.".into()
+                "Add a folder first".into()
             };
             return;
         }
@@ -306,9 +357,9 @@ impl WCleanerApp {
         self.dup_selected.clear();
         self.cancel_flag.store(false, Ordering::Relaxed);
         self.status_text = if self.settings.language == Lang::ZhCn {
-            "正在扫描重复文件（同名 / 同大小 / 多序号副本）…".into()
+            "正在扫描重复文件…".into()
         } else {
-            "Scanning for duplicate files…".into()
+            "Scanning duplicates…".into()
         };
 
         let opts = self.dup_options.clone();
@@ -344,9 +395,9 @@ impl WCleanerApp {
         self.ai_selected.clear();
         self.cancel_flag.store(false, Ordering::Relaxed);
         self.status_text = if self.settings.language == Lang::ZhCn {
-            "正在扫描 AI 工具、模型/GPU 缓存及项目编译临时产物…".into()
+            "正在扫描 AI 与编译缓存…".into()
         } else {
-            "Scanning AI tools, model/GPU caches, and project build caches…".into()
+            "Scanning AI & build caches…".into()
         };
 
         let roots = self.ai_project_roots.clone();
@@ -380,9 +431,9 @@ impl WCleanerApp {
         let Some(db) = &self.tweak_db else { return };
         self.busy = true;
         self.status_text = if self.settings.language == Lang::ZhCn {
-            "正在检查系统优化项状态…".into()
+            "正在检查系统优化项…".into()
         } else {
-            "Checking system tweaks…".into()
+            "Checking tweaks…".into()
         };
 
         let rules = db.rules.clone();
@@ -475,40 +526,21 @@ impl WCleanerApp {
                     let count = detected.len();
                     self.entries = detected;
                     self.status_text = if lang == Lang::ZhCn {
-                        format!(
-                            "就绪 — 从 {} 条规则中识别到 {} 个本机条目（默认勾选 {} 项）",
-                            total_parsed,
-                            count,
-                            self.selected_entries.len()
-                        )
+                        format!("已就绪 · 识别 {} 项", count)
                     } else {
-                        format!(
-                            "Ready — {} entries detected from {} rules ({} selected)",
-                            count,
-                            total_parsed,
-                            self.selected_entries.len()
-                        )
+                        format!("Ready · {} detected", count)
                     };
                 }
                 WorkerEvent::ScanFinished(results) => {
                     let total_bytes: u64 = results.iter().map(|r| r.total_bytes).sum();
-                    let total_files: usize = results.iter().map(|r| r.files.len()).sum();
-                    let total_reg: usize = results.iter().map(|r| r.reg_keys.len()).sum();
                     self.scan_results = results;
+                    if !self.scan_results.is_empty() {
+                        self.cleaner_filter = CleanerFilter::ScanResults;
+                    }
                     self.status_text = if lang == Lang::ZhCn {
-                        format!(
-                            "扫描完成：预计可释放 {}，共 {} 个文件、{} 条注册表项（尚未删除）",
-                            format_bytes(total_bytes),
-                            total_files,
-                            total_reg
-                        )
+                        format!("可释放 {}", format_bytes(total_bytes))
                     } else {
-                        format!(
-                            "Analysis complete: {} reclaimable ({} files, {} registry items)",
-                            format_bytes(total_bytes),
-                            total_files,
-                            total_reg
-                        )
+                        format!("{} reclaimable", format_bytes(total_bytes))
                     };
                 }
                 WorkerEvent::CleanFinished {
@@ -520,17 +552,16 @@ impl WCleanerApp {
                     self.settings.record_clean(freed_bytes, deleted_items);
                     self.status_text = if lang == Lang::ZhCn {
                         format!(
-                            "清理完成：删除 {} 项，释放 {}（跳过 {} 个占用文件）",
+                            "已清理 {} 项 · 释放 {}（跳过 {}）",
                             deleted_items,
                             format_bytes(freed_bytes),
                             skipped_files
                         )
                     } else {
                         format!(
-                            "Clean complete: {} items removed, {} freed ({} skipped)",
+                            "Cleaned {} · Freed {}",
                             deleted_items,
-                            format_bytes(freed_bytes),
-                            skipped_files
+                            format_bytes(freed_bytes)
                         )
                     };
                 }
@@ -540,55 +571,35 @@ impl WCleanerApp {
                     self.dup_groups = groups;
                     self.dup_selected = smart_select_duplicates(&self.dup_groups);
                     self.status_text = if lang == Lang::ZhCn {
-                        format!(
-                            "找到 {} 组重复文件，预计可释放 {}（已智能勾选 {} 个冗余副本）",
-                            count,
-                            format_bytes(total_reclaim),
-                            self.dup_selected.len()
-                        )
+                        format!("找到 {} 组重复 · 可释放 {}", count, format_bytes(total_reclaim))
                     } else {
-                        format!(
-                            "Found {} duplicate groups, {} reclaimable ({} redundant auto-selected)",
-                            count,
-                            format_bytes(total_reclaim),
-                            self.dup_selected.len()
-                        )
+                        format!("{} groups · {}", count, format_bytes(total_reclaim))
                     };
                 }
                 WorkerEvent::DuplicatesDeleted { summary, mode } => {
                     self.settings
                         .record_clean(summary.freed_bytes, summary.deleted_count);
-                    let action_zh = match mode {
-                        DeleteMode::RecycleBin => "已移入回收站",
-                        DeleteMode::Permanent => "已永久删除",
-                    };
-                    let action_en = match mode {
-                        DeleteMode::RecycleBin => "Moved to Recycle Bin",
-                        DeleteMode::Permanent => "Permanently deleted",
-                    };
-                    self.status_text = if lang == Lang::ZhCn {
-                        format!(
-                            "{}：{} 个文件，释放 {}（失败 {} 项）",
-                            action_zh,
+                    self.status_text = match (lang, mode) {
+                        (Lang::ZhCn, DeleteMode::RecycleBin) => format!(
+                            "已移入回收站 {} 项 · {}",
                             summary.deleted_count,
-                            format_bytes(summary.freed_bytes),
-                            summary.failed_count
-                        )
-                    } else {
-                        format!(
-                            "{}: {} files, {} freed ({} failed)",
-                            action_en,
+                            format_bytes(summary.freed_bytes)
+                        ),
+                        (Lang::ZhCn, DeleteMode::Permanent) => format!(
+                            "已永久删除 {} 项 · {}",
                             summary.deleted_count,
-                            format_bytes(summary.freed_bytes),
-                            summary.failed_count
-                        )
+                            format_bytes(summary.freed_bytes)
+                        ),
+                        _ => format!(
+                            "Deleted {} · {}",
+                            summary.deleted_count,
+                            format_bytes(summary.freed_bytes)
+                        ),
                     };
-                    // Refresh list after deletion
                     self.start_scan_duplicates();
                 }
                 WorkerEvent::AiCacheScanned(items) => {
                     let total_bytes: u64 = items.iter().map(|i| i.size).sum();
-                    let count = items.len();
                     self.ai_selected = items
                         .iter()
                         .filter(|i| i.default_selected)
@@ -596,43 +607,30 @@ impl WCleanerApp {
                         .collect();
                     self.ai_items = items;
                     self.status_text = if lang == Lang::ZhCn {
-                        format!(
-                            "检测到 {} 项 AI/编译缓存，总计 {}（默认勾选 {} 项安全缓存）",
-                            count,
-                            format_bytes(total_bytes),
-                            self.ai_selected.len()
-                        )
+                        format!("发现 {} 项缓存 · {}", self.ai_items.len(), format_bytes(total_bytes))
                     } else {
-                        format!(
-                            "Found {} AI/build cache targets totaling {} ({} safe items selected)",
-                            count,
-                            format_bytes(total_bytes),
-                            self.ai_selected.len()
-                        )
+                        format!("{} caches · {}", self.ai_items.len(), format_bytes(total_bytes))
                     };
                 }
                 WorkerEvent::AiCacheCleaned { summary, mode } => {
                     self.settings
                         .record_clean(summary.freed_bytes, summary.deleted_count);
-                    let action_zh = match mode {
-                        DeleteMode::RecycleBin => "已移入回收站",
-                        DeleteMode::Permanent => "已永久删除",
-                    };
-                    self.status_text = if lang == Lang::ZhCn {
-                        format!(
-                            "AI 与编译缓存{}：{} 项，释放 {}（失败 {} 项）",
-                            action_zh,
+                    self.status_text = match (lang, mode) {
+                        (Lang::ZhCn, DeleteMode::RecycleBin) => format!(
+                            "已移入回收站 {} 项 · {}",
                             summary.deleted_count,
-                            format_bytes(summary.freed_bytes),
-                            summary.failed_count
-                        )
-                    } else {
-                        format!(
-                            "AI/Build cache cleaned: {} items, {} freed ({} failed)",
+                            format_bytes(summary.freed_bytes)
+                        ),
+                        (Lang::ZhCn, DeleteMode::Permanent) => format!(
+                            "已永久删除 {} 项 · {}",
                             summary.deleted_count,
-                            format_bytes(summary.freed_bytes),
-                            summary.failed_count
-                        )
+                            format_bytes(summary.freed_bytes)
+                        ),
+                        _ => format!(
+                            "Cleaned {} · {}",
+                            summary.deleted_count,
+                            format_bytes(summary.freed_bytes)
+                        ),
                     };
                     self.start_scan_ai_cache();
                 }
@@ -640,9 +638,9 @@ impl WCleanerApp {
                     let count = states.len();
                     self.tweak_states = states.into_iter().collect();
                     self.status_text = if lang == Lang::ZhCn {
-                        format!("已检查 {} 项系统优化设置", count)
+                        format!("已检查 {} 项系统优化", count)
                     } else {
-                        format!("Checked {} system tweaks", count)
+                        format!("{} tweaks checked", count)
                     };
                 }
                 WorkerEvent::TweaksActionDone {
@@ -653,30 +651,17 @@ impl WCleanerApp {
                     needs_reboot,
                 } => {
                     let mut note = if lang == Lang::ZhCn {
-                        format!("已应用 {} 项，已还原 {} 项", applied, reset)
+                        format!("应用 {} · 还原 {}", applied, reset)
                     } else {
-                        format!("{} applied, {} reset", applied, reset)
+                        format!("Applied {} · Reset {}", applied, reset)
                     };
                     if failed > 0 {
-                        note.push_str(&if lang == Lang::ZhCn {
-                            format!("，失败 {} 项（可能需要管理员权限）", failed)
-                        } else {
-                            format!(", {} failed (admin rights may be required)", failed)
-                        });
+                        note.push_str(&format!(" · 失败 {}", failed));
                     }
                     if needs_explorer {
-                        note.push_str(if lang == Lang::ZhCn {
-                            " · 建议重启资源管理器生效"
-                        } else {
-                            " · Restart Explorer to apply"
-                        });
-                    }
-                    if needs_reboot {
-                        note.push_str(if lang == Lang::ZhCn {
-                            " · 部分设置需重启电脑生效"
-                        } else {
-                            " · Reboot required for some changes"
-                        });
+                        note.push_str(" · 建议重启资源管理器");
+                    } else if needs_reboot {
+                        note.push_str(" · 需重启生效");
                     }
                     self.status_text = note;
                     self.start_check_tweaks();
@@ -685,571 +670,956 @@ impl WCleanerApp {
         }
     }
 
-    // --- Layout Chrome (Fluent Sidebar + Header + Status Bar) ----------------
+    // --- 1. Top Bar (Matching Screenshot 2) ----------------------------------
 
-    fn render_sidebar(&mut self, ctx: &egui::Context, pal: Palette) {
-        let s = strings(self.settings.language);
-        egui::SidePanel::left("nav_sidebar")
-            .resizable(false)
-            .exact_width(196.0)
+    fn render_top_bar(&mut self, ctx: &egui::Context, pal: Palette) {
+        let lang = self.settings.language;
+        egui::TopBottomPanel::top("top_bar")
             .frame(
                 egui::Frame::none()
-                    .fill(pal.bg_sidebar)
-                    .stroke(Stroke::new(1.0_f32, pal.border))
-                    .inner_margin(Margin::symmetric(12.0, 14.0)),
+                    .fill(pal.bg_page)
+                    .stroke(Stroke::new(1.0_f32, pal.border_light))
+                    .inner_margin(Margin::symmetric(14.0, 8.0)),
             )
             .show(ctx, |ui| {
-                // Brand Header
                 ui.horizontal(|ui| {
-                    egui::Frame::none()
-                        .fill(pal.accent)
-                        .rounding(Rounding::same(8.0))
-                        .inner_margin(Margin::symmetric(8.0, 4.0))
-                        .show(ui, |ui| {
-                            ui.label(egui::RichText::new("W").color(Color32::WHITE).strong().size(16.0));
-                        });
-                    ui.vertical(|ui| {
-                        ui.label(egui::RichText::new("WCleaner").size(16.0).strong());
-                        ui.label(
-                            egui::RichText::new(format!("v{} · Rust", env!("CARGO_PKG_VERSION")))
-                                .size(11.0)
-                                .color(pal.muted_text),
-                        );
-                    });
-                });
-
-                ui.add_space(16.0);
-
-                if nav_button(ui, pal, self.tab == ActiveTab::Cleaner, "🧹", s.nav_cleaner).clicked() {
-                    self.tab = ActiveTab::Cleaner;
-                }
-                if nav_button(ui, pal, self.tab == ActiveTab::Duplicates, "📑", s.nav_duplicates).clicked() {
-                    self.tab = ActiveTab::Duplicates;
-                }
-                if nav_button(ui, pal, self.tab == ActiveTab::AiCache, "⚡", s.nav_ai_cache).clicked() {
-                    self.tab = ActiveTab::AiCache;
-                }
-                if nav_button(ui, pal, self.tab == ActiveTab::Tweaks, "🛠", s.nav_tweaks).clicked() {
-                    self.tab = ActiveTab::Tweaks;
-                    if self.tweak_states.is_empty() && !self.busy {
-                        self.start_check_tweaks();
-                    }
-                }
-                if nav_button(ui, pal, self.tab == ActiveTab::Custom, "📝", s.nav_custom).clicked() {
-                    self.tab = ActiveTab::Custom;
-                    self.custom_files = list_custom_files();
-                }
-
-                ui.with_layout(egui::Layout::bottom_up(egui::Align::LEFT), |ui| {
+                    draw_brand_badge(ui, pal);
                     ui.add_space(4.0);
-                    ui.horizontal(|ui| {
-                        let next_lang = match self.settings.language {
-                            Lang::ZhCn => Lang::EnUs,
-                            Lang::EnUs => Lang::ZhCn,
-                        };
-                        if ui.button(self.settings.language.display_name()).clicked() {
-                            self.settings.language = next_lang;
-                            let _ = self.settings.save();
-                        }
-                        let theme_icon = if ctx.style().visuals.dark_mode { "☀" } else { "🌙" };
-                        if ui.button(theme_icon).clicked() {
-                            self.settings.theme = if ctx.style().visuals.dark_mode {
-                                ThemeMode::Light
+                    ui.label(
+                        egui::RichText::new("WCleaner")
+                            .size(15.5)
+                            .strong()
+                            .color(pal.text_primary),
+                    );
+
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let settings_tip = if lang == Lang::ZhCn { "设置" } else { "Settings" };
+                        if icon_button(
+                            ui,
+                            pal,
+                            VecIcon::Gear,
+                            self.tab == ActiveTab::Settings,
+                            settings_tip,
+                        )
+                        .clicked()
+                        {
+                            self.tab = if self.tab == ActiveTab::Settings {
+                                self.last_main_tab
                             } else {
-                                ThemeMode::Dark
+                                ActiveTab::Settings
+                            };
+                        }
+
+                        let custom_tip = if lang == Lang::ZhCn {
+                            "自定义规则"
+                        } else {
+                            "Custom Rules"
+                        };
+                        if icon_button(
+                            ui,
+                            pal,
+                            VecIcon::Code,
+                            self.tab == ActiveTab::Custom,
+                            custom_tip,
+                        )
+                        .clicked()
+                        {
+                            self.tab = if self.tab == ActiveTab::Custom {
+                                self.last_main_tab
+                            } else {
+                                self.custom_files = list_custom_files();
+                                ActiveTab::Custom
+                            };
+                        }
+
+                        let lang_label = match lang {
+                            Lang::ZhCn => "中",
+                            Lang::EnUs => "EN",
+                        };
+                        let lang_btn = egui::Button::new(
+                            egui::RichText::new(lang_label)
+                                .size(12.0)
+                                .strong()
+                                .color(pal.text_secondary),
+                        )
+                        .fill(pal.bg_subtle)
+                        .stroke(Stroke::NONE)
+                        .rounding(Rounding::same(6.0))
+                        .min_size(Vec2::new(28.0, 26.0));
+                        if ui.add(lang_btn).clicked() {
+                            self.settings.language = match lang {
+                                Lang::ZhCn => Lang::EnUs,
+                                Lang::EnUs => Lang::ZhCn,
                             };
                             let _ = self.settings.save();
-                            apply_fluent_theme(ctx, self.settings.theme);
                         }
                     });
-                    ui.add_space(4.0);
-                    if nav_button(ui, pal, self.tab == ActiveTab::Settings, "⚙", s.nav_settings).clicked() {
-                        self.tab = ActiveTab::Settings;
-                    }
-                    ui.separator();
                 });
             });
     }
 
-    fn render_top_header(&mut self, ctx: &egui::Context, pal: Palette) {
-        let s = strings(self.settings.language);
-        let page_title = match self.tab {
-            ActiveTab::Cleaner => s.nav_cleaner,
-            ActiveTab::Duplicates => s.dup_title,
-            ActiveTab::AiCache => s.ai_title,
-            ActiveTab::Tweaks => s.nav_tweaks,
-            ActiveTab::Custom => s.custom_title,
-            ActiveTab::Settings => s.nav_settings,
+    // --- 2. Hero Card (Dot-Matrix + Metrics + Interactive Radar Orb) ---------
+
+    fn render_hero_card(&mut self, ui: &mut egui::Ui, pal: Palette, time: f64) {
+        let lang = self.settings.language;
+
+        let (hero_title, sub_metric, sub_tag, sub_state, stat1_a, stat1_b) = match self.tab {
+            ActiveTab::Cleaner => {
+                let reclaim: u64 = self.scan_results.iter().map(|r| r.total_bytes).sum();
+                let files: usize = self.scan_results.iter().map(|r| r.files.len()).sum();
+                let state = if self.busy {
+                    if lang == Lang::ZhCn { "扫描中" } else { "Scanning" }
+                } else if !self.scan_results.is_empty() {
+                    if lang == Lang::ZhCn { "待清理" } else { "Ready to clean" }
+                } else if lang == Lang::ZhCn {
+                    "已就绪"
+                } else {
+                    "Ready"
+                };
+                (
+                    "WCleaner".to_string(),
+                    format!("{} 项", self.entries.len()),
+                    format!("{} 规则", self.total_parsed_rules),
+                    state.to_string(),
+                    format_bytes(reclaim),
+                    format!("{} 文件", files),
+                )
+            }
+            ActiveTab::Duplicates => {
+                let reclaim: u64 = self.dup_groups.iter().map(|g| g.reclaimable_bytes).sum();
+                let sel_count = self.dup_selected.len();
+                (
+                    if lang == Lang::ZhCn { "重复文件" } else { "Duplicates" }.to_string(),
+                    format!("{} 组", self.dup_groups.len()),
+                    format!("{} 目录", self.dup_options.roots.len()),
+                    if self.busy {
+                        if lang == Lang::ZhCn { "查找中" } else { "Scanning" }
+                    } else if lang == Lang::ZhCn {
+                        "安全回收站"
+                    } else {
+                        "Recycle Bin"
+                    }
+                    .to_string(),
+                    format_bytes(reclaim),
+                    format!("已选 {} 项", sel_count),
+                )
+            }
+            ActiveTab::AiCache => {
+                let total: u64 = self.ai_items.iter().map(|i| i.size).sum();
+                let sel_bytes: u64 = self
+                    .ai_items
+                    .iter()
+                    .filter(|i| self.ai_selected.contains(&i.id))
+                    .map(|i| i.size)
+                    .sum();
+                (
+                    if lang == Lang::ZhCn { "AI 与编译缓存" } else { "AI & Build Cache" }
+                        .to_string(),
+                    format!("{} 项", self.ai_items.len()),
+                    format!("{} 项目", self.ai_project_roots.len()),
+                    if self.busy {
+                        if lang == Lang::ZhCn { "分析中" } else { "Scanning" }
+                    } else if lang == Lang::ZhCn {
+                        "智能识别"
+                    } else {
+                        "Smart Detect"
+                    }
+                    .to_string(),
+                    format_bytes(total),
+                    format!("已选 {}", format_bytes(sel_bytes)),
+                )
+            }
+            ActiveTab::Tweaks => {
+                let total = self.tweak_db.as_ref().map(|d| d.rules.len()).unwrap_or(0);
+                let applied = self
+                    .tweak_states
+                    .values()
+                    .filter(|&&s| s == TweakState::Applied)
+                    .count();
+                (
+                    if lang == Lang::ZhCn { "系统优化" } else { "System Tweaks" }.to_string(),
+                    format!("{} 已应用", applied),
+                    format!("{} 规则", total),
+                    if self.busy {
+                        if lang == Lang::ZhCn { "检查中" } else { "Checking" }
+                    } else if lang == Lang::ZhCn {
+                        "注册表安全"
+                    } else {
+                        "Safe Registry"
+                    }
+                    .to_string(),
+                    format!("{} 未应用", total.saturating_sub(applied)),
+                    format!("已选 {} 项", self.tweak_selected.len()),
+                )
+            }
+            _ => (
+                "WCleaner".to_string(),
+                "".to_string(),
+                "".to_string(),
+                "".to_string(),
+                "".to_string(),
+                "".to_string(),
+            ),
         };
 
-        egui::TopBottomPanel::top("page_header")
-            .frame(
-                egui::Frame::none()
-                    .fill(pal.bg_canvas)
-                    .stroke(Stroke::new(1.0_f32, pal.border))
-                    .inner_margin(Margin::symmetric(18.0, 10.0)),
-            )
-            .show(ctx, |ui| {
+        let lifetime_bytes: u64 = self
+            .settings
+            .clean_history
+            .iter()
+            .map(|h| h.bytes_freed)
+            .sum();
+        let lifetime_runs = self.settings.clean_history.len();
+
+        let frame_resp = egui::Frame::none()
+            .fill(pal.bg_page)
+            .inner_margin(Margin::symmetric(16.0, 12.0))
+            .show(ui, |ui| {
+                let bg_rect = ui.max_rect();
+                draw_hero_dot_matrix(ui.painter(), bg_rect, pal);
+
                 ui.horizontal(|ui| {
-                    ui.label(egui::RichText::new(page_title).size(19.0).strong());
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.add(
-                            egui::TextEdit::singleline(&mut self.search_query)
-                                .desired_width(240.0)
-                                .margin(egui::vec2(10.0, 6.0))
-                                .hint_text(s.search_placeholder),
+                    // Left metrics block
+                    ui.vertical(|ui| {
+                        ui.set_min_width((ui.available_width() - 114.0).max(200.0));
+
+                        // Status dot + Large Title
+                        ui.horizontal(|ui| {
+                            let dot_col = if self.busy { pal.accent } else { pal.green };
+                            let (dot_rect, _) = ui.allocate_exact_size(Vec2::splat(10.0), Sense::hover());
+                            ui.painter().circle_filled(dot_rect.center(), 4.5, dot_col);
+                            ui.label(
+                                egui::RichText::new(&hero_title)
+                                    .size(21.0)
+                                    .strong()
+                                    .color(pal.text_primary),
+                            );
+                        });
+
+                        ui.add_space(2.0);
+
+                        // Colored sub-info line (like `152ms · VLESS · 已连接`)
+                        ui.horizontal(|ui| {
+                            ui.label(egui::RichText::new(&sub_metric).size(13.5).strong().color(pal.green));
+                            ui.label(egui::RichText::new("·").color(pal.text_muted));
+                            ui.label(egui::RichText::new(&sub_tag).size(13.5).color(pal.text_secondary));
+                            ui.label(egui::RichText::new("·").color(pal.text_muted));
+                            ui.label(egui::RichText::new(&sub_state).size(13.5).strong().color(pal.green));
+                        });
+
+                        ui.add_space(6.0);
+                        // Thin divider under subtitle
+                        let (sep_rect, _) = ui.allocate_exact_size(
+                            Vec2::new((ui.available_width() - 12.0).max(160.0), 1.0),
+                            Sense::hover(),
                         );
+                        ui.painter().line_segment(
+                            [sep_rect.left_center(), sep_rect.right_center()],
+                            Stroke::new(1.0_f32, pal.border_light),
+                        );
+                        ui.add_space(6.0);
+
+                        // Live metrics row 1 (mini sparkline + current scan metrics)
+                        ui.horizontal(|ui| {
+                            draw_mini_sparkline(ui, pal);
+                            ui.add_space(4.0);
+                            ui.label(egui::RichText::new("↓").color(pal.green).strong());
+                            ui.label(egui::RichText::new(&stat1_a).strong().size(13.5));
+                            ui.add_space(10.0);
+                            ui.label(egui::RichText::new("↑").color(pal.accent).strong());
+                            ui.label(egui::RichText::new(&stat1_b).strong().size(13.5));
+                        });
+
+                        ui.add_space(3.0);
+
+                        // Live metrics row 2 (mini ring + cumulative freed stats)
+                        ui.horizontal(|ui| {
+                            draw_mini_ring(ui, pal);
+                            ui.label(
+                                egui::RichText::new(if lang == Lang::ZhCn { "累计" } else { "Total" })
+                                    .size(12.5)
+                                    .color(pal.text_secondary),
+                            );
+                            ui.add_space(4.0);
+                            ui.label(egui::RichText::new("↓").color(pal.green).strong());
+                            ui.label(
+                                egui::RichText::new(format_bytes(lifetime_bytes))
+                                    .strong()
+                                    .size(13.5),
+                            );
+                            ui.add_space(10.0);
+                            ui.label(egui::RichText::new("↑").color(pal.accent).strong());
+                            ui.label(
+                                egui::RichText::new(format!(
+                                    "{} {}",
+                                    lifetime_runs,
+                                    if lang == Lang::ZhCn { "次" } else { "runs" }
+                                ))
+                                .strong()
+                                .size(13.5),
+                            );
+                        });
                     });
-                });
-            });
-    }
 
-    fn render_status_bar(&mut self, ctx: &egui::Context, pal: Palette) {
-        let s = strings(self.settings.language);
-        egui::TopBottomPanel::bottom("status_bar")
-            .frame(
-                egui::Frame::none()
-                    .fill(pal.bg_sidebar)
-                    .stroke(Stroke::new(1.0_f32, pal.border))
-                    .inner_margin(Margin::symmetric(16.0, 8.0)),
-            )
-            .show(ctx, |ui| {
-                ui.horizontal(|ui| {
-                    if self.busy {
-                        ui.spinner();
-                    }
-                    ui.label(egui::RichText::new(&self.status_text).color(pal.muted_text));
-
+                    // Right interactive radar orb
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if self.busy {
-                            if ui.add(danger_button(s.btn_cancel, pal)).clicked() {
+                        let orb_tip = if self.busy {
+                            if lang == Lang::ZhCn { "点击取消" } else { "Click to cancel" }
+                        } else if lang == Lang::ZhCn {
+                            "点击一键扫描"
+                        } else {
+                            "Click to scan"
+                        };
+                        if draw_hero_orb(ui, pal, self.busy, time)
+                            .on_hover_text(orb_tip)
+                            .clicked()
+                        {
+                            if self.busy {
                                 self.cancel_flag.store(true, Ordering::Relaxed);
-                            }
-                        } else if self.tab == ActiveTab::Cleaner {
-                            let clean_enabled = !self.scan_results.is_empty();
-                            if ui
-                                .add_enabled(clean_enabled, primary_button(s.btn_clean, pal))
-                                .clicked()
-                            {
-                                self.start_clean();
-                            }
-                            if ui.button(s.btn_analyze).clicked() {
-                                self.start_scan();
+                            } else {
+                                match self.tab {
+                                    ActiveTab::Cleaner => self.start_scan(),
+                                    ActiveTab::Duplicates => self.start_scan_duplicates(),
+                                    ActiveTab::AiCache => self.start_scan_ai_cache(),
+                                    ActiveTab::Tweaks => self.start_check_tweaks(),
+                                    _ => {}
+                                }
                             }
                         }
                     });
                 });
             });
+
+        // Bottom hairline of hero card
+        let rect = frame_resp.response.rect;
+        ui.painter().line_segment(
+            [Pos2::new(rect.left(), rect.bottom()), Pos2::new(rect.right(), rect.bottom())],
+            Stroke::new(1.0_f32, pal.border_light),
+        );
     }
 
-    // --- Page 1: Cleaner -----------------------------------------------------
+    // --- 3. Bottom Joined Navigation Bar + Theme Toggle (Screenshot 2) -------
 
-    fn render_cleaner_tab(&mut self, ctx: &egui::Context, pal: Palette) {
+    fn render_bottom_bar(&mut self, ctx: &egui::Context, pal: Palette) {
         let lang = self.settings.language;
-        let s = strings(lang);
-        let query = self.search_query.to_lowercase();
-
-        egui::SidePanel::left("cleaner_tree")
-            .resizable(true)
-            .default_width(310.0)
-            .min_width(240.0)
+        egui::TopBottomPanel::bottom("bottom_nav")
             .frame(
                 egui::Frame::none()
-                    .fill(pal.bg_canvas)
+                    .fill(pal.bg_surface)
                     .stroke(Stroke::new(1.0_f32, pal.border))
-                    .inner_margin(Margin::same(12.0)),
+                    .inner_margin(Margin::symmetric(12.0, 8.0)),
             )
             .show(ctx, |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    if ui.small_button(s.select_all).clicked() {
-                        self.selected_entries =
-                            self.entries.iter().map(|e| e.name.clone()).collect();
-                    }
-                    if ui.small_button(s.select_none).clicked() {
-                        self.selected_entries.clear();
-                    }
-                    if ui.small_button(s.select_defaults).clicked() {
-                        self.selected_entries = self
-                            .entries
-                            .iter()
-                            .filter(|e| e.default_selected)
-                            .map(|e| e.name.clone())
-                            .collect();
-                    }
-                    if ui
-                        .add_enabled(!self.busy, egui::Button::new(s.reload).small())
-                        .clicked()
-                    {
-                        self.start_load_entries();
-                    }
-                });
-                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    // Joined segmented navigation container (matches `节点 | 连接 | 订阅`)
+                    let tabs = [
+                        (ActiveTab::Cleaner, VecIcon::Globe, if lang == Lang::ZhCn { "清理" } else { "Clean" }),
+                        (ActiveTab::Duplicates, VecIcon::Layers, if lang == Lang::ZhCn { "重复" } else { "Dups" }),
+                        (ActiveTab::AiCache, VecIcon::Spark, if lang == Lang::ZhCn { "AI缓存" } else { "AI" }),
+                        (ActiveTab::Tweaks, VecIcon::Wrench, if lang == Lang::ZhCn { "优化" } else { "Tweaks" }),
+                    ];
 
-                let mut groups: BTreeMap<(i32, String), Vec<usize>> = BTreeMap::new();
-                for (idx, e) in self.entries.iter().enumerate() {
-                    let cat = resolve_category(e);
-                    let cat_label = localize_category(&cat.key, lang);
-                    if !query.is_empty()
-                        && !e.name.to_lowercase().contains(&query)
-                        && !cat_label.to_lowercase().contains(&query)
-                    {
-                        continue;
-                    }
-                    groups.entry((cat.order, cat.key)).or_default().push(idx);
-                }
+                    egui::Frame::none()
+                        .fill(pal.bg_page)
+                        .stroke(Stroke::new(1.0_f32, pal.border))
+                        .rounding(Rounding::same(9.0))
+                        .inner_margin(Margin::same(0.0))
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 0.0;
+                                for (idx, &(t, icon, label)) in tabs.iter().enumerate() {
+                                    let active = self.tab == t;
+                                    let col = if active { pal.accent } else { pal.text_primary };
+                                    let galley = ui.painter().layout_no_wrap(
+                                        label.to_string(),
+                                        egui::FontId::proportional(13.0),
+                                        col,
+                                    );
+                                    let w = galley.size().x + 38.0;
+                                    let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, 32.0), Sense::click());
 
-                egui::ScrollArea::vertical().show(ui, |ui| {
-                    for ((_, cat_key), indices) in groups {
-                        let cat_label = localize_category(&cat_key, lang);
-                        let checked_count = indices
-                            .iter()
-                            .filter(|&&i| self.selected_entries.contains(&self.entries[i].name))
-                            .count();
-                        let header = format!("{}  ({}/{})", cat_label, checked_count, indices.len());
-                        card_frame(pal).show(ui, |ui| {
-                            egui::CollapsingHeader::new(egui::RichText::new(header).strong())
-                                .default_open(cat_key == "Windows" || cat_key == "国产常用软件")
-                                .show(ui, |ui| {
-                                    for i in indices {
-                                        let entry = &self.entries[i];
-                                        let mut checked =
-                                            self.selected_entries.contains(&entry.name);
-                                        ui.horizontal(|ui| {
-                                            if ui.checkbox(&mut checked, &entry.name).changed() {
-                                                if checked {
-                                                    self.selected_entries.insert(entry.name.clone());
-                                                } else {
-                                                    self.selected_entries.remove(&entry.name);
-                                                }
-                                            }
-                                            if ui
-                                                .small_button("?")
-                                                .on_hover_text(s.view_source)
-                                                .clicked()
-                                            {
-                                                self.source_modal = Some((
-                                                    entry.name.clone(),
-                                                    entry.raw_text.clone(),
-                                                ));
-                                            }
-                                        });
-                                        if let Some(warn) = &entry.warning {
-                                            ui.label(
-                                                egui::RichText::new(format!(
-                                                    "  {}{}",
-                                                    s.warning_prefix, warn
-                                                ))
-                                                .small()
-                                                .color(pal.warning),
-                                            );
+                                    let rounding = if idx == 0 {
+                                        Rounding { nw: 8.0, sw: 8.0, ne: 0.0, se: 0.0 }
+                                    } else if idx + 1 == tabs.len() {
+                                        Rounding { nw: 0.0, sw: 0.0, ne: 8.0, se: 8.0 }
+                                    } else {
+                                        Rounding::ZERO
+                                    };
+
+                                    if active {
+                                        ui.painter().rect_filled(rect, rounding, pal.accent_soft);
+                                    } else if resp.hovered() {
+                                        ui.painter().rect_filled(rect, rounding, pal.bg_subtle);
+                                    }
+
+                                    if idx > 0 {
+                                        ui.painter().line_segment(
+                                            [Pos2::new(rect.left(), rect.top() + 5.0), Pos2::new(rect.left(), rect.bottom() - 5.0)],
+                                            Stroke::new(1.0_f32, pal.border),
+                                        );
+                                    }
+
+                                    let ic_rect = Rect::from_center_size(
+                                        Pos2::new(rect.left() + 16.0, rect.center().y),
+                                        Vec2::splat(13.0),
+                                    );
+                                    draw_vec_icon(ui.painter(), ic_rect, icon, col);
+                                    ui.painter().galley(
+                                        Pos2::new(rect.left() + 27.0, rect.center().y - galley.size().y * 0.5),
+                                        galley,
+                                        col,
+                                    );
+
+                                    if resp.clicked() {
+                                        self.tab = t;
+                                        self.last_main_tab = t;
+                                        if t == ActiveTab::Tweaks && self.tweak_states.is_empty() && !self.busy {
+                                            self.start_check_tweaks();
                                         }
                                     }
-                                });
+                                }
+                            });
                         });
-                        ui.add_space(6.0);
-                    }
-                });
-            });
 
-        egui::CentralPanel::default()
-            .frame(egui::Frame::none().fill(pal.bg_canvas).inner_margin(Margin::same(16.0)))
-            .show(ctx, |ui| {
-                let total_bytes: u64 = self.scan_results.iter().map(|r| r.total_bytes).sum();
-                let total_files: usize = self.scan_results.iter().map(|r| r.files.len()).sum();
-                let total_reg: usize = self.scan_results.iter().map(|r| r.reg_keys.len()).sum();
-
-                ui.horizontal_wrapped(|ui| {
-                    metric_card(ui, pal, s.col_size, &format_bytes(total_bytes), pal.accent);
-                    metric_card(ui, pal, s.col_files, &total_files.to_string(), pal.success);
-                    metric_card(ui, pal, s.col_reg, &total_reg.to_string(), pal.warning);
-                });
-                ui.add_space(12.0);
-
-                if self.scan_results.is_empty() {
-                    card_frame(pal).show(ui, |ui| {
-                        ui.set_min_width(ui.available_width());
-                        ui.vertical_centered(|ui| {
-                            ui.add_space(36.0);
-                            ui.label(egui::RichText::new(s.no_results_hint).color(pal.muted_text).size(14.5));
-                            ui.add_space(12.0);
-                            if ui.add_enabled(!self.busy, primary_button(s.btn_analyze, pal)).clicked() {
-                                self.start_scan();
-                            }
-                            ui.add_space(36.0);
-                        });
+                    // Right standalone Theme toggle button (matches `🌙 暗色`)
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let (icon, label, next_mode) = if pal.dark {
+                            (
+                                VecIcon::Sun,
+                                if lang == Lang::ZhCn { "亮色" } else { "Light" },
+                                ThemeMode::Light,
+                            )
+                        } else {
+                            (
+                                VecIcon::Moon,
+                                if lang == Lang::ZhCn { "暗色" } else { "Dark" },
+                                ThemeMode::Dark,
+                            )
+                        };
+                        let ic_col = if pal.dark { pal.orange } else { pal.purple };
+                        if action_pill_button(ui, pal, icon, ic_col, label, false, false, true).clicked() {
+                            self.settings.theme = next_mode;
+                            let _ = self.settings.save();
+                            apply_theme(ctx, next_mode);
+                        }
                     });
-                    return;
-                }
-
-                let mut new_exclusion: Option<String> = None;
-                egui::ScrollArea::vertical().show(ui, |ui| {
-                    for r in &self.scan_results {
-                        card_frame(pal).show(ui, |ui| {
-                            let title = format!(
-                                "{}  —  {} ({} {}, {} {})",
-                                r.entry_name,
-                                format_bytes(r.total_bytes),
-                                r.files.len(),
-                                s.col_files,
-                                r.reg_keys.len(),
-                                s.col_reg
-                            );
-                            egui::CollapsingHeader::new(egui::RichText::new(title).strong())
-                                .show(ui, |ui| {
-                                    for f in r.files.iter().take(200) {
-                                        ui.horizontal(|ui| {
-                                            ui.label(format!("{}  ({})", f.path, format_bytes(f.size)));
-                                            if ui.small_button(s.exclude_file).clicked() {
-                                                new_exclusion = Some(format!("FILE|{}", f.path));
-                                            }
-                                            if let Some(parent) = std::path::Path::new(&f.path).parent() {
-                                                if ui.small_button(s.exclude_folder).clicked() {
-                                                    new_exclusion = Some(format!(
-                                                        "PATH|{}",
-                                                        parent.to_string_lossy()
-                                                    ));
-                                                }
-                                            }
-                                        });
-                                    }
-                                    if r.files.len() > 200 {
-                                        ui.label(format!("… +{}", r.files.len() - 200));
-                                    }
-                                    for rk in r.reg_keys.iter().take(100) {
-                                        ui.label(format!("[REG] {}", rk.raw));
-                                    }
-                                });
-                        });
-                        ui.add_space(6.0);
-                    }
                 });
-
-                if let Some(ex) = new_exclusion {
-                    if !self.settings.global_exclusions.contains(&ex) {
-                        self.settings.global_exclusions.push(ex.clone());
-                        self.exclusions_buf = self.settings.global_exclusions.join("\n");
-                        let _ = self.settings.save();
-                        self.status_text = format!("+ {}", ex);
-                    }
-                }
             });
     }
 
-    // --- Page 2: Duplicate File Finder ---------------------------------------
+    // --- Shared Search Input Row (Exact Match to Screenshot 2) ---------------
 
-    fn render_duplicates_tab(&mut self, ctx: &egui::Context, pal: Palette) {
+    fn render_search_bar(&mut self, ui: &mut egui::Ui, pal: Palette, placeholder: &str) {
+        egui::Frame::none()
+            .fill(pal.bg_page)
+            .inner_margin(Margin::symmetric(14.0, 6.0))
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    let (ic_rect, _) = ui.allocate_exact_size(Vec2::splat(18.0), Sense::hover());
+                    draw_vec_icon(ui.painter(), ic_rect.shrink(2.0), VecIcon::Search, pal.text_muted);
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.search_query)
+                            .desired_width(ui.available_width())
+                            .margin(Vec2::new(10.0, 6.0))
+                            .hint_text(placeholder),
+                    );
+                });
+            });
+    }
+
+    // --- Tab 1: Cleaner Body -------------------------------------------------
+
+    fn render_cleaner_body(&mut self, ui: &mut egui::Ui, pal: Palette) {
         let lang = self.settings.language;
         let s = strings(lang);
+
+        // Mode segmented pills
+        egui::Frame::none()
+            .fill(pal.bg_page)
+            .inner_margin(Margin::symmetric(14.0, 8.0))
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    let opts = if lang == Lang::ZhCn {
+                        [
+                            (CleanerFilter::DefaultSafe, "默认安全"),
+                            (CleanerFilter::ChineseApps, "国产软件"),
+                            (CleanerFilter::AllRules, "全部规则"),
+                            (CleanerFilter::ScanResults, "扫描结果"),
+                        ]
+                    } else {
+                        [
+                            (CleanerFilter::DefaultSafe, "Safe"),
+                            (CleanerFilter::ChineseApps, "CN Apps"),
+                            (CleanerFilter::AllRules, "All"),
+                            (CleanerFilter::ScanResults, "Results"),
+                        ]
+                    };
+                    segmented_pills(ui, pal, &mut self.cleaner_filter, &opts);
+                });
+            });
+        draw_hairline(ui, pal);
+
+        // Action row (left title + right pill buttons)
         let query = self.search_query.to_lowercase();
+        let filtered_indices: Vec<usize> = self
+            .entries
+            .iter()
+            .enumerate()
+            .filter(|(_, e)| {
+                let cat = resolve_category(e);
+                let mode_ok = match self.cleaner_filter {
+                    CleanerFilter::DefaultSafe => e.default_selected,
+                    CleanerFilter::ChineseApps => {
+                        cat.key == "国产常用软件" || e.source_file.eq_ignore_ascii_case("winapp_cn.ini")
+                    }
+                    CleanerFilter::AllRules => true,
+                    CleanerFilter::ScanResults => false,
+                };
+                if !mode_ok {
+                    return false;
+                }
+                if query.is_empty() {
+                    return true;
+                }
+                let cat_label = localize_category(&cat.key, lang).to_lowercase();
+                e.name.to_lowercase().contains(&query) || cat_label.contains(&query)
+            })
+            .map(|(i, _)| i)
+            .collect();
 
-        egui::CentralPanel::default()
-            .frame(egui::Frame::none().fill(pal.bg_canvas).inner_margin(Margin::same(16.0)))
-            .show(ctx, |ui| {
-                ui.label(egui::RichText::new(s.dup_subtitle).color(pal.muted_text));
-                ui.add_space(10.0);
+        let count_shown = if self.cleaner_filter == CleanerFilter::ScanResults {
+            self.scan_results.len()
+        } else {
+            filtered_indices.len()
+        };
 
-                // Folder picker & match options card
-                card_frame(pal).show(ui, |ui| {
-                    ui.horizontal_wrapped(|ui| {
-                        if ui.button(s.dup_add_folder).clicked() {
-                            if let Some(dir) = rfd::FileDialog::new().pick_folder() {
-                                if !self.dup_options.roots.contains(&dir) {
-                                    self.dup_options.roots.push(dir);
+        egui::Frame::none()
+            .fill(pal.bg_page)
+            .inner_margin(Margin::symmetric(14.0, 8.0))
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    let heading = if self.cleaner_filter == CleanerFilter::ScanResults {
+                        format!("{} ({})", if lang == Lang::ZhCn { "扫描结果" } else { "Results" }, count_shown)
+                    } else {
+                        format!("{} ({})", if lang == Lang::ZhCn { "清理项目" } else { "Entries" }, count_shown)
+                    };
+                    ui.label(egui::RichText::new(heading).size(14.0).strong());
+
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let all_selected = !filtered_indices.is_empty()
+                            && filtered_indices
+                                .iter()
+                                .all(|&i| self.selected_entries.contains(&self.entries[i].name));
+                        let sel_label = if all_selected { s.select_none } else { s.select_all };
+                        if action_pill_button(ui, pal, VecIcon::Sort, pal.text_secondary, sel_label, false, false, !self.busy).clicked() {
+                            if all_selected {
+                                for &i in &filtered_indices {
+                                    self.selected_entries.remove(&self.entries[i].name);
+                                }
+                            } else {
+                                for &i in &filtered_indices {
+                                    self.selected_entries.insert(self.entries[i].name.clone());
                                 }
                             }
                         }
-                        if ui.small_button(s.dup_preset_downloads).clicked() {
-                            if let Some(d) = dirs::download_dir() {
-                                if !self.dup_options.roots.contains(&d) {
-                                    self.dup_options.roots.push(d);
-                                }
-                            }
+
+                        let has_results = !self.scan_results.is_empty();
+                        if action_pill_button(
+                            ui,
+                            pal,
+                            VecIcon::Trash,
+                            if has_results { pal.accent } else { pal.text_muted },
+                            if lang == Lang::ZhCn { "清理" } else { "Clean" },
+                            has_results,
+                            false,
+                            !self.busy && has_results,
+                        )
+                        .clicked()
+                        {
+                            self.start_clean();
                         }
-                        if ui.small_button(s.dup_preset_desktop).clicked() {
-                            if let Some(d) = dirs::desktop_dir() {
-                                if !self.dup_options.roots.contains(&d) {
-                                    self.dup_options.roots.push(d);
-                                }
-                            }
-                        }
-                        if ui.small_button(s.dup_preset_documents).clicked() {
-                            if let Some(d) = dirs::document_dir() {
-                                if !self.dup_options.roots.contains(&d) {
-                                    self.dup_options.roots.push(d);
-                                }
-                            }
-                        }
-                        if !self.dup_options.roots.is_empty() && ui.small_button(s.dup_clear_folders).clicked() {
-                            self.dup_options.roots.clear();
+
+                        if action_pill_button(
+                            ui,
+                            pal,
+                            VecIcon::Bolt,
+                            pal.orange,
+                            if lang == Lang::ZhCn { "扫描" } else { "Scan" },
+                            false,
+                            false,
+                            !self.busy,
+                        )
+                        .clicked()
+                        {
+                            self.start_scan();
                         }
                     });
+                });
+            });
+        draw_hairline(ui, pal);
 
-                    if !self.dup_options.roots.is_empty() {
-                        ui.add_space(4.0);
-                        let mut remove_idx: Option<usize> = None;
-                        ui.horizontal_wrapped(|ui| {
-                            for (i, r) in self.dup_options.roots.iter().enumerate() {
-                                if ui
-                                    .small_button(format!("📁 {}  ×", r.to_string_lossy()))
-                                    .clicked()
-                                {
-                                    remove_idx = Some(i);
+        // Search input
+        self.render_search_bar(ui, pal, s.search_placeholder);
+
+        // Flat list body
+        egui::ScrollArea::vertical().show(ui, |ui| {
+            if self.cleaner_filter == CleanerFilter::ScanResults {
+                if self.scan_results.is_empty() {
+                    render_empty_state(ui, pal, s.no_results_hint);
+                    return;
+                }
+                let mut new_exclusion: Option<String> = None;
+                for r in &self.scan_results {
+                    if !query.is_empty() && !r.entry_name.to_lowercase().contains(&query) {
+                        continue;
+                    }
+                    let expanded = self.expanded_scan_entry.as_deref() == Some(r.entry_name.as_str());
+                    let resp = render_flat_row(
+                        ui,
+                        pal,
+                        expanded,
+                        "HIT",
+                        pal.accent,
+                        &r.entry_name,
+                        &format!("{} 文件", r.files.len()),
+                        &format_bytes(r.total_bytes),
+                        pal.green,
+                    );
+                    if resp.clicked() {
+                        self.expanded_scan_entry = if expanded {
+                            None
+                        } else {
+                            Some(r.entry_name.clone())
+                        };
+                    }
+                    if expanded {
+                        egui::Frame::none()
+                            .fill(pal.bg_surface)
+                            .inner_margin(Margin::symmetric(18.0, 8.0))
+                            .show(ui, |ui| {
+                                for f in r.files.iter().take(60) {
+                                    ui.horizontal(|ui| {
+                                        ui.label(
+                                            egui::RichText::new(format!("{} ({})", f.path, format_bytes(f.size)))
+                                                .small()
+                                                .color(pal.text_secondary),
+                                        );
+                                        if ui.small_button(s.exclude_file).clicked() {
+                                            new_exclusion = Some(format!("FILE|{}", f.path));
+                                        }
+                                    });
                                 }
+                                if r.files.len() > 60 {
+                                    ui.label(
+                                        egui::RichText::new(format!("… 其余 {} 个文件", r.files.len() - 60))
+                                            .small()
+                                            .color(pal.text_muted),
+                                    );
+                                }
+                            });
+                    }
+                }
+                if let Some(ex) = new_exclusion {
+                    if !self.settings.global_exclusions.contains(&ex) {
+                        self.settings.global_exclusions.push(ex);
+                        self.exclusions_buf = self.settings.global_exclusions.join("\n");
+                        let _ = self.settings.save();
+                    }
+                }
+            } else {
+                if filtered_indices.is_empty() {
+                    render_empty_state(
+                        ui,
+                        pal,
+                        if lang == Lang::ZhCn { "无匹配条目" } else { "No matching entries" },
+                    );
+                    return;
+                }
+                let scan_sizes: HashMap<&str, u64> = self
+                    .scan_results
+                    .iter()
+                    .map(|r| (r.entry_name.as_str(), r.total_bytes))
+                    .collect();
+
+                for idx in filtered_indices {
+                    let entry = &self.entries[idx];
+                    let selected = self.selected_entries.contains(&entry.name);
+                    let cat = resolve_category(entry);
+                    let (tag_code, tag_col) = if cat.key == "国产常用软件" {
+                        ("CN", pal.green)
+                    } else if cat.key == "Windows" {
+                        ("WIN", pal.accent)
+                    } else {
+                        ("APP", pal.purple)
+                    };
+                    let right_metric = if let Some(&bytes) = scan_sizes.get(entry.name.as_str()) {
+                        format_bytes(bytes)
+                    } else if selected {
+                        if lang == Lang::ZhCn { "已选" } else { "On" }.into()
+                    } else {
+                        "—".into()
+                    };
+                    let right_col = if scan_sizes.contains_key(entry.name.as_str()) || selected {
+                        pal.green
+                    } else {
+                        pal.text_muted
+                    };
+
+                    let resp = render_flat_row(
+                        ui,
+                        pal,
+                        selected,
+                        tag_code,
+                        tag_col,
+                        &entry.name,
+                        &localize_category(&cat.key, lang),
+                        &right_metric,
+                        right_col,
+                    );
+                    if resp.clicked() {
+                        if selected {
+                            self.selected_entries.remove(&entry.name);
+                        } else {
+                            self.selected_entries.insert(entry.name.clone());
+                        }
+                    }
+                    resp.context_menu(|ui| {
+                        if ui.button(s.view_source).clicked() {
+                            self.source_modal = Some((entry.name.clone(), entry.raw_text.clone()));
+                            ui.close_menu();
+                        }
+                    });
+                }
+            }
+        });
+    }
+
+    // --- Tab 2: Duplicates Body ----------------------------------------------
+
+    fn render_duplicates_body(&mut self, ui: &mut egui::Ui, pal: Palette) {
+        let lang = self.settings.language;
+        let s = strings(lang);
+
+        // Mode segmented pills
+        egui::Frame::none()
+            .fill(pal.bg_page)
+            .inner_margin(Margin::symmetric(14.0, 8.0))
+            .show(ui, |ui| {
+                let opts = if lang == Lang::ZhCn {
+                    [
+                        (DupFilter::All, "全部"),
+                        (DupFilter::SameContent, "同大小/内容"),
+                        (DupFilter::SameName, "同名文件"),
+                        (DupFilter::Numbered, "多序号副本"),
+                    ]
+                } else {
+                    [
+                        (DupFilter::All, "All"),
+                        (DupFilter::SameContent, "Same Size"),
+                        (DupFilter::SameName, "Same Name"),
+                        (DupFilter::Numbered, "Numbered"),
+                    ]
+                };
+                segmented_pills(ui, pal, &mut self.dup_filter, &opts);
+            });
+        draw_hairline(ui, pal);
+
+        let selected_paths: Vec<PathBuf> = self.dup_selected.iter().cloned().collect();
+        let selected_bytes: u64 = self
+            .dup_groups
+            .iter()
+            .flat_map(|g| g.files.iter())
+            .filter(|f| self.dup_selected.contains(&f.path))
+            .map(|f| f.size)
+            .sum();
+
+        // Action bar
+        egui::Frame::none()
+            .fill(pal.bg_page)
+            .inner_margin(Margin::symmetric(14.0, 8.0))
+            .show(ui, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    if action_pill_button(
+                        ui,
+                        pal,
+                        VecIcon::Folder,
+                        pal.accent,
+                        if lang == Lang::ZhCn { "+ 目录" } else { "+ Folder" },
+                        false,
+                        false,
+                        !self.busy,
+                    )
+                    .clicked()
+                    {
+                        if let Some(dir) = rfd::FileDialog::new().pick_folder() {
+                            if !self.dup_options.roots.contains(&dir) {
+                                self.dup_options.roots.push(dir);
                             }
-                        });
-                        if let Some(i) = remove_idx {
-                            self.dup_options.roots.remove(i);
                         }
                     }
 
-                    ui.separator();
-                    ui.horizontal_wrapped(|ui| {
-                        ui.checkbox(&mut self.dup_options.match_same_size, s.dup_opt_same_size);
-                        if self.dup_options.match_same_size {
-                            ui.checkbox(
-                                &mut self.dup_options.verify_content_hash,
-                                s.dup_opt_verify_hash,
-                            );
-                        }
-                        ui.checkbox(&mut self.dup_options.match_same_name, s.dup_opt_same_name);
-                        ui.checkbox(
-                            &mut self.dup_options.match_numbered_copies,
-                            s.dup_opt_numbered,
-                        );
-                    });
-
-                    ui.add_space(4.0);
-                    let selected_paths: Vec<PathBuf> = self.dup_selected.iter().cloned().collect();
-                    let selected_bytes: u64 = self
-                        .dup_groups
-                        .iter()
-                        .flat_map(|g| g.files.iter())
-                        .filter(|f| self.dup_selected.contains(&f.path))
-                        .map(|f| f.size)
-                        .sum();
-
-                    ui.horizontal_wrapped(|ui| {
-                        if ui
-                            .add_enabled(!self.busy, primary_button(s.dup_btn_scan, pal))
-                            .clicked()
-                        {
-                            self.start_scan_duplicates();
-                        }
-                        if ui
-                            .add_enabled(!self.dup_groups.is_empty(), egui::Button::new(s.dup_btn_smart_select))
-                            .clicked()
-                        {
-                            self.dup_selected = smart_select_duplicates(&self.dup_groups);
-                        }
-                        if ui
-                            .add_enabled(
-                                !self.busy && !selected_paths.is_empty(),
-                                egui::Button::new(format!(
-                                    "🗑 {} ({} · {})",
-                                    s.dup_btn_recycle,
-                                    selected_paths.len(),
-                                    format_bytes(selected_bytes)
-                                )),
-                            )
-                            .clicked()
-                        {
-                            self.start_delete_duplicates(selected_paths.clone(), DeleteMode::RecycleBin);
-                        }
-                        if ui
-                            .add_enabled(
-                                !self.busy && !selected_paths.is_empty(),
-                                danger_button(s.dup_btn_permanent, pal),
-                            )
-                            .clicked()
-                        {
-                            self.confirm_modal = Some(ConfirmAction::PermanentDeleteDuplicates(
-                                selected_paths,
-                                selected_bytes,
-                            ));
-                        }
-                    });
-                });
-
-                ui.add_space(10.0);
-
-                // KPI Metrics
-                let total_reclaim: u64 = self.dup_groups.iter().map(|g| g.reclaimable_bytes).sum();
-                let total_files: usize = self.dup_groups.iter().map(|g| g.files.len()).sum();
-                ui.horizontal_wrapped(|ui| {
-                    metric_card(
+                    if action_pill_button(
                         ui,
                         pal,
-                        if lang == Lang::ZhCn { "重复分组" } else { "Groups" },
-                        &self.dup_groups.len().to_string(),
+                        VecIcon::Bolt,
+                        pal.orange,
+                        if lang == Lang::ZhCn { "查找" } else { "Scan" },
+                        false,
+                        false,
+                        !self.busy,
+                    )
+                    .clicked()
+                    {
+                        self.start_scan_duplicates();
+                    }
+
+                    if action_pill_button(
+                        ui,
+                        pal,
+                        VecIcon::Sliders,
                         pal.accent,
-                    );
-                    metric_card(
+                        if lang == Lang::ZhCn { "智能选" } else { "Auto" },
+                        false,
+                        false,
+                        !self.dup_groups.is_empty(),
+                    )
+                    .clicked()
+                    {
+                        self.dup_selected = smart_select_duplicates(&self.dup_groups);
+                    }
+
+                    if action_pill_button(
                         ui,
                         pal,
-                        if lang == Lang::ZhCn { "涉及文件数" } else { "Files" },
-                        &total_files.to_string(),
-                        pal.warning,
-                    );
-                    metric_card(
+                        VecIcon::Trash,
+                        pal.accent,
+                        if lang == Lang::ZhCn { "回收站" } else { "Recycle" },
+                        !selected_paths.is_empty(),
+                        false,
+                        !self.busy && !selected_paths.is_empty(),
+                    )
+                    .clicked()
+                    {
+                        self.start_delete_duplicates(selected_paths.clone(), DeleteMode::RecycleBin);
+                    }
+
+                    if action_pill_button(
                         ui,
                         pal,
-                        if lang == Lang::ZhCn { "预计可释放" } else { "Reclaimable" },
-                        &format_bytes(total_reclaim),
-                        pal.success,
-                    );
+                        VecIcon::Trash,
+                        pal.red,
+                        if lang == Lang::ZhCn { "永删" } else { "Delete" },
+                        false,
+                        true,
+                        !self.busy && !selected_paths.is_empty(),
+                    )
+                    .clicked()
+                    {
+                        self.confirm_modal = Some(ConfirmAction::PermanentDeleteDuplicates(
+                            selected_paths,
+                            selected_bytes,
+                        ));
+                    }
                 });
 
-                ui.add_space(10.0);
+                // Compact folder preset & active chips strip
+                ui.add_space(4.0);
+                ui.horizontal_wrapped(|ui| {
+                    for (label, dir) in [
+                        (s.dup_preset_downloads, dirs::download_dir()),
+                        (s.dup_preset_desktop, dirs::desktop_dir()),
+                        (s.dup_preset_documents, dirs::document_dir()),
+                    ] {
+                        if let Some(d) = dir {
+                            let active = self.dup_options.roots.contains(&d);
+                            if ui.selectable_label(active, format!("+ {}", label)).clicked() {
+                                if active {
+                                    self.dup_options.roots.retain(|x| x != &d);
+                                } else {
+                                    self.dup_options.roots.push(d);
+                                }
+                            }
+                        }
+                    }
+                    ui.separator();
+                    ui.checkbox(&mut self.dup_options.verify_content_hash, "SHA-256");
+                });
 
-                if self.dup_groups.is_empty() {
-                    card_frame(pal).show(ui, |ui| {
-                        ui.set_min_width(ui.available_width());
-                        ui.vertical_centered(|ui| {
-                            ui.add_space(32.0);
-                            ui.label(egui::RichText::new(s.dup_empty_hint).color(pal.muted_text));
-                            ui.add_space(32.0);
-                        });
+                if !self.dup_options.roots.is_empty() {
+                    let mut remove_idx = None;
+                    ui.horizontal_wrapped(|ui| {
+                        for (i, r) in self.dup_options.roots.iter().enumerate() {
+                            if ui
+                                .small_button(format!("{}  ×", r.to_string_lossy()))
+                                .clicked()
+                            {
+                                remove_idx = Some(i);
+                            }
+                        }
                     });
-                    return;
+                    if let Some(i) = remove_idx {
+                        self.dup_options.roots.remove(i);
+                    }
+                }
+            });
+        draw_hairline(ui, pal);
+
+        self.render_search_bar(ui, pal, s.search_placeholder);
+
+        let query = self.search_query.to_lowercase();
+        egui::ScrollArea::vertical().show(ui, |ui| {
+            let visible: Vec<&DuplicateGroup> = self
+                .dup_groups
+                .iter()
+                .filter(|g| {
+                    let mode_ok = match self.dup_filter {
+                        DupFilter::All => true,
+                        DupFilter::SameContent => {
+                            matches!(g.reason, DuplicateReason::SameContent | DuplicateReason::SameSize)
+                        }
+                        DupFilter::SameName => g.reason == DuplicateReason::SameName,
+                        DupFilter::Numbered => g.reason == DuplicateReason::NumberedCopy,
+                    };
+                    mode_ok
+                        && (query.is_empty()
+                            || g.label.to_lowercase().contains(&query)
+                            || g.files
+                                .iter()
+                                .any(|f| f.path.to_string_lossy().to_lowercase().contains(&query)))
+                })
+                .collect();
+
+            if visible.is_empty() {
+                render_empty_state(ui, pal, s.dup_empty_hint);
+                return;
+            }
+
+            for g in visible {
+                let expanded = self.expanded_dup_group.as_deref() == Some(g.id.as_str());
+                let (code, col) = match g.reason {
+                    DuplicateReason::SameContent | DuplicateReason::SameSize => ("MD5", pal.red),
+                    DuplicateReason::SameName => ("NAM", pal.accent),
+                    DuplicateReason::NumberedCopy => ("NUM", pal.purple),
+                };
+                let resp = render_flat_row(
+                    ui,
+                    pal,
+                    expanded,
+                    code,
+                    col,
+                    &g.label,
+                    &format!("{} 份", g.files.len()),
+                    &format_bytes(g.reclaimable_bytes),
+                    pal.green,
+                );
+                if resp.clicked() {
+                    self.expanded_dup_group = if expanded { None } else { Some(g.id.clone()) };
                 }
 
-                egui::ScrollArea::vertical().show(ui, |ui| {
-                    for g in &self.dup_groups {
-                        if !query.is_empty()
-                            && !g.label.to_lowercase().contains(&query)
-                            && !g
-                                .files
-                                .iter()
-                                .any(|f| f.path.to_string_lossy().to_lowercase().contains(&query))
-                        {
-                            continue;
-                        }
-                        card_frame(pal).show(ui, |ui| {
-                            ui.horizontal(|ui| {
-                                let badge_color = match g.reason {
-                                    DuplicateReason::SameContent => pal.danger,
-                                    DuplicateReason::SameSize => pal.warning,
-                                    DuplicateReason::SameName => pal.accent,
-                                    DuplicateReason::NumberedCopy => Color32::from_rgb(168, 118, 240),
-                                };
-                                pill_badge(ui, g.reason.label(lang), badge_color);
-                                ui.label(egui::RichText::new(&g.label).strong());
-                                ui.with_layout(
-                                    egui::Layout::right_to_left(egui::Align::Center),
-                                    |ui| {
-                                        ui.label(
-                                            egui::RichText::new(format!(
-                                                "{} files · {}",
-                                                g.files.len(),
-                                                format_bytes(g.reclaimable_bytes)
-                                            ))
-                                            .color(pal.muted_text)
-                                            .small(),
-                                        );
-                                    },
-                                );
-                            });
-                            ui.add_space(4.0);
+                if expanded {
+                    egui::Frame::none()
+                        .fill(pal.bg_surface)
+                        .inner_margin(Margin::symmetric(16.0, 6.0))
+                        .show(ui, |ui| {
                             for (idx, item) in g.files.iter().enumerate() {
                                 let mut checked = self.dup_selected.contains(&item.path);
                                 ui.horizontal(|ui| {
@@ -1264,691 +1634,580 @@ impl WCleanerApp {
                                         }
                                     }
                                     if idx == 0 {
-                                        pill_badge(ui, s.dup_keep_badge, pal.success);
+                                        draw_subtle_tag(ui, pal, s.dup_keep_badge);
                                     }
                                     ui.with_layout(
                                         egui::Layout::right_to_left(egui::Align::Center),
                                         |ui| {
                                             ui.label(
                                                 egui::RichText::new(format_bytes(item.size))
-                                                    .color(pal.muted_text)
-                                                    .small(),
+                                                    .small()
+                                                    .color(pal.text_muted),
                                             );
                                         },
                                     );
                                 });
                             }
                         });
-                        ui.add_space(6.0);
+                    draw_hairline(ui, pal);
+                }
+            }
+        });
+    }
+
+    // --- Tab 3: AI & Build Cache Body ----------------------------------------
+
+    fn render_ai_cache_body(&mut self, ui: &mut egui::Ui, pal: Palette) {
+        let lang = self.settings.language;
+        let s = strings(lang);
+
+        egui::Frame::none()
+            .fill(pal.bg_page)
+            .inner_margin(Margin::symmetric(14.0, 8.0))
+            .show(ui, |ui| {
+                let opts = if lang == Lang::ZhCn {
+                    [
+                        (AiFilter::All, "全部"),
+                        (AiFilter::Tools, "AI工具"),
+                        (AiFilter::ModelsGpu, "模型/GPU"),
+                        (AiFilter::BuildTemp, "编译/临时"),
+                    ]
+                } else {
+                    [
+                        (AiFilter::All, "All"),
+                        (AiFilter::Tools, "AI Apps"),
+                        (AiFilter::ModelsGpu, "Models/GPU"),
+                        (AiFilter::BuildTemp, "Build/Temp"),
+                    ]
+                };
+                segmented_pills(ui, pal, &mut self.ai_filter, &opts);
+            });
+        draw_hairline(ui, pal);
+
+        let picked_items: Vec<AiCacheItem> = self
+            .ai_items
+            .iter()
+            .filter(|i| self.ai_selected.contains(&i.id))
+            .cloned()
+            .collect();
+        let picked_bytes: u64 = picked_items.iter().map(|i| i.size).sum();
+
+        egui::Frame::none()
+            .fill(pal.bg_page)
+            .inner_margin(Margin::symmetric(14.0, 8.0))
+            .show(ui, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    if action_pill_button(
+                        ui,
+                        pal,
+                        VecIcon::Folder,
+                        pal.accent,
+                        if lang == Lang::ZhCn { "+ 项目目录" } else { "+ Project" },
+                        false,
+                        false,
+                        !self.busy,
+                    )
+                    .clicked()
+                    {
+                        if let Some(dir) = rfd::FileDialog::new().pick_folder() {
+                            if !self.ai_project_roots.contains(&dir) {
+                                self.ai_project_roots.push(dir);
+                            }
+                        }
+                    }
+
+                    if action_pill_button(
+                        ui,
+                        pal,
+                        VecIcon::Bolt,
+                        pal.orange,
+                        if lang == Lang::ZhCn { "扫描" } else { "Scan" },
+                        false,
+                        false,
+                        !self.busy,
+                    )
+                    .clicked()
+                    {
+                        self.start_scan_ai_cache();
+                    }
+
+                    if action_pill_button(
+                        ui,
+                        pal,
+                        VecIcon::Trash,
+                        pal.accent,
+                        if lang == Lang::ZhCn { "回收站" } else { "Recycle" },
+                        !picked_items.is_empty(),
+                        false,
+                        !self.busy && !picked_items.is_empty(),
+                    )
+                    .clicked()
+                    {
+                        self.start_clean_ai_cache(picked_items.clone(), DeleteMode::RecycleBin);
+                    }
+
+                    if action_pill_button(
+                        ui,
+                        pal,
+                        VecIcon::Trash,
+                        pal.red,
+                        if lang == Lang::ZhCn { "永删" } else { "Delete" },
+                        false,
+                        true,
+                        !self.busy && !picked_items.is_empty(),
+                    )
+                    .clicked()
+                    {
+                        self.confirm_modal = Some(ConfirmAction::PermanentDeleteAiCache(
+                            picked_items,
+                            picked_bytes,
+                        ));
+                    }
+                });
+
+                if !self.ai_project_roots.is_empty() {
+                    ui.add_space(4.0);
+                    let mut remove_idx = None;
+                    ui.horizontal_wrapped(|ui| {
+                        for (i, r) in self.ai_project_roots.iter().enumerate() {
+                            if ui.small_button(format!("{}  ×", r.to_string_lossy())).clicked() {
+                                remove_idx = Some(i);
+                            }
+                        }
+                    });
+                    if let Some(i) = remove_idx {
+                        self.ai_project_roots.remove(i);
+                    }
+                }
+            });
+        draw_hairline(ui, pal);
+
+        self.render_search_bar(ui, pal, s.search_placeholder);
+
+        let query = self.search_query.to_lowercase();
+        egui::ScrollArea::vertical().show(ui, |ui| {
+            let visible: Vec<&AiCacheItem> = self
+                .ai_items
+                .iter()
+                .filter(|i| {
+                    let kind_ok = match self.ai_filter {
+                        AiFilter::All => true,
+                        AiFilter::Tools => i.kind == AiCacheKind::AiTools,
+                        AiFilter::ModelsGpu => i.kind == AiCacheKind::AiModelsAndGpu,
+                        AiFilter::BuildTemp => matches!(
+                            i.kind,
+                            AiCacheKind::PackageManagers
+                                | AiCacheKind::BuildArtifacts
+                                | AiCacheKind::AiTempFiles
+                        ),
+                    };
+                    kind_ok
+                        && (query.is_empty()
+                            || i.display_name(lang).to_lowercase().contains(&query)
+                            || i.display_desc(lang).to_lowercase().contains(&query))
+                })
+                .collect();
+
+            if visible.is_empty() {
+                render_empty_state(ui, pal, s.ai_empty_hint);
+                return;
+            }
+
+            for item in visible {
+                let selected = self.ai_selected.contains(&item.id);
+                let (code, col, tag) = match item.kind {
+                    AiCacheKind::AiTools => ("AI", pal.purple, "AI工具"),
+                    AiCacheKind::AiModelsAndGpu => ("GPU", pal.accent, "模型/GPU"),
+                    AiCacheKind::PackageManagers => ("PKG", pal.green, "包缓存"),
+                    AiCacheKind::BuildArtifacts => ("BLD", pal.orange, "编译产物"),
+                    AiCacheKind::AiTempFiles => ("TMP", pal.red, "临时文件"),
+                };
+                let resp = render_flat_row(
+                    ui,
+                    pal,
+                    selected,
+                    code,
+                    col,
+                    item.display_name(lang),
+                    tag,
+                    &format_bytes(item.size),
+                    if selected { pal.green } else { pal.text_secondary },
+                );
+                if resp.on_hover_text(item.display_desc(lang)).clicked() {
+                    if selected {
+                        self.ai_selected.remove(&item.id);
+                    } else {
+                        self.ai_selected.insert(item.id.clone());
+                    }
+                }
+            }
+        });
+    }
+
+    // --- Tab 4: Tweaks Body --------------------------------------------------
+
+    fn render_tweaks_body(&mut self, ui: &mut egui::Ui, pal: Palette) {
+        let lang = self.settings.language;
+        let s = strings(lang);
+
+        egui::Frame::none()
+            .fill(pal.bg_page)
+            .inner_margin(Margin::symmetric(14.0, 8.0))
+            .show(ui, |ui| {
+                let opts = if lang == Lang::ZhCn {
+                    [
+                        (TweakFilter::All, "全部"),
+                        (TweakFilter::Open, "未应用"),
+                        (TweakFilter::Applied, "已应用"),
+                    ]
+                } else {
+                    [
+                        (TweakFilter::All, "All"),
+                        (TweakFilter::Open, "Open"),
+                        (TweakFilter::Applied, "Applied"),
+                    ]
+                };
+                segmented_pills(ui, pal, &mut self.tweak_filter, &opts);
+            });
+        draw_hairline(ui, pal);
+
+        egui::Frame::none()
+            .fill(pal.bg_page)
+            .inner_margin(Margin::symmetric(14.0, 8.0))
+            .show(ui, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    if action_pill_button(
+                        ui,
+                        pal,
+                        VecIcon::Bolt,
+                        pal.orange,
+                        if lang == Lang::ZhCn { "检查" } else { "Check" },
+                        false,
+                        false,
+                        !self.busy,
+                    )
+                    .clicked()
+                    {
+                        self.start_check_tweaks();
+                    }
+                    if action_pill_button(
+                        ui,
+                        pal,
+                        VecIcon::Sliders,
+                        pal.accent,
+                        if lang == Lang::ZhCn { "应用" } else { "Apply" },
+                        !self.tweak_selected.is_empty(),
+                        false,
+                        !self.busy && !self.tweak_selected.is_empty(),
+                    )
+                    .clicked()
+                    {
+                        self.start_tweak_action(true);
+                    }
+                    if action_pill_button(
+                        ui,
+                        pal,
+                        VecIcon::Sort,
+                        pal.text_secondary,
+                        if lang == Lang::ZhCn { "还原" } else { "Reset" },
+                        false,
+                        false,
+                        !self.busy && !self.tweak_selected.is_empty(),
+                    )
+                    .clicked()
+                    {
+                        self.start_tweak_action(false);
+                    }
+                    if action_pill_button(
+                        ui,
+                        pal,
+                        VecIcon::Wrench,
+                        pal.text_secondary,
+                        if lang == Lang::ZhCn { "重启桌面" } else { "Explorer" },
+                        false,
+                        false,
+                        true,
+                    )
+                    .clicked()
+                    {
+                        let _ = TweakDatabase::restart_explorer();
                     }
                 });
             });
-    }
+        draw_hairline(ui, pal);
 
-    // --- Page 3: AI & Build Cache Cleaner ------------------------------------
+        self.render_search_bar(ui, pal, s.search_placeholder);
 
-    fn render_ai_cache_tab(&mut self, ctx: &egui::Context, pal: Palette) {
-        let lang = self.settings.language;
-        let s = strings(lang);
         let query = self.search_query.to_lowercase();
+        let Some(db) = &self.tweak_db else {
+            render_empty_state(ui, pal, "WinRules.ini not found.");
+            return;
+        };
 
-        egui::CentralPanel::default()
-            .frame(egui::Frame::none().fill(pal.bg_canvas).inner_margin(Margin::same(16.0)))
-            .show(ctx, |ui| {
-                ui.label(egui::RichText::new(s.ai_subtitle).color(pal.muted_text));
-                ui.add_space(10.0);
-
-                card_frame(pal).show(ui, |ui| {
-                    ui.horizontal_wrapped(|ui| {
-                        if ui.button(s.ai_add_project).clicked() {
-                            if let Some(dir) = rfd::FileDialog::new().pick_folder() {
-                                if !self.ai_project_roots.contains(&dir) {
-                                    self.ai_project_roots.push(dir);
-                                }
-                            }
-                        }
-                        if !self.ai_project_roots.is_empty() && ui.small_button(s.ai_clear_projects).clicked() {
-                            self.ai_project_roots.clear();
-                        }
-                    });
-
-                    if !self.ai_project_roots.is_empty() {
-                        ui.add_space(4.0);
-                        ui.label(egui::RichText::new(s.ai_projects_label).small().color(pal.muted_text));
-                        let mut remove_idx: Option<usize> = None;
-                        ui.horizontal_wrapped(|ui| {
-                            for (i, r) in self.ai_project_roots.iter().enumerate() {
-                                if ui
-                                    .small_button(format!("📂 {}  ×", r.to_string_lossy()))
-                                    .clicked()
-                                {
-                                    remove_idx = Some(i);
-                                }
-                            }
-                        });
-                        if let Some(i) = remove_idx {
-                            self.ai_project_roots.remove(i);
-                        }
-                    }
-
-                    ui.separator();
-                    let picked_items: Vec<AiCacheItem> = self
-                        .ai_items
-                        .iter()
-                        .filter(|i| self.ai_selected.contains(&i.id))
-                        .cloned()
-                        .collect();
-                    let picked_bytes: u64 = picked_items.iter().map(|i| i.size).sum();
-
-                    ui.horizontal_wrapped(|ui| {
-                        if ui
-                            .add_enabled(!self.busy, primary_button(s.ai_btn_scan, pal))
-                            .clicked()
-                        {
-                            self.start_scan_ai_cache();
-                        }
-                        if ui.small_button(s.select_all).clicked() {
-                            self.ai_selected = self.ai_items.iter().map(|i| i.id.clone()).collect();
-                        }
-                        if ui.small_button(s.select_none).clicked() {
-                            self.ai_selected.clear();
-                        }
-                        if ui.small_button(s.select_defaults).clicked() {
-                            self.ai_selected = self
-                                .ai_items
-                                .iter()
-                                .filter(|i| i.default_selected)
-                                .map(|i| i.id.clone())
-                                .collect();
-                        }
-                        if ui
-                            .add_enabled(
-                                !self.busy && !picked_items.is_empty(),
-                                egui::Button::new(format!(
-                                    "🗑 {} ({} · {})",
-                                    s.ai_btn_recycle,
-                                    picked_items.len(),
-                                    format_bytes(picked_bytes)
-                                )),
-                            )
-                            .clicked()
-                        {
-                            self.start_clean_ai_cache(picked_items.clone(), DeleteMode::RecycleBin);
-                        }
-                        if ui
-                            .add_enabled(
-                                !self.busy && !picked_items.is_empty(),
-                                danger_button(s.ai_btn_permanent, pal),
-                            )
-                            .clicked()
-                        {
-                            self.confirm_modal = Some(ConfirmAction::PermanentDeleteAiCache(
-                                picked_items,
-                                picked_bytes,
-                            ));
-                        }
-                    });
-                });
-
-                ui.add_space(10.0);
-
-                let total_bytes: u64 = self.ai_items.iter().map(|i| i.size).sum();
-                let selected_bytes: u64 = self
-                    .ai_items
-                    .iter()
-                    .filter(|i| self.ai_selected.contains(&i.id))
-                    .map(|i| i.size)
-                    .sum();
-                ui.horizontal_wrapped(|ui| {
-                    metric_card(
-                        ui,
-                        pal,
-                        if lang == Lang::ZhCn { "检测到缓存项" } else { "Targets" },
-                        &self.ai_items.len().to_string(),
-                        pal.accent,
-                    );
-                    metric_card(
-                        ui,
-                        pal,
-                        if lang == Lang::ZhCn { "缓存总占用" } else { "Total Cache" },
-                        &format_bytes(total_bytes),
-                        pal.warning,
-                    );
-                    metric_card(
-                        ui,
-                        pal,
-                        if lang == Lang::ZhCn { "已选释放" } else { "Selected" },
-                        &format_bytes(selected_bytes),
-                        pal.success,
-                    );
-                });
-
-                ui.add_space(10.0);
-
-                if self.ai_items.is_empty() {
-                    card_frame(pal).show(ui, |ui| {
-                        ui.set_min_width(ui.available_width());
-                        ui.vertical_centered(|ui| {
-                            ui.add_space(32.0);
-                            ui.label(egui::RichText::new(s.ai_empty_hint).color(pal.muted_text));
-                            ui.add_space(12.0);
-                            if ui
-                                .add_enabled(!self.busy, primary_button(s.ai_btn_scan, pal))
-                                .clicked()
-                            {
-                                self.start_scan_ai_cache();
-                            }
-                            ui.add_space(32.0);
-                        });
-                    });
-                    return;
+        egui::ScrollArea::vertical().show(ui, |ui| {
+            for rule in &db.rules {
+                let state = self
+                    .tweak_states
+                    .get(&rule.id)
+                    .copied()
+                    .unwrap_or(TweakState::Open);
+                let ok_filter = match self.tweak_filter {
+                    TweakFilter::All => true,
+                    TweakFilter::Open => state == TweakState::Open,
+                    TweakFilter::Applied => state == TweakState::Applied,
+                };
+                if !ok_filter {
+                    continue;
+                }
+                let name = db.display_name(rule, lang);
+                let detail = db.display_detail(rule, lang);
+                if !query.is_empty()
+                    && !name.to_lowercase().contains(&query)
+                    && !detail.to_lowercase().contains(&query)
+                {
+                    continue;
                 }
 
-                let kinds = [
-                    AiCacheKind::AiTools,
-                    AiCacheKind::AiModelsAndGpu,
-                    AiCacheKind::PackageManagers,
-                    AiCacheKind::BuildArtifacts,
-                    AiCacheKind::AiTempFiles,
-                ];
-
-                egui::ScrollArea::vertical().show(ui, |ui| {
-                    for kind in kinds {
-                        let matching: Vec<&AiCacheItem> = self
-                            .ai_items
-                            .iter()
-                            .filter(|i| {
-                                i.kind == kind
-                                    && (query.is_empty()
-                                        || i.display_name(lang).to_lowercase().contains(&query)
-                                        || i.display_desc(lang).to_lowercase().contains(&query))
-                            })
-                            .collect();
-                        if matching.is_empty() {
-                            continue;
-                        }
-                        let kind_bytes: u64 = matching.iter().map(|i| i.size).sum();
-                        card_frame(pal).show(ui, |ui| {
-                            let header = format!(
-                                "{}  ({} · {})",
-                                kind.label(lang),
-                                matching.len(),
-                                format_bytes(kind_bytes)
-                            );
-                            egui::CollapsingHeader::new(egui::RichText::new(header).strong())
-                                .default_open(true)
-                                .show(ui, |ui| {
-                                    for item in matching {
-                                        let mut checked = self.ai_selected.contains(&item.id);
-                                        ui.horizontal(|ui| {
-                                            if ui
-                                                .checkbox(
-                                                    &mut checked,
-                                                    egui::RichText::new(item.display_name(lang))
-                                                        .strong(),
-                                                )
-                                                .changed()
-                                            {
-                                                if checked {
-                                                    self.ai_selected.insert(item.id.clone());
-                                                } else {
-                                                    self.ai_selected.remove(&item.id);
-                                                }
-                                            }
-                                            ui.with_layout(
-                                                egui::Layout::right_to_left(egui::Align::Center),
-                                                |ui| {
-                                                    pill_badge(
-                                                        ui,
-                                                        &format_bytes(item.size),
-                                                        pal.accent,
-                                                    );
-                                                },
-                                            );
-                                        });
-                                        ui.label(
-                                            egui::RichText::new(format!(
-                                                "   {}",
-                                                item.display_desc(lang)
-                                            ))
-                                            .color(pal.muted_text)
-                                            .small(),
-                                        );
-                                    }
-                                });
-                        });
-                        ui.add_space(6.0);
+                let selected = self.tweak_selected.contains(&rule.id);
+                let (code, col) = match rule.category.as_str() {
+                    "Ads" => ("AD", pal.orange),
+                    "AI" => ("AI", pal.purple),
+                    "Privacy" => ("PRV", pal.green),
+                    "Gaming" => ("GAM", pal.red),
+                    _ => ("SYS", pal.accent),
+                };
+                let (right_txt, right_col) = match state {
+                    TweakState::Applied => (s.tweaks_applied, pal.green),
+                    TweakState::Open => (s.tweaks_open, pal.text_muted),
+                };
+                let resp = render_flat_row(
+                    ui,
+                    pal,
+                    selected,
+                    code,
+                    col,
+                    name,
+                    localize_tweak_category(&rule.category, lang),
+                    right_txt,
+                    right_col,
+                );
+                if resp.on_hover_text(detail).clicked() {
+                    if selected {
+                        self.tweak_selected.remove(&rule.id);
+                    } else {
+                        self.tweak_selected.insert(rule.id.clone());
                     }
-                });
-            });
+                }
+            }
+        });
     }
 
-    // --- Page 4: Tweaks ------------------------------------------------------
+    // --- Overlay Views: Custom Rules & Settings ------------------------------
 
-    fn render_tweaks_tab(&mut self, ctx: &egui::Context, pal: Palette) {
-        let lang = self.settings.language;
-        let s = strings(lang);
-        let query = self.search_query.to_lowercase();
-
-        egui::CentralPanel::default()
-            .frame(egui::Frame::none().fill(pal.bg_canvas).inner_margin(Margin::same(16.0)))
-            .show(ctx, |ui| {
-                let Some(db) = &self.tweak_db else {
-                    ui.label("WinRules.ini not found.");
-                    return;
-                };
-
-                let mut categories: Vec<String> = db
-                    .rules
-                    .iter()
-                    .map(|r| r.category.clone())
-                    .collect::<HashSet<_>>()
-                    .into_iter()
-                    .collect();
-                categories.sort();
-
-                card_frame(pal).show(ui, |ui| {
+    fn render_custom_view(&mut self, ui: &mut egui::Ui, pal: Palette) {
+        let s = strings(self.settings.language);
+        egui::Frame::none()
+            .fill(pal.bg_page)
+            .inner_margin(Margin::same(14.0))
+            .show(ui, |ui| {
+                ui.label(egui::RichText::new(s.custom_title).size(16.0).strong());
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    ui.label(s.custom_name_label);
+                    ui.text_edit_singleline(&mut self.custom_name);
+                    if ui.button(s.custom_load_template).clicked() {
+                        if self.custom_name.trim().is_empty() {
+                            self.custom_name = "MyCustomRule".into();
+                        }
+                        self.custom_content = "[示例缓存清理]\nSection=国产常用软件\nDetectFile=%LocalAppData%\\MyApp\nDefault=True\nFileKey1=%LocalAppData%\\MyApp\\Cache|*.*|RECURSE\n".into();
+                    }
+                    if ui.button(s.custom_save).clicked() && !self.custom_name.trim().is_empty() {
+                        let dir = custom_rules_dir();
+                        if ensure_dir(&dir).is_ok() {
+                            let safe = self
+                                .custom_name
+                                .trim()
+                                .replace(['\\', '/', ':', '*', '?', '"', '<', '>', '|'], "_");
+                            let file = dir.join(format!("{}.ini", safe));
+                            if std::fs::write(&file, &self.custom_content).is_ok() {
+                                self.custom_files = list_custom_files();
+                                self.start_load_entries();
+                            }
+                        }
+                    }
+                });
+                ui.add_space(6.0);
+                if !self.custom_files.is_empty() {
+                    let mut del = None;
                     ui.horizontal_wrapped(|ui| {
-                        egui::ComboBox::from_id_salt("tweak_cat")
-                            .selected_text(if self.tweak_category_filter.is_empty() {
-                                s.tweaks_all_categories
-                            } else {
-                                localize_tweak_category(&self.tweak_category_filter, lang)
-                            })
-                            .show_ui(ui, |ui| {
-                                ui.selectable_value(
-                                    &mut self.tweak_category_filter,
-                                    String::new(),
-                                    s.tweaks_all_categories,
-                                );
-                                for c in &categories {
-                                    ui.selectable_value(
-                                        &mut self.tweak_category_filter,
-                                        c.clone(),
-                                        localize_tweak_category(c, lang),
-                                    );
-                                }
-                            });
-
-                        ui.checkbox(&mut self.tweak_only_open, s.tweaks_only_open);
-                        ui.separator();
-
-                        if ui
-                            .add_enabled(!self.busy, egui::Button::new(s.tweaks_scan))
-                            .clicked()
-                        {
-                            self.start_check_tweaks();
-                        }
-                        if ui
-                            .add_enabled(!self.busy, primary_button(s.tweaks_apply, pal))
-                            .clicked()
-                        {
-                            self.start_tweak_action(true);
-                        }
-                        if ui
-                            .add_enabled(!self.busy, egui::Button::new(s.tweaks_reset))
-                            .clicked()
-                        {
-                            self.start_tweak_action(false);
-                        }
-                        if ui.button(s.tweaks_restart_explorer).clicked() {
-                            let _ = TweakDatabase::restart_explorer();
+                        for (name, path) in &self.custom_files {
+                            if ui.selectable_label(self.custom_name == *name, name).clicked() {
+                                self.custom_name = name.clone();
+                                self.custom_content =
+                                    std::fs::read_to_string(path).unwrap_or_default();
+                            }
+                            if ui.small_button("×").clicked() {
+                                del = Some(path.clone());
+                            }
                         }
                     });
-                });
-                ui.add_space(10.0);
-
-                let Some(db) = &self.tweak_db else { return };
-                egui::ScrollArea::vertical().show(ui, |ui| {
-                    for rule in &db.rules {
-                        if !self.tweak_category_filter.is_empty()
-                            && rule.category != self.tweak_category_filter
-                        {
-                            continue;
-                        }
-                        let state = self
-                            .tweak_states
-                            .get(&rule.id)
-                            .copied()
-                            .unwrap_or(TweakState::Open);
-                        if self.tweak_only_open && state == TweakState::Applied {
-                            continue;
-                        }
-                        let name = db.display_name(rule, lang);
-                        let detail = db.display_detail(rule, lang);
-                        if !query.is_empty()
-                            && !name.to_lowercase().contains(&query)
-                            && !detail.to_lowercase().contains(&query)
-                        {
-                            continue;
-                        }
-
-                        let mut checked = self.tweak_selected.contains(&rule.id);
-                        card_frame(pal).show(ui, |ui| {
-                            ui.horizontal(|ui| {
-                                if ui
-                                    .checkbox(&mut checked, egui::RichText::new(name).strong())
-                                    .changed()
-                                {
-                                    if checked {
-                                        self.tweak_selected.insert(rule.id.clone());
-                                    } else {
-                                        self.tweak_selected.remove(&rule.id);
-                                    }
-                                }
-                                pill_badge(
-                                    ui,
-                                    localize_tweak_category(&rule.category, lang),
-                                    pal.muted_text,
-                                );
-                                if rule.needs_admin {
-                                    pill_badge(ui, s.tweaks_admin_badge, pal.warning);
-                                }
-                                ui.with_layout(
-                                    egui::Layout::right_to_left(egui::Align::Center),
-                                    |ui| match state {
-                                        TweakState::Applied => {
-                                            pill_badge(ui, s.tweaks_applied, pal.success)
-                                        }
-                                        TweakState::Open => {
-                                            pill_badge(ui, s.tweaks_open, pal.muted_text)
-                                        }
-                                    },
-                                );
-                            });
-                            if !detail.is_empty() {
-                                ui.add_space(2.0);
-                                ui.label(egui::RichText::new(detail).color(pal.muted_text).small());
-                            }
-                        });
-                        ui.add_space(6.0);
-                    }
-                });
-            });
-    }
-
-    // --- Page 5: Custom Rules ------------------------------------------------
-
-    fn render_custom_tab(&mut self, ctx: &egui::Context, pal: Palette) {
-        let s = strings(self.settings.language);
-        egui::SidePanel::left("custom_list")
-            .default_width(240.0)
-            .frame(
-                egui::Frame::none()
-                    .fill(pal.bg_canvas)
-                    .stroke(Stroke::new(1.0_f32, pal.border))
-                    .inner_margin(Margin::same(12.0)),
-            )
-            .show(ctx, |ui| {
-                ui.label(egui::RichText::new(s.custom_title).strong());
-                ui.add_space(6.0);
-                if self.custom_files.is_empty() {
-                    ui.label(egui::RichText::new(s.custom_empty).color(pal.muted_text));
-                } else {
-                    let mut delete_path: Option<PathBuf> = None;
-                    for (name, path) in &self.custom_files {
-                        card_frame(pal).show(ui, |ui| {
-                            ui.horizontal(|ui| {
-                                if ui.selectable_label(self.custom_name == *name, name).clicked() {
-                                    self.custom_name = name.clone();
-                                    self.custom_content =
-                                        std::fs::read_to_string(path).unwrap_or_default();
-                                }
-                                ui.with_layout(
-                                    egui::Layout::right_to_left(egui::Align::Center),
-                                    |ui| {
-                                        if ui.small_button(s.custom_delete).clicked() {
-                                            delete_path = Some(path.clone());
-                                        }
-                                    },
-                                );
-                            });
-                        });
-                        ui.add_space(4.0);
-                    }
-                    if let Some(p) = delete_path {
+                    if let Some(p) = del {
                         let _ = std::fs::remove_file(p);
                         self.custom_files = list_custom_files();
                         self.start_load_entries();
                     }
                 }
-            });
-
-        egui::CentralPanel::default()
-            .frame(egui::Frame::none().fill(pal.bg_canvas).inner_margin(Margin::same(16.0)))
-            .show(ctx, |ui| {
-                card_frame(pal).show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.label(s.custom_name_label);
-                        ui.text_edit_singleline(&mut self.custom_name);
-                        if ui.button(s.custom_load_template).clicked() {
-                            if self.custom_name.trim().is_empty() {
-                                self.custom_name = "MyCustomRule".into();
-                            }
-                            self.custom_content =
-                                "[示例缓存清理]\nSection=国产常用软件\nDetectFile=%LocalAppData%\\MyApp\nDefault=True\nFileKey1=%LocalAppData%\\MyApp\\Cache|*.*|RECURSE\n"
-                                    .into();
-                        }
-                        if ui.add(primary_button(s.custom_save, pal)).clicked()
-                            && !self.custom_name.trim().is_empty()
-                        {
-                            let dir = custom_rules_dir();
-                            if ensure_dir(&dir).is_ok() {
-                                let safe = self
-                                    .custom_name
-                                    .trim()
-                                    .replace(['\\', '/', ':', '*', '?', '"', '<', '>', '|'], "_");
-                                let file = dir.join(format!("{}.ini", safe));
-                                if std::fs::write(&file, &self.custom_content).is_ok() {
-                                    self.custom_files = list_custom_files();
-                                    self.start_load_entries();
-                                }
-                            }
-                        }
-                    });
-                });
-                ui.add_space(10.0);
-                card_frame(pal).show(ui, |ui| {
-                    egui::ScrollArea::vertical().show(ui, |ui| {
-                        ui.add(
-                            egui::TextEdit::multiline(&mut self.custom_content)
-                                .code_editor()
-                                .desired_rows(22)
-                                .desired_width(f32::INFINITY),
-                        );
-                    });
+                ui.add_space(6.0);
+                egui::ScrollArea::vertical().show(ui, |ui| {
+                    ui.add(
+                        egui::TextEdit::multiline(&mut self.custom_content)
+                            .code_editor()
+                            .desired_rows(20)
+                            .desired_width(f32::INFINITY),
+                    );
                 });
             });
     }
 
-    // --- Page 6: Settings ----------------------------------------------------
-
-    fn render_settings_tab(&mut self, ctx: &egui::Context, pal: Palette) {
+    fn render_settings_view(&mut self, ctx: &egui::Context, ui: &mut egui::Ui, pal: Palette) {
         let s = strings(self.settings.language);
-        egui::CentralPanel::default()
-            .frame(egui::Frame::none().fill(pal.bg_canvas).inner_margin(Margin::same(16.0)))
-            .show(ctx, |ui| {
-                egui::ScrollArea::vertical().show(ui, |ui| {
-                    card_frame(pal).show(ui, |ui| {
-                        ui.label(egui::RichText::new(s.settings_appearance).size(15.0).strong());
-                        ui.add_space(6.0);
-                        ui.horizontal(|ui| {
-                            ui.label(s.settings_language);
-                            let mut lang = self.settings.language;
-                            egui::ComboBox::from_id_salt("lang_picker")
-                                .selected_text(lang.display_name())
-                                .show_ui(ui, |ui| {
-                                    ui.selectable_value(&mut lang, Lang::ZhCn, "简体中文");
-                                    ui.selectable_value(&mut lang, Lang::EnUs, "English");
-                                });
-                            if lang != self.settings.language {
-                                self.settings.language = lang;
-                                let _ = self.settings.save();
-                            }
-
-                            ui.separator();
-                            ui.label(s.settings_theme);
-                            let mut theme = self.settings.theme;
-                            let theme_text = match theme {
-                                ThemeMode::System => s.theme_system,
-                                ThemeMode::Light => s.theme_light,
-                                ThemeMode::Dark => s.theme_dark,
-                            };
-                            egui::ComboBox::from_id_salt("theme_picker")
-                                .selected_text(theme_text)
-                                .show_ui(ui, |ui| {
-                                    ui.selectable_value(&mut theme, ThemeMode::System, s.theme_system);
-                                    ui.selectable_value(&mut theme, ThemeMode::Light, s.theme_light);
-                                    ui.selectable_value(&mut theme, ThemeMode::Dark, s.theme_dark);
-                                });
-                            if theme != self.settings.theme {
-                                self.settings.theme = theme;
-                                let _ = self.settings.save();
-                                apply_fluent_theme(ctx, theme);
-                            }
-                        });
-                    });
-
-                    ui.add_space(10.0);
-
-                    card_frame(pal).show(ui, |ui| {
-                        ui.label(egui::RichText::new(s.settings_databases).size(15.0).strong());
-                        ui.add_space(6.0);
-                        let mut db_changed = false;
-                        if ui
-                            .checkbox(&mut self.settings.enable_winapp_cn, s.settings_winapp_cn)
-                            .changed()
-                        {
-                            db_changed = true;
-                        }
-                        if ui
-                            .checkbox(&mut self.settings.enable_winapp2, s.settings_winapp2)
-                            .changed()
-                        {
-                            db_changed = true;
-                        }
-                        ui.horizontal(|ui| {
-                            ui.label(s.settings_custom_db);
-                            let cur = self
-                                .settings
-                                .custom_database_path
-                                .as_deref()
-                                .unwrap_or("-");
-                            ui.monospace(cur);
-                            if ui.button(s.settings_browse).clicked() {
-                                if let Some(p) = rfd::FileDialog::new()
-                                    .add_filter("INI", &["ini"])
-                                    .pick_file()
-                                {
-                                    self.settings.custom_database_path =
-                                        Some(p.to_string_lossy().to_string());
-                                    db_changed = true;
-                                }
-                            }
-                            if self.settings.custom_database_path.is_some()
-                                && ui.button(s.settings_clear).clicked()
+        egui::ScrollArea::vertical().show(ui, |ui| {
+            egui::Frame::none()
+                .fill(pal.bg_page)
+                .inner_margin(Margin::same(16.0))
+                .show(ui, |ui| {
+                    ui.label(egui::RichText::new(s.settings_databases).size(15.0).strong());
+                    ui.add_space(4.0);
+                    let mut db_changed = false;
+                    if ui
+                        .checkbox(&mut self.settings.enable_winapp_cn, s.settings_winapp_cn)
+                        .changed()
+                    {
+                        db_changed = true;
+                    }
+                    if ui
+                        .checkbox(&mut self.settings.enable_winapp2, s.settings_winapp2)
+                        .changed()
+                    {
+                        db_changed = true;
+                    }
+                    ui.horizontal(|ui| {
+                        ui.label(s.settings_custom_db);
+                        if ui.button(s.settings_browse).clicked() {
+                            if let Some(p) = rfd::FileDialog::new()
+                                .add_filter("INI", &["ini"])
+                                .pick_file()
                             {
-                                self.settings.custom_database_path = None;
+                                self.settings.custom_database_path =
+                                    Some(p.to_string_lossy().to_string());
                                 db_changed = true;
                             }
-                        });
-                        if db_changed {
-                            let _ = self.settings.save();
-                            self.start_load_entries();
                         }
-                    });
-
-                    ui.add_space(10.0);
-
-                    card_frame(pal).show(ui, |ui| {
-                        ui.label(egui::RichText::new(s.settings_exclusions).size(15.0).strong());
-                        ui.label(egui::RichText::new(s.settings_exclusions_hint).color(pal.muted_text).small());
-                        ui.add_space(4.0);
-                        if ui
-                            .add(
-                                egui::TextEdit::multiline(&mut self.exclusions_buf)
-                                    .code_editor()
-                                    .desired_rows(4)
-                                    .desired_width(f32::INFINITY),
-                            )
-                            .changed()
+                        if self.settings.custom_database_path.is_some()
+                            && ui.button(s.settings_clear).clicked()
                         {
-                            self.settings.global_exclusions = self
-                                .exclusions_buf
-                                .lines()
-                                .map(|l| l.trim().to_string())
-                                .filter(|l| !l.is_empty())
-                                .collect();
+                            self.settings.custom_database_path = None;
+                            db_changed = true;
+                        }
+                    });
+                    if db_changed {
+                        let _ = self.settings.save();
+                        self.start_load_entries();
+                    }
+
+                    ui.add_space(10.0);
+                    draw_hairline(ui, pal);
+                    ui.add_space(10.0);
+
+                    ui.label(egui::RichText::new(s.settings_exclusions).size(15.0).strong());
+                    ui.label(egui::RichText::new(s.settings_exclusions_hint).small().color(pal.text_muted));
+                    ui.add_space(4.0);
+                    if ui
+                        .add(
+                            egui::TextEdit::multiline(&mut self.exclusions_buf)
+                                .code_editor()
+                                .desired_rows(4)
+                                .desired_width(f32::INFINITY),
+                        )
+                        .changed()
+                    {
+                        self.settings.global_exclusions = self
+                            .exclusions_buf
+                            .lines()
+                            .map(|l| l.trim().to_string())
+                            .filter(|l| !l.is_empty())
+                            .collect();
+                        let _ = self.settings.save();
+                    }
+
+                    ui.add_space(10.0);
+                    draw_hairline(ui, pal);
+                    ui.add_space(10.0);
+
+                    ui.horizontal(|ui| {
+                        ui.label(egui::RichText::new(s.settings_history).size(15.0).strong());
+                        if ui.small_button(s.settings_clear_history).clicked() {
+                            self.settings.clean_history.clear();
                             let _ = self.settings.save();
                         }
                     });
+                    if self.settings.clean_history.is_empty() {
+                        ui.label(egui::RichText::new(s.settings_no_history).color(pal.text_muted));
+                    } else {
+                        for h in self.settings.clean_history.iter().rev().take(10) {
+                            ui.label(format!(
+                                "{}  ·  {}  ·  {} 项",
+                                h.timestamp.format("%Y-%m-%d %H:%M"),
+                                format_bytes(h.bytes_freed),
+                                h.items_removed
+                            ));
+                        }
+                    }
 
                     ui.add_space(10.0);
+                    draw_hairline(ui, pal);
+                    ui.add_space(10.0);
 
-                    card_frame(pal).show(ui, |ui| {
-                        ui.horizontal(|ui| {
-                            ui.label(egui::RichText::new(s.settings_history).size(15.0).strong());
-                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                if ui.small_button(s.settings_clear_history).clicked() {
-                                    self.settings.clean_history.clear();
-                                    let _ = self.settings.save();
-                                }
-                            });
-                        });
-                        ui.add_space(4.0);
-                        if self.settings.clean_history.is_empty() {
-                            ui.label(egui::RichText::new(s.settings_no_history).color(pal.muted_text));
-                        } else {
-                            for h in self.settings.clean_history.iter().rev().take(15) {
-                                ui.label(format!(
-                                    "{}  ·  {}  ·  {} items",
-                                    h.timestamp.format("%Y-%m-%d %H:%M"),
-                                    format_bytes(h.bytes_freed),
-                                    h.items_removed
-                                ));
+                    ui.horizontal(|ui| {
+                        if ui.button(s.settings_export).clicked() {
+                            if let Some(p) = rfd::FileDialog::new()
+                                .set_file_name("wcleaner-settings.json")
+                                .save_file()
+                            {
+                                let _ = self.settings.export_to(&p);
                             }
+                        }
+                        if ui.button(s.settings_import).clicked() {
+                            if let Some(p) = rfd::FileDialog::new()
+                                .add_filter("JSON", &["json"])
+                                .pick_file()
+                            {
+                                if let Ok(loaded) = AppSettings::import_from(&p) {
+                                    self.settings = loaded;
+                                    self.exclusions_buf =
+                                        self.settings.global_exclusions.join("\n");
+                                    apply_theme(ctx, self.settings.theme);
+                                    self.start_load_entries();
+                                }
+                            }
+                        }
+                        if is_portable_mode() {
+                            draw_subtle_tag(ui, pal, "Portable");
                         }
                     });
 
-                    ui.add_space(10.0);
-
-                    card_frame(pal).show(ui, |ui| {
-                        ui.label(egui::RichText::new(s.settings_backup).size(15.0).strong());
-                        ui.add_space(4.0);
-                        ui.horizontal(|ui| {
-                            if ui.button(s.settings_export).clicked() {
-                                if let Some(p) = rfd::FileDialog::new()
-                                    .set_file_name("wcleaner-settings.json")
-                                    .save_file()
-                                {
-                                    let _ = self.settings.export_to(&p);
-                                }
-                            }
-                            if ui.button(s.settings_import).clicked() {
-                                if let Some(p) = rfd::FileDialog::new()
-                                    .add_filter("JSON", &["json"])
-                                    .pick_file()
-                                {
-                                    if let Ok(loaded) = AppSettings::import_from(&p) {
-                                        self.settings = loaded;
-                                        self.exclusions_buf =
-                                            self.settings.global_exclusions.join("\n");
-                                        apply_fluent_theme(ctx, self.settings.theme);
-                                        self.start_load_entries();
-                                    }
-                                }
-                            }
-                            if is_portable_mode() {
-                                pill_badge(ui, "Portable Mode", pal.success);
-                            }
-                        });
-                        ui.separator();
-                        ui.label(egui::RichText::new(s.settings_about).size(15.0).strong());
-                        ui.label(format!("WCleaner v{}", env!("CARGO_PKG_VERSION")));
-                        ui.label(egui::RichText::new(s.about_desc).color(pal.muted_text));
-                    });
+                    ui.add_space(8.0);
+                    ui.label(
+                        egui::RichText::new(format!(
+                            "WCleaner v{} — {}",
+                            env!("CARGO_PKG_VERSION"),
+                            s.about_desc
+                        ))
+                        .small()
+                        .color(pal.text_muted),
+                    );
                 });
-            });
+        });
     }
 
     fn render_confirm_modal(&mut self, ctx: &egui::Context, pal: Palette) {
@@ -1957,7 +2216,6 @@ impl WCleanerApp {
         };
         let lang = self.settings.language;
         let s = strings(lang);
-
         let (count, bytes) = match &action {
             ConfirmAction::PermanentDeleteDuplicates(p, b) => (p.len(), *b),
             ConfirmAction::PermanentDeleteAiCache(i, b) => (i.len(), *b),
@@ -1970,16 +2228,16 @@ impl WCleanerApp {
             .resizable(false)
             .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
             .show(ctx, |ui| {
-                ui.set_min_width(360.0);
+                ui.set_min_width(340.0);
                 let msg = if lang == Lang::ZhCn {
                     format!(
-                        "即将永久删除 {} 个项目（共 {}），此操作无法通过回收站恢复，确认继续吗？",
+                        "即将永久删除 {} 个项目（共 {}），无法通过回收站恢复，确认继续吗？",
                         count,
                         format_bytes(bytes)
                     )
                 } else {
                     format!(
-                        "Permanently delete {} items ({})? This bypasses the Recycle Bin and cannot be undone.",
+                        "Permanently delete {} items ({})? This cannot be undone.",
                         count,
                         format_bytes(bytes)
                     )
@@ -1987,7 +2245,18 @@ impl WCleanerApp {
                 ui.label(msg);
                 ui.add_space(12.0);
                 ui.horizontal(|ui| {
-                    if ui.add(danger_button(s.dup_confirm_perm_ok, pal)).clicked() {
+                    if action_pill_button(
+                        ui,
+                        pal,
+                        VecIcon::Trash,
+                        pal.red,
+                        s.dup_confirm_perm_ok,
+                        false,
+                        true,
+                        true,
+                    )
+                    .clicked()
+                    {
                         match action {
                             ConfirmAction::PermanentDeleteDuplicates(paths, _) => {
                                 self.start_delete_duplicates(paths, DeleteMode::Permanent);
@@ -2017,18 +2286,27 @@ impl eframe::App for WCleanerApp {
         }
 
         let pal = Palette::for_ctx(ctx);
-        self.render_sidebar(ctx, pal);
-        self.render_top_header(ctx, pal);
-        self.render_status_bar(ctx, pal);
+        let time = ctx.input(|i| i.time);
 
-        match self.tab {
-            ActiveTab::Cleaner => self.render_cleaner_tab(ctx, pal),
-            ActiveTab::Duplicates => self.render_duplicates_tab(ctx, pal),
-            ActiveTab::AiCache => self.render_ai_cache_tab(ctx, pal),
-            ActiveTab::Tweaks => self.render_tweaks_tab(ctx, pal),
-            ActiveTab::Custom => self.render_custom_tab(ctx, pal),
-            ActiveTab::Settings => self.render_settings_tab(ctx, pal),
-        }
+        self.render_top_bar(ctx, pal);
+        self.render_bottom_bar(ctx, pal);
+
+        egui::CentralPanel::default()
+            .frame(egui::Frame::none().fill(pal.bg_page).inner_margin(Margin::same(0.0)))
+            .show(ctx, |ui| {
+                if !matches!(self.tab, ActiveTab::Settings | ActiveTab::Custom) {
+                    self.render_hero_card(ui, pal, time);
+                }
+
+                match self.tab {
+                    ActiveTab::Cleaner => self.render_cleaner_body(ui, pal),
+                    ActiveTab::Duplicates => self.render_duplicates_body(ui, pal),
+                    ActiveTab::AiCache => self.render_ai_cache_body(ui, pal),
+                    ActiveTab::Tweaks => self.render_tweaks_body(ui, pal),
+                    ActiveTab::Custom => self.render_custom_view(ui, pal),
+                    ActiveTab::Settings => self.render_settings_view(ctx, ui, pal),
+                }
+            });
 
         self.render_confirm_modal(ctx, pal);
 
@@ -2036,10 +2314,10 @@ impl eframe::App for WCleanerApp {
             let mut open = true;
             egui::Window::new(title)
                 .open(&mut open)
-                .default_width(520.0)
+                .default_width(460.0)
                 .show(ctx, |ui| {
                     let mut text = src;
-                    egui::ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
+                    egui::ScrollArea::vertical().max_height(340.0).show(ui, |ui| {
                         ui.add(
                             egui::TextEdit::multiline(&mut text)
                                 .code_editor()
@@ -2052,6 +2330,90 @@ impl eframe::App for WCleanerApp {
             }
         }
     }
+}
+
+// --- Flat Row Helper (Exact Match to Screenshot 2's `GL | RealVPN | VLESS | 152ms`) ---
+
+#[allow(clippy::too_many_arguments)]
+fn render_flat_row(
+    ui: &mut egui::Ui,
+    pal: Palette,
+    selected: bool,
+    tag_code: &str,
+    tag_color: Color32,
+    title: &str,
+    subtle_pill: &str,
+    right_metric: &str,
+    metric_color: Color32,
+) -> egui::Response {
+    let row_height = 42.0;
+    let width = ui.available_width();
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, row_height), Sense::click());
+
+    let bg = if selected {
+        pal.bg_row_selected
+    } else if resp.hovered() {
+        pal.bg_row_hover
+    } else {
+        pal.bg_page
+    };
+    ui.painter().rect_filled(rect, Rounding::ZERO, bg);
+
+    // Left 3px blue accent bar when selected
+    if selected {
+        let bar = Rect::from_min_size(rect.left_top(), Vec2::new(3.0, rect.height()));
+        ui.painter().rect_filled(bar, Rounding::ZERO, pal.accent);
+    }
+
+    // Bottom 1px hairline
+    ui.painter().line_segment(
+        [Pos2::new(rect.left(), rect.bottom()), Pos2::new(rect.right(), rect.bottom())],
+        Stroke::new(1.0_f32, pal.border_light),
+    );
+
+    let inner = rect.shrink2(Vec2::new(14.0, 0.0));
+    let mut child = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(inner)
+            .layout(egui::Layout::left_to_right(egui::Align::Center)),
+    );
+    child.spacing_mut().item_spacing.x = 10.0;
+
+    draw_square_tag(&mut child, tag_code, tag_color);
+    child.label(
+        egui::RichText::new(title)
+            .size(13.5)
+            .strong()
+            .color(pal.text_primary),
+    );
+
+    child.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+        ui.label(
+            egui::RichText::new(right_metric)
+                .size(13.0)
+                .strong()
+                .color(metric_color),
+        );
+        ui.add_space(6.0);
+        draw_subtle_tag(ui, pal, subtle_pill);
+    });
+
+    resp
+}
+
+fn draw_hairline(ui: &mut egui::Ui, pal: Palette) {
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 1.0), Sense::hover());
+    ui.painter().line_segment(
+        [rect.left_center(), rect.right_center()],
+        Stroke::new(1.0_f32, pal.border_light),
+    );
+}
+
+fn render_empty_state(ui: &mut egui::Ui, pal: Palette, text: &str) {
+    ui.add_space(48.0);
+    ui.vertical_centered(|ui| {
+        ui.label(egui::RichText::new(text).color(pal.text_muted).size(13.5));
+    });
 }
 
 fn load_tweak_db() -> Option<TweakDatabase> {
@@ -2113,9 +2475,9 @@ fn install_chinese_fonts(ctx: &egui::Context) {
 fn main() -> eframe::Result<()> {
     let native_options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_title("WCleaner — Windows 清理与系统优化")
-            .with_inner_size([1180.0, 760.0])
-            .with_min_inner_size([900.0, 600.0]),
+            .with_title("WCleaner")
+            .with_inner_size([560.0, 780.0])
+            .with_min_inner_size([460.0, 620.0]),
         ..Default::default()
     };
 
