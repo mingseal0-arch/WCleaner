@@ -36,21 +36,28 @@ jobs:
       - name: Build standalone release EXE
         run: cargo build --release --bin wcleaner
 
-      - name: Prepare standalone EXE
+      - name: Prepare standalone EXE and SHA256
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force -Path "dist" | Out-Null
           Copy-Item "target/release/wcleaner.exe" "dist/WCleaner-win-x64.exe" -Force
+          $hash = (Get-FileHash "dist/WCleaner-win-x64.exe" -Algorithm SHA256).Hash
+          "$hash  WCleaner-win-x64.exe" | Out-File -Encoding ascii "dist/WCleaner-win-x64.exe.sha256"
+          "### WCleaner-win-x64.exe SHA256`n`n``````text`n$hash  WCleaner-win-x64.exe`n``````" >> $env:GITHUB_STEP_SUMMARY
 
       - name: Upload standalone WCleaner.exe
         uses: actions/upload-artifact@v4
         with:
-          name: WCleaner-win-x64.exe
-          path: dist/WCleaner-win-x64.exe
+          name: WCleaner-win-x64
+          path: |
+            dist/WCleaner-win-x64.exe
+            dist/WCleaner-win-x64.exe.sha256
 
       - name: Publish GitHub Release on tag
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
-          files: dist/WCleaner-win-x64.exe
+          files: |
+            dist/WCleaner-win-x64.exe
+            dist/WCleaner-win-x64.exe.sha256
           generate_release_notes: true
