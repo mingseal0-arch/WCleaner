@@ -218,6 +218,7 @@ struct WCleanerApp {
     toast: Option<(String, ToastKind)>,
     cancel_flag: Arc<AtomicBool>,
     rx: Option<Receiver<WorkerEvent>>,
+    folder_rx: Option<(FolderPickTarget, Receiver<Option<PathBuf>>)>,
 }
 
 impl WCleanerApp {
@@ -276,6 +277,7 @@ impl WCleanerApp {
             toast: None,
             cancel_flag: Arc::new(AtomicBool::new(false)),
             rx: None,
+            folder_rx: None,
         };
 
         app.start_load_entries();
@@ -304,41 +306,17 @@ impl WCleanerApp {
             (Lang::ZhCn, FolderPickTarget::AiProject) => "选择代码项目目录",
             (Lang::EnUs, FolderPickTarget::Duplicates) => "Select Folder to Scan for Duplicates",
             (Lang::EnUs, FolderPickTarget::AiProject) => "Select Project Directory",
-        };
-        if let Some(dir) = rfd::FileDialog::new().set_title(title).pick_folder() {
-            match target {
-                FolderPickTarget::Duplicates => {
-                    if !self.dup_options.roots.contains(&dir) {
-                        self.dup_options.roots.push(dir.clone());
-                        self.toast = Some((
-                            if lang == Lang::ZhCn {
-                                format!("已添加扫描目录：{}", dir.display())
-                            } else {
-                                format!("Added folder: {}", dir.display())
-                            },
-                            ToastKind::Info,
-                        ));
-                    }
-                }
-                FolderPickTarget::AiProject => {
-                    if !self.ai_project_roots.contains(&dir) {
-                        self.ai_project_roots.push(dir.clone());
-                        if !self.busy {
-                            self.start_scan_ai_cache();
-                        } else {
-                            self.toast = Some((
-                                if lang == Lang::ZhCn {
-                                    format!("已添加项目目录：{}", dir.display())
-                                } else {
-                                    format!("Added project folder: {}", dir.display())
-                                },
-                                ToastKind::Info,
-                            ));
-                        }
-                    }
-                }
-            }
         }
+        .to_string();
+
+        let (tx, rx) = mpsc::channel();
+        let ctx = self.egui_ctx.clone();
+        self.folder_rx = Some((target, rx));
+        std::thread::spawn(move || {
+            let picked = pick_folder_windows_sta(&title);
+            let _ = tx.send(picked);
+            ctx.request_repaint();
+        });
     }
 
     fn start_load_entries(&mut self) {
@@ -807,7 +785,54 @@ impl WCleanerApp {
     }
 
     fn poll_worker(&mut self) {
-        // Poll background scan/clean worker
+        // 1. Poll isolated STA native folder picker
+        if let Some((target, rx)) = &self.folder_rx {
+            let target = *target;
+            match rx.try_recv() {
+                Ok(Some(dir)) => {
+                    self.folder_rx = None;
+                    let lang = self.settings.language;
+                    match target {
+                        FolderPickTarget::Duplicates => {
+                            if !self.dup_options.roots.contains(&dir) {
+                                self.dup_options.roots.push(dir.clone());
+                                self.toast = Some((
+                                    if lang == Lang::ZhCn {
+                                        format!("已添加扫描目录：{}", dir.display())
+                                    } else {
+                                        format!("Added folder: {}", dir.display())
+                                    },
+                                    ToastKind::Info,
+                                ));
+                            }
+                        }
+                        FolderPickTarget::AiProject => {
+                            if !self.ai_project_roots.contains(&dir) {
+                                self.ai_project_roots.push(dir.clone());
+                                if !self.busy {
+                                    self.start_scan_ai_cache();
+                                } else {
+                                    self.toast = Some((
+                                        if lang == Lang::ZhCn {
+                                            format!("已添加项目目录：{}", dir.display())
+                                        } else {
+                                            format!("Added project folder: {}", dir.display())
+                                        },
+                                        ToastKind::Info,
+                                    ));
+                                }
+                            }
+                        }
+                    }
+                }
+                Ok(None) | Err(mpsc::TryRecvError::Disconnected) => {
+                    self.folder_rx = None;
+                }
+                Err(mpsc::TryRecvError::Empty) => {}
+            }
+        }
+
+        // 2. Poll background scan/clean worker
         let Some(rx) = &self.rx else { return };
         let ev = match rx.try_recv() {
             Ok(ev) => ev,
@@ -3760,7 +3785,7 @@ impl eframe::App for WCleanerApp {
 
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.poll_worker();
-        if self.busy {
+        if self.busy || self.folder_rx.is_some() {
             ctx.request_repaint();
         }
 
@@ -4059,6 +4084,50 @@ fn render_empty_state(ui: &mut egui::Ui, pal: Palette, text: &str) {
                 );
             });
         });
+}
+
+/// Opens a native Windows folder picker in an isolated STA PowerShell host so it is 100%
+/// immune to COM concurrency mode (`RPC_E_CHANGED_MODE`) conflicts with `eframe`/`winit`.
+#[cfg(windows)]
+fn pick_folder_windows_sta(title: &str) -> Option<PathBuf> {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+    let safe_title = title.replace('\'', "''");
+    let script = format!(
+        "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; \
+         Add-Type -AssemblyName System.Windows.Forms; \
+         $f = New-Object System.Windows.Forms.Form; \
+         $f.TopMost = $true; \
+         $d = New-Object System.Windows.Forms.FolderBrowserDialog; \
+         $d.Description = '{}'; \
+         $d.ShowNewFolderButton = $false; \
+         if ($d.ShowDialog($f) -eq [System.Windows.Forms.DialogResult]::OK) {{ Write-Output $d.SelectedPath }}; \
+         $f.Dispose()",
+        safe_title
+    );
+
+    if let Ok(output) = std::process::Command::new("powershell.exe")
+        .args(["-NoProfile", "-STA", "-WindowStyle", "Hidden", "-Command", &script])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+    {
+        if output.status.success() {
+            let text = String::from_utf8_lossy(&output.stdout).trim().to_string();
+            if !text.is_empty() {
+                let p = PathBuf::from(text);
+                if p.is_dir() {
+                    return Some(p);
+                }
+            }
+        }
+    }
+    None
+}
+
+#[cfg(not(windows))]
+fn pick_folder_windows_sta(title: &str) -> Option<PathBuf> {
+    rfd::FileDialog::new().set_title(title).pick_folder()
 }
 
 fn open_file_in_explorer(path: &str) {
