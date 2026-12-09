@@ -389,3 +389,101 @@ fn prune_empty_dirs(root: &Path, max_depth: usize, cancel: &AtomicBool) {
     }
     let _ = std::fs::remove_dir(root);
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::models::{FileKeyEntry, FoundFile};
+
+    fn make_temp_dir(label: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "wcleaner_test_{}_{}",
+            label,
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn force_remove_handles_readonly_and_not_found() {
+        let dir = make_temp_dir("force_rm");
+        let file = dir.join("readonly.tmp");
+        std::fs::write(&file, b"hello").unwrap();
+
+        let mut perms = std::fs::metadata(&file).unwrap().permissions();
+        perms.set_readonly(true);
+        std::fs::set_permissions(&file, perms).unwrap();
+
+        assert_eq!(force_remove_file(&file).unwrap(), true);
+        assert!(!file.exists());
+        // Deleting again should return Ok(false), not Err
+        assert_eq!(force_remove_file(&file).unwrap(), false);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn clean_deduplicates_overlapping_scans_and_prunes_empty_dirs() {
+        let dir = make_temp_dir("dedup_clean");
+        let sub = dir.join("nested");
+        std::fs::create_dir_all(&sub).unwrap();
+        let f = sub.join("cache.tmp");
+        std::fs::write(&f, b"123456").unwrap();
+
+        let f_str = f.to_string_lossy().to_string();
+        let entry = CleanerEntry {
+            name: "RuleA".into(),
+            file_keys: vec![FileKeyEntry {
+                path: sub.to_string_lossy().to_string(),
+                pattern: "*.tmp".into(),
+                flag: FileKeyFlag::RemoveSelf,
+            }],
+            ..Default::default()
+        };
+        let scans = vec![
+            ScanResult {
+                entry_name: "RuleA".into(),
+                files: vec![FoundFile {
+                    path: f_str.clone(),
+                    size: 6,
+                }],
+                reg_keys: Vec::new(),
+                total_bytes: 6,
+            },
+            ScanResult {
+                entry_name: "RuleB".into(),
+                files: vec![FoundFile {
+                    path: f_str,
+                    size: 6,
+                }],
+                reg_keys: Vec::new(),
+                total_bytes: 6,
+            },
+        ];
+
+        let svc = CleaningService::new(Vec::new());
+        let cancel = AtomicBool::new(false);
+        let results = svc.clean_scan_results(&scans, &[entry], &cancel);
+        let total_deleted: usize = results.iter().map(|r| r.deleted_files).sum();
+        let total_skipped: usize = results.iter().map(|r| r.skipped_files).sum();
+
+        assert_eq!(total_deleted, 1);
+        assert_eq!(total_skipped, 0);
+        assert!(!f.exists());
+        assert!(!sub.exists());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn protected_paths_are_never_scanned() {
+        assert!(is_protected_path(
+            r"C:\Users\X\AppData\Local\Google\Chrome\User Data\Default\Local Extension Settings\abc\0001.ldb"
+        ));
+        assert!(!is_protected_path(
+            r"C:\Users\X\AppData\Local\Google\Chrome\User Data\Default\Cache\f_0001"
+        ));
+    }
+}

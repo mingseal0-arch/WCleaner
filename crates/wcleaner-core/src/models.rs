@@ -126,7 +126,7 @@ impl ExcludeKeyEntry {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct CleanerEntry {
     pub name: String,
     pub lang_sec_ref: Option<i32>,

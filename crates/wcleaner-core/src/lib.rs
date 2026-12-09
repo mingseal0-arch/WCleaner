@@ -75,3 +75,51 @@ pub fn ensure_dir(path: &Path) -> std::io::Result<()> {
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod integration_tests {
+    use super::*;
+    use crate::category::resolve_category;
+    use crate::parser::Winapp2Parser;
+    use crate::tweaks::TweakDatabase;
+
+    #[test]
+    fn embedded_winapp_cn_parses_all_rules_and_temp_defaults() {
+        let entries = Winapp2Parser::parse(EMBEDDED_WINAPP_CN_INI, "winapp_cn.ini");
+        assert!(
+            entries.len() >= 55,
+            "Expected at least 55 rules in winapp_cn.ini, got {}",
+            entries.len()
+        );
+        let has_temp_default = entries
+            .iter()
+            .any(|e| e.name.contains("%Temp%") && e.default_selected);
+        let has_appdata_default = entries
+            .iter()
+            .any(|e| e.name.contains("AppData") && e.default_selected);
+        assert!(has_temp_default, "Missing default %Temp% rule");
+        assert!(has_appdata_default, "Missing default AppData rule");
+
+        // Ensure Windows Temp rules resolve to Windows, NOT 国产常用软件
+        for e in entries.iter().filter(|e| e.name.contains("%Temp%")) {
+            assert_eq!(resolve_category(e).key, "Windows");
+        }
+    }
+
+    #[test]
+    fn embedded_winapp2_and_tweaks_load_cleanly() {
+        let winapp2 = Winapp2Parser::parse(EMBEDDED_WINAPP2_INI, "Winapp2.ini");
+        assert!(
+            winapp2.len() >= 3500,
+            "Expected 3500+ Winapp2 rules, got {}",
+            winapp2.len()
+        );
+
+        let tweaks = TweakDatabase::load_default();
+        assert!(
+            tweaks.rules.len() >= 90,
+            "Expected 90+ tweak rules, got {}",
+            tweaks.rules.len()
+        );
+    }
+}

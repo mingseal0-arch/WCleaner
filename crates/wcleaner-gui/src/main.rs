@@ -569,8 +569,17 @@ impl WCleanerApp {
         self.rx = Some(rx);
 
         std::thread::spawn(move || {
-            let cleaned_ids: Vec<String> = items.iter().map(|i| i.id.clone()).collect();
             let summary = clean_ai_cache_items(&items, mode);
+            let failed_set: HashSet<String> = summary
+                .failed_paths
+                .iter()
+                .map(|s| s.to_ascii_lowercase())
+                .collect();
+            let cleaned_ids: Vec<String> = items
+                .iter()
+                .filter(|i| !failed_set.contains(&i.path.to_string_lossy().to_ascii_lowercase()))
+                .map(|i| i.id.clone())
+                .collect();
             let _ = tx.send(WorkerEvent::AiCacheCleaned {
                 summary,
                 cleaned_ids,
