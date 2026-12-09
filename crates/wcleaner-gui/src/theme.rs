@@ -102,7 +102,11 @@ pub fn apply_theme(ctx: &egui::Context, mode: ThemeMode) {
 
     visuals.panel_fill = pal.bg_page;
     visuals.window_fill = pal.bg_page;
-    visuals.extreme_bg_color = pal.bg_page;
+    visuals.extreme_bg_color = if dark {
+        Color32::from_rgb(14, 17, 23)
+    } else {
+        Color32::WHITE
+    };
     visuals.faint_bg_color = pal.bg_surface;
     visuals.override_text_color = Some(pal.text_primary);
     visuals.window_rounding = Rounding::same(12.0);
@@ -116,7 +120,10 @@ pub fn apply_theme(ctx: &egui::Context, mode: ThemeMode) {
     visuals.widgets.inactive.rounding = r;
     visuals.widgets.inactive.bg_fill = pal.bg_page;
     visuals.widgets.inactive.weak_bg_fill = pal.bg_page;
-    visuals.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, pal.border);
+    visuals.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, Color32::from_rgb(203, 213, 225));
+    if dark {
+        visuals.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, pal.border);
+    }
     visuals.widgets.hovered.rounding = r;
     visuals.widgets.hovered.bg_fill = pal.bg_subtle;
     visuals.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, pal.accent_border);

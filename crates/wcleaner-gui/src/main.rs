@@ -1424,24 +1424,38 @@ impl WCleanerApp {
                     if expanded {
                         egui::Frame::none()
                             .fill(pal.bg_surface)
-                            .inner_margin(Margin::symmetric(14.0, 8.0))
+                            .inner_margin(Margin {
+                                left: 16.0,
+                                right: 20.0,
+                                top: 6.0,
+                                bottom: 6.0,
+                            })
                             .show(ui, |ui| {
                                 for f in r.files.iter().take(60) {
                                     ui.horizontal(|ui| {
-                                        let avail = (ui.available_width() - 125.0).max(160.0);
-                                        let short_path = truncate_middle(&f.path, 58);
-                                        ui.add_sized(
-                                            [avail, 22.0],
-                                            egui::Label::new(
-                                                egui::RichText::new(short_path)
-                                                    .small()
-                                                    .color(pal.text_secondary),
-                                            )
-                                            .truncate(),
-                                        )
-                                        .on_hover_text(&f.path);
+                                        let total_w = ui.available_width();
+                                        let right_w = 118.0;
+                                        let left_w = (total_w - right_w - 8.0).max(140.0);
 
-                                        ui.with_layout(
+                                        ui.allocate_ui_with_layout(
+                                            Vec2::new(left_w, 24.0),
+                                            egui::Layout::left_to_right(egui::Align::Center),
+                                            |ui| {
+                                                let short_path = truncate_middle(&f.path, 52);
+                                                ui.add(
+                                                    egui::Label::new(
+                                                        egui::RichText::new(short_path)
+                                                            .small()
+                                                            .color(pal.text_secondary),
+                                                    )
+                                                    .truncate(),
+                                                )
+                                                .on_hover_text(&f.path);
+                                            },
+                                        );
+
+                                        ui.allocate_ui_with_layout(
+                                            Vec2::new(right_w, 24.0),
                                             egui::Layout::right_to_left(egui::Align::Center),
                                             |ui| {
                                                 if compact_pill_button(
@@ -1460,6 +1474,7 @@ impl WCleanerApp {
                                                     excluded_file =
                                                         Some((r.entry_name.clone(), f.path.clone()));
                                                 }
+                                                ui.add_space(4.0);
                                                 ui.label(
                                                     egui::RichText::new(format_bytes(f.size))
                                                         .small()
@@ -2400,21 +2415,27 @@ impl WCleanerApp {
                         if !self.settings.global_exclusions.is_empty() {
                             ui.add_space(6.0);
                             let mut rm_idx = None;
-                            egui::ScrollArea::vertical().max_height(150.0).show(ui, |ui| {
+                            egui::ScrollArea::vertical().max_height(160.0).show(ui, |ui| {
                                 for (i, rule) in self.settings.global_exclusions.iter().enumerate() {
                                     ui.horizontal(|ui| {
-                                        let avail = (ui.available_width() - 40.0).max(160.0);
-                                        ui.add_sized(
-                                            [avail, 22.0],
-                                            egui::Label::new(
-                                                egui::RichText::new(truncate_middle(rule, 56))
-                                                    .small()
-                                                    .color(pal.text_secondary),
-                                            )
-                                            .truncate(),
-                                        )
-                                        .on_hover_text(rule);
-                                        ui.with_layout(
+                                        let left_w = (ui.available_width() - 42.0).max(160.0);
+                                        ui.allocate_ui_with_layout(
+                                            Vec2::new(left_w, 24.0),
+                                            egui::Layout::left_to_right(egui::Align::Center),
+                                            |ui| {
+                                                ui.add(
+                                                    egui::Label::new(
+                                                        egui::RichText::new(truncate_middle(rule, 52))
+                                                            .small()
+                                                            .color(pal.text_secondary),
+                                                    )
+                                                    .truncate(),
+                                                )
+                                                .on_hover_text(rule);
+                                            },
+                                        );
+                                        ui.allocate_ui_with_layout(
+                                            Vec2::new(34.0, 24.0),
                                             egui::Layout::right_to_left(egui::Align::Center),
                                             |ui| {
                                                 if compact_pill_button(ui, pal, "×", false).clicked() {
@@ -2707,7 +2728,10 @@ fn render_flat_row(
         Stroke::new(1.0_f32, pal.border_light),
     );
 
-    let inner = rect.shrink2(Vec2::new(14.0, 0.0));
+    let inner = Rect::from_min_max(
+        Pos2::new(rect.left() + 14.0, rect.top()),
+        Pos2::new((rect.right() - 20.0).max(rect.left() + 40.0), rect.bottom()),
+    );
     let mut child = ui.new_child(
         egui::UiBuilder::new()
             .max_rect(inner)
