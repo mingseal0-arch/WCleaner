@@ -120,10 +120,14 @@ pub fn apply_theme(ctx: &egui::Context, mode: ThemeMode) {
     visuals.widgets.inactive.rounding = r;
     visuals.widgets.inactive.bg_fill = pal.bg_page;
     visuals.widgets.inactive.weak_bg_fill = pal.bg_page;
-    visuals.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, Color32::from_rgb(203, 213, 225));
-    if dark {
-        visuals.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, pal.border);
-    }
+    visuals.widgets.inactive.bg_stroke = Stroke::new(
+        1.0_f32,
+        if dark {
+            pal.border
+        } else {
+            Color32::from_rgb(203, 213, 225)
+        },
+    );
     visuals.widgets.hovered.rounding = r;
     visuals.widgets.hovered.bg_fill = pal.bg_subtle;
     visuals.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, pal.accent_border);
@@ -140,7 +144,7 @@ pub fn apply_theme(ctx: &egui::Context, mode: ThemeMode) {
     ctx.set_style(style);
 }
 
-/// Generates a crisp 32x32 royal-blue circular app icon for the Windows titlebar & taskbar.
+/// Generates a crisp 32x32 royal-blue circular app icon for the Windows taskbar.
 pub fn build_app_icon() -> egui::IconData {
     let size = 32usize;
     let mut rgba = vec![0u8; size * size * 4];
@@ -156,13 +160,11 @@ pub fn build_app_icon() -> egui::IconData {
             let idx = (y * size + x) * 4;
 
             if dist <= inner_r {
-                // Royal blue core (#2563EB)
                 rgba[idx] = 37;
                 rgba[idx + 1] = 99;
                 rgba[idx + 2] = 235;
                 rgba[idx + 3] = 255;
             } else if dist <= outer_r {
-                // Soft light-blue halo
                 let alpha = ((outer_r - dist) / (outer_r - inner_r) * 140.0).clamp(0.0, 255.0) as u8;
                 rgba[idx] = 96;
                 rgba[idx + 1] = 165;
@@ -172,7 +174,6 @@ pub fn build_app_icon() -> egui::IconData {
         }
     }
 
-    // Draw a crisp white checkmark/broom-spark glyph inside the circle
     let mut plot = |px: f32, py: f32| {
         for oy in -1..=1 {
             for ox in -1..=1 {
@@ -186,7 +187,6 @@ pub fn build_app_icon() -> egui::IconData {
             }
         }
     };
-    // Crisp white 'W' strokes
     let segs = [
         ((9.0, 11.0), (12.0, 21.0)),
         ((12.0, 21.0), (15.5, 14.0)),
@@ -207,7 +207,7 @@ pub fn build_app_icon() -> egui::IconData {
     }
 }
 
-/// Draws the circular royal-blue brand logo badge (top-left).
+/// Draws the circular royal-blue brand logo badge (merged top bar left).
 pub fn draw_brand_badge(ui: &mut egui::Ui, pal: Palette) {
     let size = Vec2::splat(30.0);
     let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
@@ -230,7 +230,6 @@ pub enum VecIcon {
     Gear,
     FileDoc,
     Search,
-    Bolt,
     Sliders,
     Sort,
     Shield,
@@ -246,9 +245,12 @@ pub enum VecIcon {
     Check,
     Export,
     Import,
+    WinMin,
+    WinMax,
+    WinClose,
 }
 
-/// Draws a crisp vector icon using `egui::Painter` (zero emoji, zero tofu boxes).
+/// Draws a crisp vector icon using `egui::Painter`.
 pub fn draw_vec_icon(painter: &egui::Painter, rect: Rect, icon: VecIcon, color: Color32) {
     let c = rect.center();
     let r = rect.width().min(rect.height()) * 0.44;
@@ -289,17 +291,6 @@ pub fn draw_vec_icon(painter: &egui::Painter, rect: Rect, icon: VecIcon, color: 
                 [gc + Vec2::new(r * 0.45, r * 0.45), c + Vec2::new(r * 0.95, r * 0.95)],
                 Stroke::new(1.7_f32, color),
             );
-        }
-        VecIcon::Bolt => {
-            let pts = vec![
-                c + Vec2::new(r * 0.15, -r * 0.95),
-                c + Vec2::new(-r * 0.55, r * 0.05),
-                c + Vec2::new(r * 0.05, r * 0.05),
-                c + Vec2::new(-r * 0.15, r * 0.95),
-                c + Vec2::new(r * 0.55, -r * 0.05),
-                c + Vec2::new(-r * 0.05, -r * 0.05),
-            ];
-            painter.add(egui::Shape::convex_polygon(pts, color, Stroke::NONE));
         }
         VecIcon::Sliders => {
             for (y_off, dot_x) in [(-r * 0.46, -r * 0.25), (r * 0.46, r * 0.3)] {
@@ -437,27 +428,65 @@ pub fn draw_vec_icon(painter: &egui::Painter, rect: Rect, icon: VecIcon, color: 
             painter.line_segment([c + Vec2::new(0.0, r * 0.45), c + Vec2::new(r * 0.45, -r * 0.05)], st);
             painter.line_segment([c + Vec2::new(-r * 0.7, r * 0.72), c + Vec2::new(r * 0.7, r * 0.72)], st);
         }
+        VecIcon::WinMin => {
+            painter.line_segment(
+                [c + Vec2::new(-r * 0.72, 0.0), c + Vec2::new(r * 0.72, 0.0)],
+                Stroke::new(1.4_f32, color),
+            );
+        }
+        VecIcon::WinMax => {
+            painter.rect_stroke(
+                Rect::from_center_size(c, Vec2::splat(r * 1.35)),
+                Rounding::same(1.5),
+                Stroke::new(1.3_f32, color),
+            );
+        }
+        VecIcon::WinClose => {
+            let d = r * 0.65;
+            let s = Stroke::new(1.45_f32, color);
+            painter.line_segment([c + Vec2::new(-d, -d), c + Vec2::new(d, d)], s);
+            painter.line_segment([c + Vec2::new(d, -d), c + Vec2::new(-d, d)], s);
+        }
     }
 }
 
 /// Top-bar icon-only button.
-pub fn icon_button(ui: &mut egui::Ui, pal: Palette, icon: VecIcon, active: bool, tooltip: &str) -> egui::Response {
-    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(30.0), Sense::click());
-    if active {
-        ui.painter().rect_filled(rect, Rounding::same(7.0), pal.accent_soft);
-    } else if resp.hovered() {
-        ui.painter().rect_filled(rect, Rounding::same(7.0), pal.bg_subtle);
-    }
-    let col = if active { pal.accent } else { pal.text_secondary };
-    draw_vec_icon(ui.painter(), rect.shrink(6.0), icon, col);
-    resp.on_hover_text(tooltip)
-}
-
-/// Primary filled royal-blue button with leading vector icon.
-pub fn primary_cta_button(
+pub fn icon_button(
     ui: &mut egui::Ui,
     pal: Palette,
     icon: VecIcon,
+    active: bool,
+    danger_hover: bool,
+    tooltip: &str,
+) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(30.0), Sense::click());
+    let hovered = resp.hovered();
+    if active {
+        ui.painter().rect_filled(rect, Rounding::same(7.0), pal.accent_soft);
+    } else if hovered {
+        let bg = if danger_hover {
+            Color32::from_rgba_unmultiplied(pal.red.r(), pal.red.g(), pal.red.b(), 28)
+        } else {
+            pal.bg_subtle
+        };
+        ui.painter().rect_filled(rect, Rounding::same(7.0), bg);
+    }
+    let col = if active {
+        pal.accent
+    } else if hovered && danger_hover {
+        pal.red
+    } else {
+        pal.text_secondary
+    };
+    draw_vec_icon(ui.painter(), rect.shrink(6.5), icon, col);
+    resp.on_hover_text(tooltip)
+}
+
+/// Primary filled royal-blue button (optional leading vector icon; `None` = crisp text-only).
+pub fn primary_cta_button(
+    ui: &mut egui::Ui,
+    pal: Palette,
+    icon: Option<VecIcon>,
     label: &str,
     enabled: bool,
 ) -> egui::Response {
@@ -468,7 +497,8 @@ pub fn primary_cta_button(
         egui::FontId::proportional(13.5),
         fg,
     );
-    let desired = Vec2::new(galley.size().x + 38.0, 34.0);
+    let extra_w = if icon.is_some() { 38.0 } else { 28.0 };
+    let desired = Vec2::new(galley.size().x + extra_w, 34.0);
     let sense = if enabled { Sense::click() } else { Sense::hover() };
     let (rect, resp) = ui.allocate_exact_size(desired, sense);
 
@@ -479,25 +509,35 @@ pub fn primary_cta_button(
     };
     ui.painter().rect_filled(rect, Rounding::same(8.0), fill);
 
-    let icon_rect = Rect::from_center_size(
-        Pos2::new(rect.left() + 16.0, rect.center().y),
-        Vec2::splat(13.5),
-    );
-    draw_vec_icon(ui.painter(), icon_rect, icon, fg);
-    ui.painter().galley(
-        Pos2::new(rect.left() + 28.0, rect.center().y - galley.size().y * 0.5),
-        galley,
-        fg,
-    );
+    if let Some(ic) = icon {
+        let icon_rect = Rect::from_center_size(
+            Pos2::new(rect.left() + 16.0, rect.center().y),
+            Vec2::splat(13.5),
+        );
+        draw_vec_icon(ui.painter(), icon_rect, ic, fg);
+        ui.painter().galley(
+            Pos2::new(rect.left() + 28.0, rect.center().y - galley.size().y * 0.5),
+            galley,
+            fg,
+        );
+    } else {
+        ui.painter().galley(
+            Pos2::new(
+                rect.center().x - galley.size().x * 0.5,
+                rect.center().y - galley.size().y * 0.5,
+            ),
+            galley,
+            fg,
+        );
+    }
     resp
 }
 
-/// Outlined pill action button with leading vector icon.
+/// Outlined pill action button (optional leading vector icon).
 pub fn action_pill_button(
     ui: &mut egui::Ui,
     pal: Palette,
-    icon: VecIcon,
-    icon_color: Color32,
+    icon: Option<(VecIcon, Color32)>,
     label: &str,
     highlighted: bool,
     danger: bool,
@@ -536,7 +576,8 @@ pub fn action_pill_button(
         egui::FontId::proportional(12.8),
         text_color,
     );
-    let desired = Vec2::new(galley.size().x + 32.0, 28.0);
+    let extra_w = if icon.is_some() { 32.0 } else { 22.0 };
+    let desired = Vec2::new(galley.size().x + extra_w, 28.0);
     let sense = if enabled { Sense::click() } else { Sense::hover() };
     let (rect, resp) = ui.allocate_exact_size(desired, sense);
 
@@ -548,21 +589,36 @@ pub fn action_pill_button(
     ui.painter()
         .rect(rect, Rounding::same(8.0), fill, Stroke::new(1.0_f32, border));
 
-    let icon_rect = Rect::from_center_size(
-        Pos2::new(rect.left() + 13.0, rect.center().y),
-        Vec2::splat(12.5),
-    );
-    let ic = if enabled { icon_color } else { pal.text_muted };
-    draw_vec_icon(ui.painter(), icon_rect, icon, ic);
-    ui.painter().galley(
-        Pos2::new(rect.left() + 23.0, rect.center().y - galley.size().y * 0.5),
-        galley,
-        text_color,
-    );
+    if let Some((ic, ic_col)) = icon {
+        let icon_rect = Rect::from_center_size(
+            Pos2::new(rect.left() + 13.0, rect.center().y),
+            Vec2::splat(12.5),
+        );
+        draw_vec_icon(
+            ui.painter(),
+            icon_rect,
+            ic,
+            if enabled { ic_col } else { pal.text_muted },
+        );
+        ui.painter().galley(
+            Pos2::new(rect.left() + 23.0, rect.center().y - galley.size().y * 0.5),
+            galley,
+            text_color,
+        );
+    } else {
+        ui.painter().galley(
+            Pos2::new(
+                rect.center().x - galley.size().x * 0.5,
+                rect.center().y - galley.size().y * 0.5,
+            ),
+            galley,
+            text_color,
+        );
+    }
     resp
 }
 
-/// Compact outlined text pill button (for chips / compact actions like `排除`, `下载`).
+/// Compact outlined text pill button.
 pub fn compact_pill_button(
     ui: &mut egui::Ui,
     pal: Palette,
@@ -619,10 +675,10 @@ pub fn segmented_pills<T: Copy + PartialEq>(
                     };
                     let galley = ui.painter().layout_no_wrap(
                         label.to_string(),
-                        egui::FontId::proportional(12.8),
+                        egui::FontId::proportional(12.4),
                         text_col,
                     );
-                    let desired = Vec2::new(galley.size().x + 20.0, 26.0);
+                    let desired = Vec2::new(galley.size().x + 16.0, 26.0);
                     let (rect, resp) = ui.allocate_exact_size(desired, Sense::click());
                     if active {
                         ui.painter()
@@ -661,7 +717,7 @@ pub fn section_card(pal: Palette) -> egui::Frame {
         .inner_margin(Margin::symmetric(14.0, 12.0))
 }
 
-/// Clickable row with crisp vector checkbox + label (replaces raw egui::checkbox in Settings).
+/// Clickable row with crisp vector checkbox + truncated label.
 pub fn vector_checkbox_row(ui: &mut egui::Ui, pal: Palette, checked: &mut bool, label: &str) -> bool {
     let mut changed = false;
     ui.horizontal(|ui| {
@@ -669,6 +725,7 @@ pub fn vector_checkbox_row(ui: &mut egui::Ui, pal: Palette, checked: &mut bool, 
         draw_vector_checkbox_in_rect(ui.painter(), rect, pal, *checked);
         let text_resp = ui.add(
             egui::Label::new(egui::RichText::new(label).size(13.0).color(pal.text_primary))
+                .truncate()
                 .sense(Sense::click()),
         );
         if resp.clicked() || text_resp.clicked() {
@@ -679,7 +736,7 @@ pub fn vector_checkbox_row(ui: &mut egui::Ui, pal: Palette, checked: &mut bool, 
     changed
 }
 
-/// Draws a crisp 16x16 vector checkbox (blue filled + white check when ticked).
+/// Draws a crisp 16x16 vector checkbox.
 pub fn draw_vector_checkbox(ui: &mut egui::Ui, pal: Palette, checked: bool) {
     let (rect, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
     draw_vector_checkbox_in_rect(ui.painter(), rect, pal, checked);

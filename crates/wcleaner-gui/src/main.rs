@@ -2,7 +2,7 @@
 
 mod theme;
 
-use eframe::egui::{self, Color32, Margin, Pos2, Rect, Rounding, Sense, Stroke, Vec2};
+use eframe::egui::{self, Color32, Margin, Pos2, Rect, Rounding, Sense, Stroke, Vec2, ViewportCommand};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -45,7 +45,8 @@ enum ActiveTab {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum CleanerFilter {
-    AllRules,
+    DefaultClean,
+    CustomSelect,
     ChineseApps,
     SystemBrowser,
     ScanResults,
@@ -163,8 +164,9 @@ struct WCleanerApp {
     custom_name: String,
     custom_content: String,
 
-    // Settings exclusion quick-add input
+    // Settings exclusions state (checkbox-based like Duplicates)
     new_exclusion_input: String,
+    selected_exclusions: HashSet<String>,
 
     // Confirmation modal
     confirm_modal: Option<ConfirmAction>,
@@ -193,7 +195,7 @@ impl WCleanerApp {
             last_main_tab: ActiveTab::Cleaner,
             settings,
             search_query: String::new(),
-            cleaner_filter: CleanerFilter::AllRules,
+            cleaner_filter: CleanerFilter::DefaultClean,
             entries: Vec::new(),
             selected_entries: HashSet::new(),
             total_parsed_rules: 0,
@@ -218,6 +220,7 @@ impl WCleanerApp {
             custom_name: String::new(),
             custom_content: String::new(),
             new_exclusion_input: String::new(),
+            selected_exclusions: HashSet::new(),
             confirm_modal: None,
             busy: false,
             toast: None,
@@ -302,7 +305,12 @@ impl WCleanerApp {
             .collect();
 
         if picked.is_empty() {
-            picked = self.entries.clone();
+            picked = self
+                .entries
+                .iter()
+                .filter(|e| e.warning.is_none())
+                .cloned()
+                .collect();
             for e in &picked {
                 self.selected_entries.insert(e.name.clone());
             }
@@ -556,7 +564,6 @@ impl WCleanerApp {
                     total_parsed,
                 } => {
                     self.total_parsed_rules = total_parsed;
-                    // Auto-select all safe detected entries (without Warning) so user can scan immediately!
                     self.selected_entries = detected
                         .iter()
                         .filter(|e| e.warning.is_none())
@@ -569,6 +576,7 @@ impl WCleanerApp {
                     let total_files: usize = results.iter().map(|r| r.files.len()).sum();
                     self.scan_results = results;
                     if !self.scan_results.is_empty() {
+                        // Auto-jump to ScanResults when hits are found
                         self.cleaner_filter = CleanerFilter::ScanResults;
                         let msg = if lang == Lang::ZhCn {
                             format!(
@@ -831,51 +839,92 @@ impl WCleanerApp {
         }
     }
 
-    // --- 1. Clean Top Bar (No repeated `WCleaner` name!) ---------------------
+    // --- 1. Merged Frameless Titlebar (Single unified bar, Reference UI!) ----
 
-    fn render_top_bar(&mut self, ctx: &egui::Context, pal: Palette) {
+    fn render_merged_titlebar(&mut self, ctx: &egui::Context, pal: Palette) {
         let lang = self.settings.language;
-        let view_title = match (self.tab, lang) {
-            (ActiveTab::Cleaner, Lang::ZhCn) => "系统清理",
-            (ActiveTab::Duplicates, Lang::ZhCn) => "重复文件",
-            (ActiveTab::AiCache, Lang::ZhCn) => "AI 与编译缓存",
-            (ActiveTab::Tweaks, Lang::ZhCn) => "系统优化",
-            (ActiveTab::Custom, Lang::ZhCn) => "自定义规则",
-            (ActiveTab::Settings, Lang::ZhCn) => "设置",
-            (ActiveTab::Cleaner, Lang::EnUs) => "System Cleaner",
-            (ActiveTab::Duplicates, Lang::EnUs) => "Duplicate Files",
-            (ActiveTab::AiCache, Lang::EnUs) => "AI & Build Cache",
-            (ActiveTab::Tweaks, Lang::EnUs) => "System Tweaks",
-            (ActiveTab::Custom, Lang::EnUs) => "Custom Rules",
-            (ActiveTab::Settings, Lang::EnUs) => "Settings",
-        };
+        let is_maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
 
-        egui::TopBottomPanel::top("top_bar")
+        egui::TopBottomPanel::top("merged_titlebar")
+            .exact_height(46.0)
             .frame(
                 egui::Frame::none()
                     .fill(pal.bg_page)
                     .stroke(Stroke::new(1.0_f32, pal.border_light))
-                    .inner_margin(Margin::symmetric(14.0, 8.0)),
+                    .inner_margin(Margin::symmetric(12.0, 8.0)),
             )
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
+                    // Left: circular W badge + single WCleaner name
                     draw_brand_badge(ui, pal);
                     ui.add_space(4.0);
                     ui.label(
-                        egui::RichText::new(view_title)
-                            .size(15.5)
+                        egui::RichText::new("WCleaner")
+                            .size(15.0)
                             .strong()
                             .color(pal.text_primary),
                     );
 
+                    // Right: utility icons + window controls (— □ ×)
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let settings_tip = if lang == Lang::ZhCn { "设置" } else { "Settings" };
+                        ui.spacing_mut().item_spacing.x = 4.0;
+
+                        if icon_button(
+                            ui,
+                            pal,
+                            VecIcon::WinClose,
+                            false,
+                            true,
+                            if lang == Lang::ZhCn { "关闭" } else { "Close" },
+                        )
+                        .clicked()
+                        {
+                            ctx.send_viewport_cmd(ViewportCommand::Close);
+                        }
+
+                        if icon_button(
+                            ui,
+                            pal,
+                            VecIcon::WinMax,
+                            false,
+                            false,
+                            if lang == Lang::ZhCn { "最大化 / 还原" } else { "Maximize" },
+                        )
+                        .clicked()
+                        {
+                            ctx.send_viewport_cmd(ViewportCommand::Maximized(!is_maximized));
+                        }
+
+                        if icon_button(
+                            ui,
+                            pal,
+                            VecIcon::WinMin,
+                            false,
+                            false,
+                            if lang == Lang::ZhCn { "最小化" } else { "Minimize" },
+                        )
+                        .clicked()
+                        {
+                            ctx.send_viewport_cmd(ViewportCommand::Minimized(true));
+                        }
+
+                        // Subtle vertical divider between app tools & window buttons
+                        let (div_r, _) = ui.allocate_exact_size(Vec2::new(8.0, 18.0), Sense::hover());
+                        ui.painter().line_segment(
+                            [
+                                Pos2::new(div_r.center().x, div_r.top() + 2.0),
+                                Pos2::new(div_r.center().x, div_r.bottom() - 2.0),
+                            ],
+                            Stroke::new(1.0_f32, pal.border),
+                        );
+
                         if icon_button(
                             ui,
                             pal,
                             VecIcon::Gear,
                             self.tab == ActiveTab::Settings,
-                            settings_tip,
+                            false,
+                            if lang == Lang::ZhCn { "设置" } else { "Settings" },
                         )
                         .clicked()
                         {
@@ -887,17 +936,13 @@ impl WCleanerApp {
                             };
                         }
 
-                        let custom_tip = if lang == Lang::ZhCn {
-                            "自定义规则"
-                        } else {
-                            "Custom Rules"
-                        };
                         if icon_button(
                             ui,
                             pal,
                             VecIcon::FileDoc,
                             self.tab == ActiveTab::Custom,
-                            custom_tip,
+                            false,
+                            if lang == Lang::ZhCn { "自定义规则" } else { "Custom Rules" },
                         )
                         .clicked()
                         {
@@ -921,12 +966,25 @@ impl WCleanerApp {
                             };
                             let _ = self.settings.save();
                         }
+
+                        // Middle draggable space: drag to move window, double-click to maximize
+                        let drag_w = ui.available_width().max(16.0);
+                        let (_, drag_resp) = ui.allocate_exact_size(
+                            Vec2::new(drag_w, 30.0),
+                            Sense::click_and_drag(),
+                        );
+                        if drag_resp.drag_started_by(egui::PointerButton::Primary) {
+                            ctx.send_viewport_cmd(ViewportCommand::StartDrag);
+                        }
+                        if drag_resp.double_clicked() {
+                            ctx.send_viewport_cmd(ViewportCommand::Maximized(!is_maximized));
+                        }
                     });
                 });
             });
     }
 
-    // --- 2. Purpose-Built Summary Header (Zero VPN Globe / Zero Sparkline!) --
+    // --- 2. Purpose-Built Summary Header (Clean, No Lightning Bolt!) ---------
 
     fn render_summary_header(&mut self, ui: &mut egui::Ui, pal: Palette) {
         let lang = self.settings.language;
@@ -940,7 +998,7 @@ impl WCleanerApp {
                         if lang == Lang::ZhCn { "正在处理…" } else { "Working…" }.to_string(),
                         format!("已勾选 {} 项规则", self.selected_entries.len()),
                         if lang == Lang::ZhCn { "请稍候" } else { "Please wait" }.to_string(),
-                        VecIcon::Ban,
+                        Some(VecIcon::Ban),
                         if lang == Lang::ZhCn { "取消" } else { "Cancel" }.to_string(),
                         0u8,
                     )
@@ -953,7 +1011,7 @@ impl WCleanerApp {
                         ),
                         format!("{} 项命中", self.scan_results.len()),
                         format!("{} 个文件", files),
-                        VecIcon::Trash,
+                        Some(VecIcon::Trash),
                         if lang == Lang::ZhCn { "立即清理" } else { "Clean Now" }.to_string(),
                         1u8,
                     )
@@ -966,7 +1024,7 @@ impl WCleanerApp {
                         },
                         format!("已勾选 {} 项", self.selected_entries.len()),
                         format!("规则库共 {} 条", self.total_parsed_rules),
-                        VecIcon::Bolt,
+                        None,
                         if lang == Lang::ZhCn { "开始扫描" } else { "Scan Now" }.to_string(),
                         2u8,
                     )
@@ -979,7 +1037,7 @@ impl WCleanerApp {
                         if lang == Lang::ZhCn { "正在查找重复文件…" } else { "Scanning…" }.to_string(),
                         format!("{} 个扫描目录", self.dup_options.roots.len()),
                         "".to_string(),
-                        VecIcon::Ban,
+                        Some(VecIcon::Ban),
                         if lang == Lang::ZhCn { "取消" } else { "Cancel" }.to_string(),
                         0u8,
                     )
@@ -991,8 +1049,8 @@ impl WCleanerApp {
                             format_bytes(reclaim)
                         ),
                         format!("已选 {} 个副本", self.dup_selected.len()),
-                        if lang == Lang::ZhCn { "支持回收站/永删" } else { "Recycle / Permanent" }.to_string(),
-                        VecIcon::Bolt,
+                        if lang == Lang::ZhCn { "支持回收站 / 永删" } else { "Recycle / Permanent" }.to_string(),
+                        None,
                         if lang == Lang::ZhCn { "重新查找" } else { "Rescan" }.to_string(),
                         3u8,
                     )
@@ -1001,7 +1059,7 @@ impl WCleanerApp {
                         if lang == Lang::ZhCn { "查找重复文件" } else { "Find Duplicates" }.to_string(),
                         format!("{} 个目录待扫描", self.dup_options.roots.len()),
                         if lang == Lang::ZhCn { "同名 · 同大小 · 多序号" } else { "Name · Size · Copies" }.to_string(),
-                        VecIcon::Bolt,
+                        None,
                         if lang == Lang::ZhCn { "开始查找" } else { "Find Now" }.to_string(),
                         3u8,
                     )
@@ -1020,7 +1078,7 @@ impl WCleanerApp {
                         if lang == Lang::ZhCn { "正在扫描 AI 与编译缓存…" } else { "Scanning…" }.to_string(),
                         format!("{} 个项目目录", self.ai_project_roots.len()),
                         "".to_string(),
-                        VecIcon::Ban,
+                        Some(VecIcon::Ban),
                         if lang == Lang::ZhCn { "取消" } else { "Cancel" }.to_string(),
                         0u8,
                     )
@@ -1033,7 +1091,7 @@ impl WCleanerApp {
                         ),
                         format!("检测到 {} 项", self.ai_items.len()),
                         format!("已选 {}", format_bytes(sel_bytes)),
-                        VecIcon::Bolt,
+                        None,
                         if lang == Lang::ZhCn { "重新扫描" } else { "Rescan" }.to_string(),
                         4u8,
                     )
@@ -1050,7 +1108,7 @@ impl WCleanerApp {
                     format!("{} / {} {}", applied, total, if lang == Lang::ZhCn { "项已优化" } else { "applied" }),
                     format!("已勾选 {} 项", self.tweak_selected.len()),
                     if lang == Lang::ZhCn { "注册表安全可还原" } else { "Reversible" }.to_string(),
-                    VecIcon::Bolt,
+                    None,
                     if lang == Lang::ZhCn { "检查状态" } else { "Check" }.to_string(),
                     5u8,
                 )
@@ -1087,7 +1145,17 @@ impl WCleanerApp {
 
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if self.busy {
-                            if action_pill_button(ui, pal, VecIcon::Ban, pal.red, &cta_label, false, true, true).clicked() {
+                            if action_pill_button(
+                                ui,
+                                pal,
+                                Some((VecIcon::Ban, pal.red)),
+                                &cta_label,
+                                false,
+                                true,
+                                true,
+                            )
+                            .clicked()
+                            {
                                 self.cancel_flag.store(true, Ordering::Relaxed);
                             }
                         } else if primary_cta_button(ui, pal, cta_icon, &cta_label, true).clicked() {
@@ -1178,6 +1246,9 @@ impl WCleanerApp {
                                     );
 
                                     if resp.clicked() {
+                                        if self.tab != t {
+                                            self.toast = None;
+                                        }
                                         self.tab = t;
                                         self.last_main_tab = t;
                                         if t == ActiveTab::Tweaks && self.tweak_states.is_empty() && !self.busy {
@@ -1206,7 +1277,17 @@ impl WCleanerApp {
                             )
                         };
                         let ic_col = if pal.dark { pal.orange } else { pal.purple };
-                        if action_pill_button(ui, pal, icon, ic_col, label, false, false, true).clicked() {
+                        if action_pill_button(
+                            ui,
+                            pal,
+                            Some((icon, ic_col)),
+                            label,
+                            false,
+                            false,
+                            true,
+                        )
+                        .clicked()
+                        {
                             self.settings.theme = next_mode;
                             let _ = self.settings.save();
                             apply_theme(ctx, next_mode);
@@ -1236,7 +1317,7 @@ impl WCleanerApp {
             });
     }
 
-    // --- Tab 1: Cleaner Body -------------------------------------------------
+    // --- Tab 1: Cleaner Body (默认清理 | 选择清理 | 国产软件 | 系统/浏览器 | 扫描结果) ---
 
     fn render_cleaner_body(&mut self, ui: &mut egui::Ui, pal: Palette) {
         let lang = self.settings.language;
@@ -1249,14 +1330,16 @@ impl WCleanerApp {
                 ui.horizontal(|ui| {
                     let opts = if lang == Lang::ZhCn {
                         [
-                            (CleanerFilter::AllRules, "全部规则"),
+                            (CleanerFilter::DefaultClean, "默认清理"),
+                            (CleanerFilter::CustomSelect, "选择清理"),
                             (CleanerFilter::ChineseApps, "国产软件"),
                             (CleanerFilter::SystemBrowser, "系统/浏览器"),
                             (CleanerFilter::ScanResults, "扫描结果"),
                         ]
                     } else {
                         [
-                            (CleanerFilter::AllRules, "All Rules"),
+                            (CleanerFilter::DefaultClean, "Default"),
+                            (CleanerFilter::CustomSelect, "Select"),
                             (CleanerFilter::ChineseApps, "CN Apps"),
                             (CleanerFilter::SystemBrowser, "System/Web"),
                             (CleanerFilter::ScanResults, "Results"),
@@ -1275,7 +1358,8 @@ impl WCleanerApp {
             .filter(|(_, e)| {
                 let cat = resolve_category(e);
                 let mode_ok = match self.cleaner_filter {
-                    CleanerFilter::AllRules => true,
+                    CleanerFilter::DefaultClean => e.warning.is_none(),
+                    CleanerFilter::CustomSelect => true,
                     CleanerFilter::ChineseApps => {
                         cat.key == "国产常用软件" || e.source_file.eq_ignore_ascii_case("winapp_cn.ini")
                     }
@@ -1329,7 +1413,17 @@ impl WCleanerApp {
                                     .iter()
                                     .all(|&i| self.selected_entries.contains(&self.entries[i].name));
                             let sel_label = if all_selected { s.select_none } else { s.select_all };
-                            if action_pill_button(ui, pal, VecIcon::Sort, pal.text_secondary, sel_label, false, false, !self.busy).clicked() {
+                            if action_pill_button(
+                                ui,
+                                pal,
+                                Some((VecIcon::Sort, pal.text_secondary)),
+                                sel_label,
+                                false,
+                                false,
+                                !self.busy,
+                            )
+                            .clicked()
+                            {
                                 if all_selected {
                                     for &i in &filtered_indices {
                                         self.selected_entries.remove(&self.entries[i].name);
@@ -1346,8 +1440,7 @@ impl WCleanerApp {
                         if action_pill_button(
                             ui,
                             pal,
-                            VecIcon::Trash,
-                            if has_results { pal.accent } else { pal.text_muted },
+                            Some((VecIcon::Trash, if has_results { pal.accent } else { pal.text_muted })),
                             if lang == Lang::ZhCn { "清理" } else { "Clean" },
                             has_results,
                             false,
@@ -1361,8 +1454,7 @@ impl WCleanerApp {
                         if action_pill_button(
                             ui,
                             pal,
-                            VecIcon::Bolt,
-                            pal.orange,
+                            None,
                             if lang == Lang::ZhCn { "扫描" } else { "Scan" },
                             false,
                             false,
@@ -1386,7 +1478,7 @@ impl WCleanerApp {
                         ui,
                         pal,
                         if lang == Lang::ZhCn {
-                            "暂无扫描结果，请点击上方“开始扫描”"
+                            "暂无扫描结果，请点击上方“开始扫描”执行分析。"
                         } else {
                             "No scan results yet. Click Scan Now."
                         },
@@ -1394,7 +1486,6 @@ impl WCleanerApp {
                     return;
                 }
 
-                // Track any file excluded in this frame so we IMMEDIATELY remove it from scan_results!
                 let mut excluded_file: Option<(String, String)> = None;
 
                 for r in &self.scan_results {
@@ -1441,7 +1532,7 @@ impl WCleanerApp {
                                             Vec2::new(left_w, 24.0),
                                             egui::Layout::left_to_right(egui::Align::Center),
                                             |ui| {
-                                                let short_path = truncate_middle(&f.path, 52);
+                                                let short_path = truncate_middle(&f.path, 50);
                                                 ui.add(
                                                     egui::Label::new(
                                                         egui::RichText::new(short_path)
@@ -1499,7 +1590,6 @@ impl WCleanerApp {
                     }
                 }
 
-                // Immediately apply exclusion to BOTH persistent settings AND active scan_results!
                 if let Some((entry_name, file_path)) = excluded_file {
                     let rule = format!("FILE|{}", file_path);
                     if !self.settings.global_exclusions.contains(&rule) {
@@ -1533,7 +1623,7 @@ impl WCleanerApp {
                     render_empty_state(
                         ui,
                         pal,
-                        if lang == Lang::ZhCn { "无匹配条目" } else { "No matching entries" },
+                        if lang == Lang::ZhCn { "当前分类下暂无匹配条目。" } else { "No matching entries." },
                     );
                     return;
                 }
@@ -1647,8 +1737,7 @@ impl WCleanerApp {
                     if action_pill_button(
                         ui,
                         pal,
-                        VecIcon::Folder,
-                        pal.accent,
+                        Some((VecIcon::Folder, pal.accent)),
                         if lang == Lang::ZhCn { "+ 目录" } else { "+ Folder" },
                         false,
                         false,
@@ -1666,8 +1755,7 @@ impl WCleanerApp {
                     if action_pill_button(
                         ui,
                         pal,
-                        VecIcon::Sliders,
-                        pal.accent,
+                        Some((VecIcon::Sliders, pal.accent)),
                         if lang == Lang::ZhCn { "智能选" } else { "Auto" },
                         false,
                         false,
@@ -1690,8 +1778,7 @@ impl WCleanerApp {
                     if action_pill_button(
                         ui,
                         pal,
-                        VecIcon::Trash,
-                        pal.accent,
+                        Some((VecIcon::Trash, pal.accent)),
                         &rec_label,
                         !selected_paths.is_empty(),
                         false,
@@ -1705,8 +1792,7 @@ impl WCleanerApp {
                     if action_pill_button(
                         ui,
                         pal,
-                        VecIcon::Trash,
-                        pal.red,
+                        Some((VecIcon::Trash, pal.red)),
                         if lang == Lang::ZhCn { "永删" } else { "Delete" },
                         false,
                         true,
@@ -1822,23 +1908,34 @@ impl WCleanerApp {
                 if expanded {
                     egui::Frame::none()
                         .fill(pal.bg_surface)
-                        .inner_margin(Margin::symmetric(14.0, 6.0))
+                        .inner_margin(Margin {
+                            left: 16.0,
+                            right: 20.0,
+                            top: 6.0,
+                            bottom: 6.0,
+                        })
                         .show(ui, |ui| {
                             for (idx, item) in g.files.iter().enumerate() {
                                 let mut checked = self.dup_selected.contains(&item.path);
                                 ui.horizontal(|ui| {
-                                    let short = truncate_middle(&item.path.to_string_lossy(), 52);
-                                    if vector_checkbox_row(ui, pal, &mut checked, &short) {
-                                        if checked {
-                                            self.dup_selected.insert(item.path.clone());
-                                        } else {
-                                            self.dup_selected.remove(&item.path);
-                                        }
-                                    }
-                                    if idx == 0 {
-                                        draw_subtle_tag(ui, pal, s.dup_keep_badge);
-                                    }
-                                    ui.with_layout(
+                                    let right_w = if idx == 0 { 124.0 } else { 70.0 };
+                                    let left_w = (ui.available_width() - right_w - 8.0).max(140.0);
+                                    ui.allocate_ui_with_layout(
+                                        Vec2::new(left_w, 24.0),
+                                        egui::Layout::left_to_right(egui::Align::Center),
+                                        |ui| {
+                                            let short = truncate_middle(&item.path.to_string_lossy(), 48);
+                                            if vector_checkbox_row(ui, pal, &mut checked, &short) {
+                                                if checked {
+                                                    self.dup_selected.insert(item.path.clone());
+                                                } else {
+                                                    self.dup_selected.remove(&item.path);
+                                                }
+                                            }
+                                        },
+                                    );
+                                    ui.allocate_ui_with_layout(
+                                        Vec2::new(right_w, 24.0),
                                         egui::Layout::right_to_left(egui::Align::Center),
                                         |ui| {
                                             ui.label(
@@ -1846,6 +1943,10 @@ impl WCleanerApp {
                                                     .small()
                                                     .color(pal.text_muted),
                                             );
+                                            if idx == 0 {
+                                                ui.add_space(4.0);
+                                                draw_subtle_tag(ui, pal, s.dup_keep_badge);
+                                            }
                                         },
                                     );
                                 });
@@ -1902,8 +2003,7 @@ impl WCleanerApp {
                     if action_pill_button(
                         ui,
                         pal,
-                        VecIcon::Folder,
-                        pal.accent,
+                        Some((VecIcon::Folder, pal.accent)),
                         if lang == Lang::ZhCn { "+ 项目目录" } else { "+ Project" },
                         false,
                         false,
@@ -1931,8 +2031,7 @@ impl WCleanerApp {
                     if action_pill_button(
                         ui,
                         pal,
-                        VecIcon::Trash,
-                        pal.accent,
+                        Some((VecIcon::Trash, pal.accent)),
                         &rec_label,
                         !picked_items.is_empty(),
                         false,
@@ -1946,8 +2045,7 @@ impl WCleanerApp {
                     if action_pill_button(
                         ui,
                         pal,
-                        VecIcon::Trash,
-                        pal.red,
+                        Some((VecIcon::Trash, pal.red)),
                         if lang == Lang::ZhCn { "永删" } else { "Delete" },
                         false,
                         true,
@@ -2078,8 +2176,7 @@ impl WCleanerApp {
                     if action_pill_button(
                         ui,
                         pal,
-                        VecIcon::Check,
-                        pal.accent,
+                        Some((VecIcon::Check, pal.accent)),
                         if lang == Lang::ZhCn { "应用所选" } else { "Apply" },
                         !self.tweak_selected.is_empty(),
                         false,
@@ -2092,8 +2189,7 @@ impl WCleanerApp {
                     if action_pill_button(
                         ui,
                         pal,
-                        VecIcon::Sort,
-                        pal.text_secondary,
+                        Some((VecIcon::Sort, pal.text_secondary)),
                         if lang == Lang::ZhCn { "还原所选" } else { "Reset" },
                         false,
                         false,
@@ -2106,8 +2202,7 @@ impl WCleanerApp {
                     if action_pill_button(
                         ui,
                         pal,
-                        VecIcon::Wrench,
-                        pal.text_secondary,
+                        Some((VecIcon::Wrench, pal.text_secondary)),
                         if lang == Lang::ZhCn { "重启桌面" } else { "Explorer" },
                         false,
                         false,
@@ -2197,8 +2292,7 @@ impl WCleanerApp {
                         if action_pill_button(
                             ui,
                             pal,
-                            VecIcon::Back,
-                            pal.text_secondary,
+                            Some((VecIcon::Back, pal.text_secondary)),
                             if lang == Lang::ZhCn { "返回" } else { "Back" },
                             false,
                             false,
@@ -2209,7 +2303,15 @@ impl WCleanerApp {
                             self.tab = self.last_main_tab;
                         }
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if primary_cta_button(ui, pal, VecIcon::Check, s.custom_save, !self.custom_name.trim().is_empty()).clicked() {
+                            if primary_cta_button(
+                                ui,
+                                pal,
+                                Some(VecIcon::Check),
+                                s.custom_save,
+                                !self.custom_name.trim().is_empty(),
+                            )
+                            .clicked()
+                            {
                                 let dir = custom_rules_dir();
                                 if ensure_dir(&dir).is_ok() {
                                     let safe = self
@@ -2227,7 +2329,17 @@ impl WCleanerApp {
                                     }
                                 }
                             }
-                            if action_pill_button(ui, pal, VecIcon::FileDoc, pal.accent, s.custom_load_template, false, false, true).clicked() {
+                            if action_pill_button(
+                                ui,
+                                pal,
+                                Some((VecIcon::FileDoc, pal.accent)),
+                                s.custom_load_template,
+                                false,
+                                false,
+                                true,
+                            )
+                            .clicked()
+                            {
                                 if self.custom_name.trim().is_empty() {
                                     self.custom_name = "MyCustomRule".into();
                                 }
@@ -2282,7 +2394,7 @@ impl WCleanerApp {
         });
     }
 
-    // --- Unified Settings View (Cards + Vector Checkboxes + Styled Pills) ----
+    // --- Unified Settings View (Aligned Rows + Checkbox Exclusions) ----------
 
     fn render_settings_view(&mut self, ctx: &egui::Context, ui: &mut egui::Ui, pal: Palette) {
         let lang = self.settings.language;
@@ -2296,8 +2408,7 @@ impl WCleanerApp {
                         if action_pill_button(
                             ui,
                             pal,
-                            VecIcon::Back,
-                            pal.text_secondary,
+                            Some((VecIcon::Back, pal.text_secondary)),
                             if lang == Lang::ZhCn { "返回" } else { "Back" },
                             false,
                             false,
@@ -2310,7 +2421,7 @@ impl WCleanerApp {
                     });
                     ui.add_space(10.0);
 
-                    // Card 1: Databases
+                    // Card 1: Databases (vertically centered label + right-aligned Browse)
                     section_card(pal).show(ui, |ui| {
                         ui.set_min_width(ui.available_width());
                         ui.label(egui::RichText::new(s.settings_databases).size(14.5).strong());
@@ -2323,29 +2434,64 @@ impl WCleanerApp {
                         if vector_checkbox_row(ui, pal, &mut self.settings.enable_winapp2, s.settings_winapp2) {
                             db_changed = true;
                         }
-                        ui.add_space(6.0);
-                        ui.horizontal_wrapped(|ui| {
-                            ui.label(egui::RichText::new(s.settings_custom_db).color(pal.text_secondary));
-                            if action_pill_button(ui, pal, VecIcon::Folder, pal.accent, s.settings_browse, false, false, true).clicked() {
-                                if let Some(p) = rfd::FileDialog::new()
-                                    .add_filter("INI", &["ini"])
-                                    .pick_file()
-                                {
-                                    self.settings.custom_database_path =
-                                        Some(p.to_string_lossy().to_string());
-                                    db_changed = true;
-                                }
-                            }
-                            if self.settings.custom_database_path.is_some()
-                                && compact_pill_button(ui, pal, s.settings_clear, false).clicked()
-                            {
-                                self.settings.custom_database_path = None;
-                                db_changed = true;
-                            }
+                        ui.add_space(8.0);
+                        draw_hairline(ui, pal);
+                        ui.add_space(8.0);
+
+                        ui.horizontal(|ui| {
+                            let right_w = if self.settings.custom_database_path.is_some() {
+                                145.0
+                            } else {
+                                92.0
+                            };
+                            let left_w = (ui.available_width() - right_w - 8.0).max(150.0);
+                            ui.allocate_ui_with_layout(
+                                Vec2::new(left_w, 28.0),
+                                egui::Layout::left_to_right(egui::Align::Center),
+                                |ui| {
+                                    ui.label(
+                                        egui::RichText::new(s.settings_custom_db)
+                                            .size(13.0)
+                                            .color(pal.text_primary),
+                                    );
+                                },
+                            );
+                            ui.allocate_ui_with_layout(
+                                Vec2::new(right_w, 28.0),
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    if action_pill_button(
+                                        ui,
+                                        pal,
+                                        Some((VecIcon::Folder, pal.accent)),
+                                        s.settings_browse,
+                                        false,
+                                        false,
+                                        true,
+                                    )
+                                    .clicked()
+                                    {
+                                        if let Some(p) = rfd::FileDialog::new()
+                                            .add_filter("INI", &["ini"])
+                                            .pick_file()
+                                        {
+                                            self.settings.custom_database_path =
+                                                Some(p.to_string_lossy().to_string());
+                                            db_changed = true;
+                                        }
+                                    }
+                                    if self.settings.custom_database_path.is_some()
+                                        && compact_pill_button(ui, pal, s.settings_clear, false).clicked()
+                                    {
+                                        self.settings.custom_database_path = None;
+                                        db_changed = true;
+                                    }
+                                },
+                            );
                         });
                         if let Some(p) = &self.settings.custom_database_path {
                             ui.label(
-                                egui::RichText::new(truncate_middle(p, 58))
+                                egui::RichText::new(truncate_middle(p, 56))
                                     .small()
                                     .color(pal.text_muted),
                             );
@@ -2358,37 +2504,78 @@ impl WCleanerApp {
 
                     ui.add_space(10.0);
 
-                    // Card 2: Global Exclusions (Clean interactive list + add box)
+                    // Card 2: Global Exclusions (Checkbox list style matching Duplicates!)
                     section_card(pal).show(ui, |ui| {
                         ui.set_min_width(ui.available_width());
+                        let total_ex = self.settings.global_exclusions.len();
+                        let sel_ex_count = self
+                            .settings
+                            .global_exclusions
+                            .iter()
+                            .filter(|r| self.selected_exclusions.contains(*r))
+                            .count();
+
                         ui.horizontal(|ui| {
                             ui.label(
                                 egui::RichText::new(format!(
                                     "{} ({})",
-                                    s.settings_exclusions,
-                                    self.settings.global_exclusions.len()
+                                    s.settings_exclusions, total_ex
                                 ))
                                 .size(14.5)
                                 .strong(),
                             );
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                if !self.settings.global_exclusions.is_empty()
-                                    && compact_pill_button(
+                                if sel_ex_count > 0
+                                    && action_pill_button(
                                         ui,
                                         pal,
-                                        if lang == Lang::ZhCn { "清空" } else { "Clear" },
+                                        Some((VecIcon::Trash, pal.red)),
+                                        &format!(
+                                            "{} ({})",
+                                            if lang == Lang::ZhCn { "移除所选" } else { "Remove" },
+                                            sel_ex_count
+                                        ),
                                         false,
+                                        true,
+                                        true,
                                     )
                                     .clicked()
                                 {
-                                    self.settings.global_exclusions.clear();
+                                    self.settings
+                                        .global_exclusions
+                                        .retain(|r| !self.selected_exclusions.contains(r));
+                                    self.selected_exclusions.clear();
                                     let _ = self.settings.save();
+                                }
+
+                                if total_ex > 0 {
+                                    let all_sel = sel_ex_count == total_ex;
+                                    if compact_pill_button(
+                                        ui,
+                                        pal,
+                                        if all_sel { s.select_none } else { s.select_all },
+                                        false,
+                                    )
+                                    .clicked()
+                                    {
+                                        if all_sel {
+                                            self.selected_exclusions.clear();
+                                        } else {
+                                            self.selected_exclusions = self
+                                                .settings
+                                                .global_exclusions
+                                                .iter()
+                                                .cloned()
+                                                .collect();
+                                        }
+                                    }
                                 }
                             });
                         });
-                        ui.add_space(4.0);
+
+                        ui.add_space(6.0);
                         ui.horizontal(|ui| {
-                            let w = (ui.available_width() - 70.0).max(160.0);
+                            let w = (ui.available_width() - 72.0).max(160.0);
                             ui.add(
                                 egui::TextEdit::singleline(&mut self.new_exclusion_input)
                                     .desired_width(w)
@@ -2414,42 +2601,30 @@ impl WCleanerApp {
 
                         if !self.settings.global_exclusions.is_empty() {
                             ui.add_space(6.0);
-                            let mut rm_idx = None;
-                            egui::ScrollArea::vertical().max_height(160.0).show(ui, |ui| {
-                                for (i, rule) in self.settings.global_exclusions.iter().enumerate() {
+                            egui::ScrollArea::vertical().max_height(170.0).show(ui, |ui| {
+                                for rule in &self.settings.global_exclusions {
+                                    let mut checked = self.selected_exclusions.contains(rule);
+                                    let short = truncate_middle(rule, 58);
                                     ui.horizontal(|ui| {
-                                        let left_w = (ui.available_width() - 42.0).max(160.0);
+                                        let w = (ui.available_width() - 12.0).max(160.0);
                                         ui.allocate_ui_with_layout(
-                                            Vec2::new(left_w, 24.0),
+                                            Vec2::new(w, 24.0),
                                             egui::Layout::left_to_right(egui::Align::Center),
                                             |ui| {
-                                                ui.add(
-                                                    egui::Label::new(
-                                                        egui::RichText::new(truncate_middle(rule, 52))
-                                                            .small()
-                                                            .color(pal.text_secondary),
-                                                    )
-                                                    .truncate(),
-                                                )
-                                                .on_hover_text(rule);
-                                            },
-                                        );
-                                        ui.allocate_ui_with_layout(
-                                            Vec2::new(34.0, 24.0),
-                                            egui::Layout::right_to_left(egui::Align::Center),
-                                            |ui| {
-                                                if compact_pill_button(ui, pal, "×", false).clicked() {
-                                                    rm_idx = Some(i);
+                                                if vector_checkbox_row(ui, pal, &mut checked, &short) {
+                                                    if checked {
+                                                        self.selected_exclusions.insert(rule.clone());
+                                                    } else {
+                                                        self.selected_exclusions.remove(rule);
+                                                    }
                                                 }
                                             },
-                                        );
+                                        )
+                                        .response
+                                        .on_hover_text(rule);
                                     });
                                 }
                             });
-                            if let Some(i) = rm_idx {
-                                self.settings.global_exclusions.remove(i);
-                                let _ = self.settings.save();
-                            }
                         }
                     });
 
@@ -2492,7 +2667,17 @@ impl WCleanerApp {
                         ui.add_space(8.0);
 
                         ui.horizontal_wrapped(|ui| {
-                            if action_pill_button(ui, pal, VecIcon::Export, pal.accent, s.settings_export, false, false, true).clicked() {
+                            if action_pill_button(
+                                ui,
+                                pal,
+                                Some((VecIcon::Export, pal.accent)),
+                                s.settings_export,
+                                false,
+                                false,
+                                true,
+                            )
+                            .clicked()
+                            {
                                 if let Some(p) = rfd::FileDialog::new()
                                     .set_file_name("wcleaner-settings.json")
                                     .save_file()
@@ -2500,7 +2685,17 @@ impl WCleanerApp {
                                     let _ = self.settings.export_to(&p);
                                 }
                             }
-                            if action_pill_button(ui, pal, VecIcon::Import, pal.accent, s.settings_import, false, false, true).clicked() {
+                            if action_pill_button(
+                                ui,
+                                pal,
+                                Some((VecIcon::Import, pal.accent)),
+                                s.settings_import,
+                                false,
+                                false,
+                                true,
+                            )
+                            .clicked()
+                            {
                                 if let Some(p) = rfd::FileDialog::new()
                                     .add_filter("JSON", &["json"])
                                     .pick_file()
@@ -2570,8 +2765,7 @@ impl WCleanerApp {
                     if action_pill_button(
                         ui,
                         pal,
-                        VecIcon::Trash,
-                        pal.red,
+                        Some((VecIcon::Trash, pal.red)),
                         s.dup_confirm_perm_ok,
                         false,
                         true,
@@ -2608,7 +2802,8 @@ impl eframe::App for WCleanerApp {
         }
 
         let pal = Palette::for_ctx(ctx);
-        self.render_top_bar(ctx, pal);
+        handle_frameless_resize(ctx);
+        self.render_merged_titlebar(ctx, pal);
         self.render_bottom_bar(ctx, pal);
 
         egui::CentralPanel::default()
@@ -2618,7 +2813,6 @@ impl eframe::App for WCleanerApp {
                     self.render_summary_header(ui, pal);
                 }
 
-                // Clean wrapping toast banner (never clipped on right edge)
                 if let Some((msg, kind)) = self.toast.clone() {
                     let accent = match kind {
                         ToastKind::Info => pal.accent,
@@ -2687,6 +2881,47 @@ impl eframe::App for WCleanerApp {
                 self.source_modal = None;
             }
         }
+
+        // Crisp 1px outer frame border for the frameless window
+        let screen = ctx.screen_rect();
+        ctx.layer_painter(egui::LayerId::new(
+            egui::Order::Foreground,
+            egui::Id::new("window_border"),
+        ))
+        .rect_stroke(screen, Rounding::ZERO, Stroke::new(1.0_f32, pal.border));
+    }
+}
+
+// --- Frameless Window Edge Resize Support ------------------------------------
+
+fn handle_frameless_resize(ctx: &egui::Context) {
+    let screen = ctx.screen_rect();
+    let edge = 5.0;
+    let Some(pos) = ctx.input(|i| i.pointer.hover_pos()) else {
+        return;
+    };
+    let left = pos.x <= screen.left() + edge;
+    let right = pos.x >= screen.right() - edge;
+    let top = pos.y <= screen.top() + edge;
+    let bottom = pos.y >= screen.bottom() - edge;
+
+    let dir = match (left, right, top, bottom) {
+        (true, _, true, _) => Some((egui::ResizeDirection::NorthWest, egui::CursorIcon::ResizeNwSe)),
+        (_, true, true, _) => Some((egui::ResizeDirection::NorthEast, egui::CursorIcon::ResizeNeSw)),
+        (true, _, _, true) => Some((egui::ResizeDirection::SouthWest, egui::CursorIcon::ResizeNeSw)),
+        (_, true, _, true) => Some((egui::ResizeDirection::SouthEast, egui::CursorIcon::ResizeNwSe)),
+        (true, _, _, _) => Some((egui::ResizeDirection::West, egui::CursorIcon::ResizeHorizontal)),
+        (_, true, _, _) => Some((egui::ResizeDirection::East, egui::CursorIcon::ResizeHorizontal)),
+        (_, _, true, _) => Some((egui::ResizeDirection::North, egui::CursorIcon::ResizeVertical)),
+        (_, _, _, true) => Some((egui::ResizeDirection::South, egui::CursorIcon::ResizeVertical)),
+        _ => None,
+    };
+
+    if let Some((resize_dir, cursor)) = dir {
+        ctx.set_cursor_icon(cursor);
+        if ctx.input(|i| i.pointer.primary_pressed()) {
+            ctx.send_viewport_cmd(ViewportCommand::BeginResize(resize_dir));
+        }
     }
 }
 
@@ -2730,36 +2965,52 @@ fn render_flat_row(
 
     let inner = Rect::from_min_max(
         Pos2::new(rect.left() + 14.0, rect.top()),
-        Pos2::new((rect.right() - 20.0).max(rect.left() + 40.0), rect.bottom()),
+        Pos2::new((rect.right() - 20.0).max(rect.left() + 60.0), rect.bottom()),
     );
-    let mut child = ui.new_child(
+
+    let right_reserve = 175.0_f32.min(inner.width() * 0.42);
+    let left_rect = Rect::from_min_max(
+        inner.left_top(),
+        Pos2::new((inner.right() - right_reserve - 6.0).max(inner.left() + 60.0), inner.bottom()),
+    );
+    let right_rect = Rect::from_min_max(
+        Pos2::new(inner.right() - right_reserve, inner.top()),
+        inner.right_bottom(),
+    );
+
+    let mut left_ui = ui.new_child(
         egui::UiBuilder::new()
-            .max_rect(inner)
+            .max_rect(left_rect)
             .layout(egui::Layout::left_to_right(egui::Align::Center)),
     );
-    child.spacing_mut().item_spacing.x = 9.0;
-
+    left_ui.spacing_mut().item_spacing.x = 9.0;
     if show_checkbox {
-        draw_vector_checkbox(&mut child, pal, selected);
+        draw_vector_checkbox(&mut left_ui, pal, selected);
     }
-    draw_square_tag(&mut child, tag_code, tag_color);
-    child.label(
-        egui::RichText::new(title)
-            .size(13.2)
-            .strong()
-            .color(pal.text_primary),
+    draw_square_tag(&mut left_ui, tag_code, tag_color);
+    left_ui.add(
+        egui::Label::new(
+            egui::RichText::new(title)
+                .size(13.2)
+                .strong()
+                .color(pal.text_primary),
+        )
+        .truncate(),
     );
 
-    child.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-        ui.label(
-            egui::RichText::new(right_metric)
-                .size(12.8)
-                .strong()
-                .color(metric_color),
-        );
-        ui.add_space(6.0);
-        draw_subtle_tag(ui, pal, subtle_pill);
-    });
+    let mut right_ui = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(right_rect)
+            .layout(egui::Layout::right_to_left(egui::Align::Center)),
+    );
+    right_ui.label(
+        egui::RichText::new(right_metric)
+            .size(12.8)
+            .strong()
+            .color(metric_color),
+    );
+    right_ui.add_space(6.0);
+    draw_subtle_tag(&mut right_ui, pal, subtle_pill);
 
     resp
 }
@@ -2772,14 +3023,24 @@ fn draw_hairline(ui: &mut egui::Ui, pal: Palette) {
     );
 }
 
+/// Centered empty-state hint with generous horizontal padding so text never hugs window edges.
 fn render_empty_state(ui: &mut egui::Ui, pal: Palette, text: &str) {
-    ui.add_space(48.0);
-    ui.vertical_centered(|ui| {
-        ui.label(egui::RichText::new(text).color(pal.text_muted).size(13.2));
-    });
+    egui::Frame::none()
+        .inner_margin(Margin::symmetric(38.0, 52.0))
+        .show(ui, |ui| {
+            ui.vertical_centered(|ui| {
+                ui.add(
+                    egui::Label::new(
+                        egui::RichText::new(text)
+                            .color(pal.text_muted)
+                            .size(13.2),
+                    )
+                    .wrap(),
+                );
+            });
+        });
 }
 
-/// Truncates a long file path in the middle while keeping drive prefix and filename readable.
 fn truncate_middle(s: &str, max_chars: usize) -> String {
     let chars: Vec<char> = s.chars().collect();
     if chars.len() <= max_chars || max_chars < 10 {
@@ -2845,6 +3106,7 @@ fn main() -> eframe::Result<()> {
     let native_options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("WCleaner")
+            .with_decorations(false)
             .with_icon(Arc::new(build_app_icon()))
             .with_inner_size([560.0, 780.0])
             .with_min_inner_size([480.0, 620.0]),
