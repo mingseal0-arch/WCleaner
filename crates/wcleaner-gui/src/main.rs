@@ -2692,7 +2692,7 @@ impl WCleanerApp {
                         RegIssueKind::InvalidStartup => pal.orange,
                         RegIssueKind::InvalidAppPaths => pal.purple,
                         RegIssueKind::InvalidMuiCache => pal.accent,
-                        RegIssueKind::InvalidCompat => pal.teal,
+                        RegIssueKind::InvalidCompat => Color32::from_rgb(13, 148, 136),
                         RegIssueKind::InvalidSharedDll => Color32::from_rgb(217, 119, 6),
                         RegIssueKind::HistoryMru => pal.text_muted,
                     };
