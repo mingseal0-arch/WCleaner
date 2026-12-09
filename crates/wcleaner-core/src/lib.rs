@@ -6,6 +6,7 @@ pub mod i18n;
 pub mod models;
 pub mod parser;
 pub mod path_expander;
+pub mod process_guard;
 pub mod reg_cleaner;
 pub mod registry;
 pub mod scanner;

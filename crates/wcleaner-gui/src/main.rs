@@ -25,6 +25,9 @@ use wcleaner_core::duplicates::{
 use wcleaner_core::i18n::{strings, Lang};
 use wcleaner_core::models::{format_bytes, CleanerEntry, ScanResult};
 use wcleaner_core::parser::Winapp2Parser;
+use wcleaner_core::process_guard::{
+    close_locking_apps, detect_running_locking_apps, LockingApp,
+};
 use wcleaner_core::reg_cleaner::{
     clean_registry_issues, scan_registry_issues, RegCleanSummary, RegIssue, RegIssueKind,
 };
@@ -104,6 +107,10 @@ enum ToastKind {
 enum ConfirmAction {
     PermanentDeleteDuplicates(Vec<PathBuf>, u64),
     PermanentDeleteAiCache(Vec<AiCacheItem>, u64),
+    CloseLockingApps {
+        apps: Vec<LockingApp>,
+        scans: Vec<ScanResult>,
+    },
 }
 
 enum WorkerEvent {
@@ -116,6 +123,8 @@ enum WorkerEvent {
         freed_bytes: u64,
         deleted_items: usize,
         skipped_files: usize,
+        skipped_entries: Vec<(String, usize)>,
+        closed_apps: usize,
     },
     DuplicatesScanned(Vec<DuplicateGroup>),
     DuplicatesDeleted {
@@ -169,6 +178,7 @@ struct WCleanerApp {
     dup_groups: Vec<DuplicateGroup>,
     dup_selected: HashSet<PathBuf>,
     expanded_dup_group: Option<String>,
+    dup_path_input: String,
 
     // AI & Build Cache state
     ai_filter: AiFilter,
@@ -176,6 +186,7 @@ struct WCleanerApp {
     ai_items: Vec<AiCacheItem>,
     ai_selected: HashSet<String>,
     ai_scanned_once: bool,
+    ai_path_input: String,
 
     // Registry Cleaner state
     reg_filter: RegFilter,
@@ -202,6 +213,7 @@ struct WCleanerApp {
     confirm_modal: Option<ConfirmAction>,
 
     // Async worker state
+    egui_ctx: egui::Context,
     busy: bool,
     toast: Option<(String, ToastKind)>,
     cancel_flag: Arc<AtomicBool>,
@@ -239,11 +251,13 @@ impl WCleanerApp {
             dup_groups: Vec::new(),
             dup_selected: HashSet::new(),
             expanded_dup_group: None,
+            dup_path_input: String::new(),
             ai_filter: AiFilter::All,
             ai_project_roots: Vec::new(),
             ai_items: Vec::new(),
             ai_selected: HashSet::new(),
             ai_scanned_once: false,
+            ai_path_input: String::new(),
             reg_filter: RegFilter::All,
             reg_issues: Vec::new(),
             reg_selected: HashSet::new(),
@@ -258,6 +272,7 @@ impl WCleanerApp {
             new_exclusion_input: String::new(),
             selected_exclusions: HashSet::new(),
             confirm_modal: None,
+            egui_ctx: cc.egui_ctx.clone(),
             busy: false,
             toast: None,
             cancel_flag: Arc::new(AtomicBool::new(false)),
@@ -296,10 +311,12 @@ impl WCleanerApp {
         }
         .to_string();
         let (tx, rx) = mpsc::channel();
+        let ctx = self.egui_ctx.clone();
         self.folder_rx = Some((target, rx));
         std::thread::spawn(move || {
             let picked = rfd::FileDialog::new().set_title(&title).pick_folder();
             let _ = tx.send(picked);
+            ctx.request_repaint();
         });
     }
 
@@ -309,6 +326,7 @@ impl WCleanerApp {
 
         let settings = self.settings.clone();
         let (tx, rx) = mpsc::channel();
+        let ctx = self.egui_ctx.clone();
         self.rx = Some(rx);
 
         std::thread::spawn(move || {
@@ -362,6 +380,7 @@ impl WCleanerApp {
                 detected,
                 total_parsed,
             });
+            ctx.request_repaint();
         });
     }
 
@@ -402,6 +421,7 @@ impl WCleanerApp {
         let exclusions = self.settings.parsed_exclusions();
         let cancel = self.cancel_flag.clone();
         let (tx, rx) = mpsc::channel();
+        let ctx = self.egui_ctx.clone();
         self.rx = Some(rx);
 
         std::thread::spawn(move || {
@@ -409,6 +429,7 @@ impl WCleanerApp {
             let mut results = svc.scan_entries(&picked, &cancel);
             results.sort_by(|a, b| b.total_bytes.cmp(&a.total_bytes));
             let _ = tx.send(WorkerEvent::ScanFinished(results));
+            ctx.request_repaint();
         });
     }
 
@@ -449,6 +470,24 @@ impl WCleanerApp {
             return;
         }
 
+        // Detect running apps that lock targeted caches (Chrome, Edge, WeChat, etc.)
+        let locking = detect_running_locking_apps(&scans);
+        if !locking.is_empty() {
+            self.confirm_modal = Some(ConfirmAction::CloseLockingApps {
+                apps: locking,
+                scans,
+            });
+            return;
+        }
+
+        self.start_clean_with_scans(scans, None);
+    }
+
+    fn start_clean_with_scans(
+        &mut self,
+        scans: Vec<ScanResult>,
+        apps_to_close: Option<Vec<LockingApp>>,
+    ) {
         self.busy = true;
         self.cancel_flag.store(true, Ordering::Relaxed);
         self.cancel_flag = Arc::new(AtomicBool::new(false));
@@ -457,9 +496,15 @@ impl WCleanerApp {
         let exclusions = self.settings.parsed_exclusions();
         let cancel = self.cancel_flag.clone();
         let (tx, rx) = mpsc::channel();
+        let ctx = self.egui_ctx.clone();
         self.rx = Some(rx);
 
         std::thread::spawn(move || {
+            let closed_apps = if let Some(apps) = apps_to_close {
+                close_locking_apps(&apps)
+            } else {
+                0
+            };
             let svc = CleaningService::new(exclusions);
             let cleaned = svc.clean_scan_results(&scans, &entries, &cancel);
             let freed_bytes = cleaned.iter().map(|c| c.freed_bytes).sum();
@@ -468,11 +513,20 @@ impl WCleanerApp {
                 .map(|c| c.deleted_files + c.deleted_reg_keys)
                 .sum();
             let skipped_files = cleaned.iter().map(|c| c.skipped_files).sum();
+            let mut skipped_entries: Vec<(String, usize)> = cleaned
+                .iter()
+                .filter(|c| c.skipped_files > 0)
+                .map(|c| (c.entry_name.clone(), c.skipped_files))
+                .collect();
+            skipped_entries.sort_by(|a, b| b.1.cmp(&a.1));
             let _ = tx.send(WorkerEvent::CleanFinished {
                 freed_bytes,
                 deleted_items,
                 skipped_files,
+                skipped_entries,
+                closed_apps,
             });
+            ctx.request_repaint();
         });
     }
 
@@ -497,11 +551,13 @@ impl WCleanerApp {
         let opts = self.dup_options.clone();
         let cancel = self.cancel_flag.clone();
         let (tx, rx) = mpsc::channel();
+        let ctx = self.egui_ctx.clone();
         self.rx = Some(rx);
 
         std::thread::spawn(move || {
             let groups = scan_duplicates(&opts, &cancel);
             let _ = tx.send(WorkerEvent::DuplicatesScanned(groups));
+            ctx.request_repaint();
         });
     }
 
@@ -515,6 +571,7 @@ impl WCleanerApp {
         }
         self.busy = true;
         let (tx, rx) = mpsc::channel();
+        let ctx = self.egui_ctx.clone();
         self.rx = Some(rx);
 
         std::thread::spawn(move || {
@@ -533,6 +590,7 @@ impl WCleanerApp {
                 deleted_paths,
                 mode,
             });
+            ctx.request_repaint();
         });
     }
 
@@ -548,11 +606,13 @@ impl WCleanerApp {
         let roots = self.ai_project_roots.clone();
         let cancel = self.cancel_flag.clone();
         let (tx, rx) = mpsc::channel();
+        let ctx = self.egui_ctx.clone();
         self.rx = Some(rx);
 
         std::thread::spawn(move || {
             let items = scan_ai_and_build_caches(&roots, &cancel);
             let _ = tx.send(WorkerEvent::AiCacheScanned(items));
+            ctx.request_repaint();
         });
     }
 
@@ -566,6 +626,7 @@ impl WCleanerApp {
         }
         self.busy = true;
         let (tx, rx) = mpsc::channel();
+        let ctx = self.egui_ctx.clone();
         self.rx = Some(rx);
 
         std::thread::spawn(move || {
@@ -585,6 +646,7 @@ impl WCleanerApp {
                 cleaned_ids,
                 mode,
             });
+            ctx.request_repaint();
         });
     }
 
@@ -595,6 +657,7 @@ impl WCleanerApp {
         }
         let rules = self.tweak_db.rules.clone();
         let (tx, rx) = mpsc::channel();
+        let ctx = self.egui_ctx.clone();
         self.rx = Some(rx);
 
         std::thread::spawn(move || {
@@ -603,6 +666,7 @@ impl WCleanerApp {
                 .map(|r| (r.id.clone(), TweakDatabase::check_state(r)))
                 .collect();
             let _ = tx.send(WorkerEvent::TweaksChecked { states, silent });
+            ctx.request_repaint();
         });
     }
 
@@ -624,6 +688,7 @@ impl WCleanerApp {
 
         self.busy = true;
         let (tx, rx) = mpsc::channel();
+        let ctx = self.egui_ctx.clone();
         self.rx = Some(rx);
 
         std::thread::spawn(move || {
@@ -662,6 +727,7 @@ impl WCleanerApp {
                 needs_explorer,
                 needs_reboot,
             });
+            ctx.request_repaint();
         });
     }
 
@@ -673,11 +739,13 @@ impl WCleanerApp {
         self.cancel_flag = Arc::new(AtomicBool::new(false));
         let cancel = self.cancel_flag.clone();
         let (tx, rx) = mpsc::channel();
+        let ctx = self.egui_ctx.clone();
         self.rx = Some(rx);
 
         std::thread::spawn(move || {
             let issues = scan_registry_issues(&cancel);
             let _ = tx.send(WorkerEvent::RegistryScanned(issues));
+            ctx.request_repaint();
         });
     }
 
@@ -704,6 +772,7 @@ impl WCleanerApp {
         self.busy = true;
         self.toast = None;
         let (tx, rx) = mpsc::channel();
+        let ctx = self.egui_ctx.clone();
         self.rx = Some(rx);
 
         std::thread::spawn(move || {
@@ -712,6 +781,7 @@ impl WCleanerApp {
                 summary,
                 cleaned_ids,
             });
+            ctx.request_repaint();
         });
     }
 
@@ -838,29 +908,55 @@ impl WCleanerApp {
                     freed_bytes,
                     deleted_items,
                     skipped_files,
+                    skipped_entries,
+                    closed_apps,
                 } => {
                     self.scan_results.clear();
                     self.scan_selected_files.clear();
                     self.expanded_scan_entry = None;
+                    self.cleaner_filter = CleanerFilter::DefaultClean;
                     self.settings.record_clean(freed_bytes, deleted_items);
+                    let closed_note = if closed_apps > 0 {
+                        if lang == Lang::ZhCn {
+                            format!("（已关闭 {} 个占用程序）", closed_apps)
+                        } else {
+                            format!(" (closed {} app(s))", closed_apps)
+                        }
+                    } else {
+                        String::new()
+                    };
                     let msg = if lang == Lang::ZhCn {
                         if skipped_files > 0 {
+                            let top: Vec<String> = skipped_entries
+                                .iter()
+                                .take(3)
+                                .map(|(n, c)| format!("{} ({})", n, c))
+                                .collect();
+                            let detail = if top.is_empty() {
+                                String::new()
+                            } else {
+                                format!("：{}", top.join("、"))
+                            };
                             format!(
-                                "清理完成：删除 {} 项，释放 {}（跳过 {} 个被占用或需管理员权限的文件，关闭浏览器或以管理员身份运行可继续清理）",
+                                "清理完成{}：删除 {} 项，释放 {}（跳过 {} 个系统或运行中进程占用的文件{}）",
+                                closed_note,
                                 deleted_items,
                                 format_bytes(freed_bytes),
-                                skipped_files
+                                skipped_files,
+                                detail
                             )
                         } else {
                             format!(
-                                "清理完成：成功删除 {} 项，共释放 {}",
+                                "清理完成{}：成功删除 {} 项，共释放 {}",
+                                closed_note,
                                 deleted_items,
                                 format_bytes(freed_bytes)
                             )
                         }
                     } else {
                         format!(
-                            "Cleaned {} items · Freed {} ({} skipped)",
+                            "Cleaned{} {} items · Freed {} ({} locked/skipped)",
+                            closed_note,
                             deleted_items,
                             format_bytes(freed_bytes),
                             skipped_files
@@ -1624,6 +1720,7 @@ impl WCleanerApp {
                                     if resp.clicked() {
                                         if self.tab != t {
                                             self.toast = None;
+                                            self.search_query.clear();
                                         }
                                         self.tab = t;
                                         self.last_main_tab = t;
@@ -2162,6 +2259,50 @@ impl WCleanerApp {
                 });
 
                 ui.add_space(5.0);
+                ui.horizontal(|ui| {
+                    let input_w = (ui.available_width() - 68.0).max(140.0);
+                    let resp = ui.add(
+                        egui::TextEdit::singleline(&mut self.dup_path_input)
+                            .desired_width(input_w)
+                            .hint_text(if lang == Lang::ZhCn {
+                                "也可直接粘贴目录路径（如 D:\\Downloads）..."
+                            } else {
+                                "Or paste folder path directly..."
+                            }),
+                    );
+                    let enter = resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                    if compact_pill_button(
+                        ui,
+                        pal,
+                        if lang == Lang::ZhCn { "+ 添加" } else { "+ Add" },
+                        false,
+                    )
+                    .clicked()
+                        || enter
+                    {
+                        let raw = self.dup_path_input.trim().trim_matches('"');
+                        if !raw.is_empty() {
+                            let p = PathBuf::from(raw);
+                            if p.is_dir() {
+                                if !self.dup_options.roots.contains(&p) {
+                                    self.dup_options.roots.push(p);
+                                }
+                                self.dup_path_input.clear();
+                            } else {
+                                self.toast = Some((
+                                    if lang == Lang::ZhCn {
+                                        format!("目录不存在：{}", raw)
+                                    } else {
+                                        format!("Folder not found: {}", raw)
+                                    },
+                                    ToastKind::Warning,
+                                ));
+                            }
+                        }
+                    }
+                });
+
+                ui.add_space(5.0);
                 ui.horizontal_wrapped(|ui| {
                     for (label, dir) in [
                         (s.dup_preset_downloads, dirs::download_dir()),
@@ -2420,6 +2561,53 @@ impl WCleanerApp {
                             picked_items,
                             picked_bytes,
                         ));
+                    }
+                });
+
+                ui.add_space(5.0);
+                ui.horizontal(|ui| {
+                    let input_w = (ui.available_width() - 68.0).max(140.0);
+                    let resp = ui.add(
+                        egui::TextEdit::singleline(&mut self.ai_path_input)
+                            .desired_width(input_w)
+                            .hint_text(if lang == Lang::ZhCn {
+                                "也可直接粘贴项目目录路径（如 D:\\Projects）..."
+                            } else {
+                                "Or paste project directory path..."
+                            }),
+                    );
+                    let enter = resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                    if compact_pill_button(
+                        ui,
+                        pal,
+                        if lang == Lang::ZhCn { "+ 添加" } else { "+ Add" },
+                        false,
+                    )
+                    .clicked()
+                        || enter
+                    {
+                        let raw = self.ai_path_input.trim().trim_matches('"');
+                        if !raw.is_empty() {
+                            let p = PathBuf::from(raw);
+                            if p.is_dir() {
+                                if !self.ai_project_roots.contains(&p) {
+                                    self.ai_project_roots.push(p);
+                                    if !self.busy {
+                                        self.start_scan_ai_cache();
+                                    }
+                                }
+                                self.ai_path_input.clear();
+                            } else {
+                                self.toast = Some((
+                                    if lang == Lang::ZhCn {
+                                        format!("目录不存在：{}", raw)
+                                    } else {
+                                        format!("Folder not found: {}", raw)
+                                    },
+                                    ToastKind::Warning,
+                                ));
+                            }
+                        }
                     }
                 });
 
@@ -3435,9 +3623,103 @@ impl WCleanerApp {
         };
         let lang = self.settings.language;
         let s = strings(lang);
+
+        if let ConfirmAction::CloseLockingApps { apps, scans } = action {
+            let mut open = true;
+            let title = if lang == Lang::ZhCn {
+                "检测到正在运行的占用程序"
+            } else {
+                "Running Apps Locking Caches"
+            };
+            egui::Window::new(title)
+                .open(&mut open)
+                .collapsible(false)
+                .resizable(false)
+                .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+                .show(ctx, |ui| {
+                    ui.set_min_width(360.0);
+                    ui.add(
+                        egui::Label::new(
+                            egui::RichText::new(if lang == Lang::ZhCn {
+                                "以下程序正在运行，其缓存文件正被系统锁定（即使以管理员运行也无法直接删除）："
+                            } else {
+                                "The following running apps are locking cache files (even with Administrator rights):"
+                            })
+                            .color(pal.text_secondary),
+                        )
+                        .wrap(),
+                    );
+                    ui.add_space(8.0);
+                    egui::Frame::none()
+                        .fill(pal.bg_surface)
+                        .stroke(Stroke::new(1.0_f32, pal.border))
+                        .rounding(Rounding::same(8.0))
+                        .inner_margin(Margin::symmetric(10.0, 8.0))
+                        .show(ui, |ui| {
+                            ui.set_min_width(336.0);
+                            for app in &apps {
+                                ui.label(
+                                    egui::RichText::new(format!(
+                                        "• {} ({})",
+                                        app.display_name(lang),
+                                        app.process_name
+                                    ))
+                                    .strong()
+                                    .color(pal.text_primary),
+                                );
+                            }
+                        });
+                    ui.add_space(12.0);
+                    ui.horizontal(|ui| {
+                        if primary_cta_button(
+                            ui,
+                            pal,
+                            None,
+                            if lang == Lang::ZhCn {
+                                "关闭以上程序并清理"
+                            } else {
+                                "Close Apps & Clean"
+                            },
+                            true,
+                        )
+                        .clicked()
+                        {
+                            self.confirm_modal = None;
+                            self.start_clean_with_scans(scans.clone(), Some(apps.clone()));
+                        }
+                        if action_pill_button(
+                            ui,
+                            pal,
+                            None,
+                            if lang == Lang::ZhCn {
+                                "直接清理"
+                            } else {
+                                "Clean Anyway"
+                            },
+                            false,
+                            false,
+                            true,
+                        )
+                        .clicked()
+                        {
+                            self.confirm_modal = None;
+                            self.start_clean_with_scans(scans.clone(), None);
+                        }
+                        if compact_pill_button(ui, pal, s.btn_cancel, false).clicked() {
+                            self.confirm_modal = None;
+                        }
+                    });
+                });
+            if !open {
+                self.confirm_modal = None;
+            }
+            return;
+        }
+
         let (count, bytes) = match &action {
             ConfirmAction::PermanentDeleteDuplicates(p, b) => (p.len(), *b),
             ConfirmAction::PermanentDeleteAiCache(i, b) => (i.len(), *b),
+            ConfirmAction::CloseLockingApps { .. } => unreachable!(),
         };
 
         let mut open = true;
@@ -3482,6 +3764,7 @@ impl WCleanerApp {
                             ConfirmAction::PermanentDeleteAiCache(items, _) => {
                                 self.start_clean_ai_cache(items, DeleteMode::Permanent);
                             }
+                            ConfirmAction::CloseLockingApps { .. } => {}
                         }
                         self.confirm_modal = None;
                     }
