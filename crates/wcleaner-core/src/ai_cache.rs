@@ -1,4 +1,4 @@
-use crate::duplicates::{delete_paths, path_size, DeleteMode, DeleteSummary};
+use crate::duplicates::{delete_paths, path_size_cancellable, DeleteMode, DeleteSummary};
 use crate::i18n::Lang;
 use crate::path_expander::PathExpander;
 use rayon::prelude::*;
@@ -428,7 +428,7 @@ pub fn scan_ai_and_build_caches(
                     if !p.exists() {
                         continue;
                     }
-                    let size = path_size(&p);
+                    let size = path_size_cancellable(&p, cancel, 12);
                     if size == 0 {
                         continue;
                     }
@@ -559,7 +559,7 @@ fn scan_project_dir(
 
             // Detect known build / compilation cache directories
             if let Some((zh, en, default_sel)) = classify_build_cache_dir(&path, &lower) {
-                let size = path_size(&path);
+                let size = path_size_cancellable(&path, cancel, 12);
                 if size > 0 {
                     out.push(AiCacheItem {
                         id: format!("build:{}", path.to_string_lossy().to_ascii_lowercase()),
@@ -581,7 +581,7 @@ fn scan_project_dir(
             if lower == "node_modules" {
                 let nm_cache = path.join(".cache");
                 if nm_cache.is_dir() {
-                    let size = path_size(&nm_cache);
+                    let size = path_size_cancellable(&nm_cache, cancel, 12);
                     if size > 0 {
                         out.push(AiCacheItem {
                             id: format!(

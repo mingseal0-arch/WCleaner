@@ -88,6 +88,12 @@ enum TweakFilter {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FolderPickTarget {
+    Duplicates,
+    AiProject,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ToastKind {
     Info,
     Success,
@@ -200,6 +206,7 @@ struct WCleanerApp {
     toast: Option<(String, ToastKind)>,
     cancel_flag: Arc<AtomicBool>,
     rx: Option<Receiver<WorkerEvent>>,
+    folder_rx: Option<(FolderPickTarget, Receiver<Option<PathBuf>>)>,
 }
 
 impl WCleanerApp {
@@ -255,6 +262,7 @@ impl WCleanerApp {
             toast: None,
             cancel_flag: Arc::new(AtomicBool::new(false)),
             rx: None,
+            folder_rx: None,
         };
 
         app.start_load_entries();
@@ -262,6 +270,38 @@ impl WCleanerApp {
     }
 
     // --- Background Workers --------------------------------------------------
+
+    fn cancel_current_task(&mut self) {
+        self.cancel_flag.store(true, Ordering::Relaxed);
+        self.cancel_flag = Arc::new(AtomicBool::new(false));
+        self.rx = None;
+        self.busy = false;
+        let msg = if self.settings.language == Lang::ZhCn {
+            "已取消当前任务".to_string()
+        } else {
+            "Task cancelled.".to_string()
+        };
+        self.toast = Some((msg, ToastKind::Info));
+    }
+
+    fn pick_folder_async(&mut self, target: FolderPickTarget) {
+        if self.folder_rx.is_some() {
+            return;
+        }
+        let title = match (self.settings.language, target) {
+            (Lang::ZhCn, FolderPickTarget::Duplicates) => "选择重复文件扫描目录",
+            (Lang::ZhCn, FolderPickTarget::AiProject) => "选择代码项目目录",
+            (Lang::EnUs, FolderPickTarget::Duplicates) => "Select Folder to Scan for Duplicates",
+            (Lang::EnUs, FolderPickTarget::AiProject) => "Select Project Directory",
+        }
+        .to_string();
+        let (tx, rx) = mpsc::channel();
+        self.folder_rx = Some((target, rx));
+        std::thread::spawn(move || {
+            let picked = rfd::FileDialog::new().set_title(&title).pick_folder();
+            let _ = tx.send(picked);
+        });
+    }
 
     fn start_load_entries(&mut self) {
         self.busy = true;
@@ -356,7 +396,8 @@ impl WCleanerApp {
         self.scan_selected_files.clear();
         self.expanded_scan_entry = None;
         self.toast = None;
-        self.cancel_flag.store(false, Ordering::Relaxed);
+        self.cancel_flag.store(true, Ordering::Relaxed);
+        self.cancel_flag = Arc::new(AtomicBool::new(false));
 
         let exclusions = self.settings.parsed_exclusions();
         let cancel = self.cancel_flag.clone();
@@ -409,7 +450,8 @@ impl WCleanerApp {
         }
 
         self.busy = true;
-        self.cancel_flag.store(false, Ordering::Relaxed);
+        self.cancel_flag.store(true, Ordering::Relaxed);
+        self.cancel_flag = Arc::new(AtomicBool::new(false));
 
         let entries = self.entries.clone();
         let exclusions = self.settings.parsed_exclusions();
@@ -449,7 +491,8 @@ impl WCleanerApp {
         self.dup_groups.clear();
         self.dup_selected.clear();
         self.expanded_dup_group = None;
-        self.cancel_flag.store(false, Ordering::Relaxed);
+        self.cancel_flag.store(true, Ordering::Relaxed);
+        self.cancel_flag = Arc::new(AtomicBool::new(false));
 
         let opts = self.dup_options.clone();
         let cancel = self.cancel_flag.clone();
@@ -499,7 +542,8 @@ impl WCleanerApp {
         self.toast = None;
         self.ai_items.clear();
         self.ai_selected.clear();
-        self.cancel_flag.store(false, Ordering::Relaxed);
+        self.cancel_flag.store(true, Ordering::Relaxed);
+        self.cancel_flag = Arc::new(AtomicBool::new(false));
 
         let roots = self.ai_project_roots.clone();
         let cancel = self.cancel_flag.clone();
@@ -616,7 +660,8 @@ impl WCleanerApp {
         self.busy = true;
         self.reg_scanned_once = true;
         self.toast = None;
-        self.cancel_flag.store(false, Ordering::Relaxed);
+        self.cancel_flag.store(true, Ordering::Relaxed);
+        self.cancel_flag = Arc::new(AtomicBool::new(false));
         let cancel = self.cancel_flag.clone();
         let (tx, rx) = mpsc::channel();
         self.rx = Some(rx);
@@ -662,8 +707,71 @@ impl WCleanerApp {
     }
 
     fn poll_worker(&mut self) {
+        // 1. Poll async folder picker
+        if let Some((target, rx)) = &self.folder_rx {
+            let target = *target;
+            match rx.try_recv() {
+                Ok(Some(dir)) => {
+                    self.folder_rx = None;
+                    let lang = self.settings.language;
+                    match target {
+                        FolderPickTarget::Duplicates => {
+                            if !self.dup_options.roots.contains(&dir) {
+                                self.dup_options.roots.push(dir.clone());
+                                self.toast = Some((
+                                    if lang == Lang::ZhCn {
+                                        format!("已添加扫描目录：{}", dir.display())
+                                    } else {
+                                        format!("Added folder: {}", dir.display())
+                                    },
+                                    ToastKind::Info,
+                                ));
+                            }
+                        }
+                        FolderPickTarget::AiProject => {
+                            if !self.ai_project_roots.contains(&dir) {
+                                self.ai_project_roots.push(dir.clone());
+                                if !self.busy {
+                                    self.start_scan_ai_cache();
+                                } else {
+                                    self.toast = Some((
+                                        if lang == Lang::ZhCn {
+                                            format!("已添加项目目录：{}", dir.display())
+                                        } else {
+                                            format!("Added project folder: {}", dir.display())
+                                        },
+                                        ToastKind::Info,
+                                    ));
+                                }
+                            }
+                        }
+                    }
+                }
+                Ok(None) | Err(mpsc::TryRecvError::Disconnected) => {
+                    self.folder_rx = None;
+                }
+                Err(mpsc::TryRecvError::Empty) => {}
+            }
+        }
+
+        // 2. Poll background scan/clean worker
         let Some(rx) = &self.rx else { return };
-        if let Ok(ev) = rx.try_recv() {
+        let ev = match rx.try_recv() {
+            Ok(ev) => ev,
+            Err(mpsc::TryRecvError::Empty) => return,
+            Err(mpsc::TryRecvError::Disconnected) => {
+                self.busy = false;
+                self.rx = None;
+                let msg = if self.settings.language == Lang::ZhCn {
+                    "后台任务意外中断，已自动恢复就绪状态".to_string()
+                } else {
+                    "Background task interrupted; ready again.".to_string()
+                };
+                self.toast = Some((msg, ToastKind::Warning));
+                return;
+            }
+        };
+        {
             self.busy = false;
             self.rx = None;
             let lang = self.settings.language;
@@ -1406,7 +1514,7 @@ impl WCleanerApp {
                             )
                             .clicked()
                             {
-                                self.cancel_flag.store(true, Ordering::Relaxed);
+                                self.cancel_current_task();
                             }
                         } else if primary_cta_button(ui, pal, cta_icon, &cta_label, true).clicked() {
                             match cta_action {
@@ -1970,15 +2078,25 @@ impl WCleanerApp {
                         if lang == Lang::ZhCn { "+ 目录" } else { "+ Folder" },
                         false,
                         false,
+                        self.folder_rx.is_none(),
+                    )
+                    .clicked()
+                    {
+                        self.pick_folder_async(FolderPickTarget::Duplicates);
+                    }
+
+                    if action_pill_button(
+                        ui,
+                        pal,
+                        None,
+                        if lang == Lang::ZhCn { "开始查找" } else { "Scan" },
+                        true,
+                        false,
                         !self.busy,
                     )
                     .clicked()
                     {
-                        if let Some(dir) = rfd::FileDialog::new().pick_folder() {
-                            if !self.dup_options.roots.contains(&dir) {
-                                self.dup_options.roots.push(dir);
-                            }
-                        }
+                        self.start_scan_duplicates();
                     }
 
                     if action_pill_button(
@@ -2236,16 +2354,25 @@ impl WCleanerApp {
                         if lang == Lang::ZhCn { "+ 项目目录" } else { "+ Project" },
                         false,
                         false,
+                        self.folder_rx.is_none(),
+                    )
+                    .clicked()
+                    {
+                        self.pick_folder_async(FolderPickTarget::AiProject);
+                    }
+
+                    if action_pill_button(
+                        ui,
+                        pal,
+                        None,
+                        if lang == Lang::ZhCn { "扫描" } else { "Scan" },
+                        true,
+                        false,
                         !self.busy,
                     )
                     .clicked()
                     {
-                        if let Some(dir) = rfd::FileDialog::new().pick_folder() {
-                            if !self.ai_project_roots.contains(&dir) {
-                                self.ai_project_roots.push(dir);
-                                self.start_scan_ai_cache();
-                            }
-                        }
+                        self.start_scan_ai_cache();
                     }
 
                     let rec_label = if picked_items.is_empty() {
@@ -3332,7 +3459,7 @@ impl eframe::App for WCleanerApp {
 
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.poll_worker();
-        if self.busy {
+        if self.busy || self.folder_rx.is_some() {
             ctx.request_repaint();
         }
 

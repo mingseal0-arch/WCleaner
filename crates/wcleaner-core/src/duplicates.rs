@@ -315,19 +315,30 @@ pub fn delete_paths(paths: &[PathBuf], mode: DeleteMode) -> DeleteSummary {
 }
 
 pub fn path_size(path: &Path) -> u64 {
+    let never = AtomicBool::new(false);
+    path_size_cancellable(path, &never, 16)
+}
+
+pub fn path_size_cancellable(path: &Path, cancel: &AtomicBool, max_depth: usize) -> u64 {
+    if cancel.load(Ordering::Relaxed) {
+        return 0;
+    }
     if path.is_file() {
         return path.metadata().map(|m| m.len()).unwrap_or(0);
     }
-    if path.is_dir() {
+    if path.is_dir() && max_depth > 0 {
         let mut total = 0u64;
         if let Ok(rd) = std::fs::read_dir(path) {
             for entry in rd.flatten() {
+                if cancel.load(Ordering::Relaxed) {
+                    return total;
+                }
                 let p = entry.path();
                 if let Ok(ft) = entry.file_type() {
                     if ft.is_file() {
                         total = total.saturating_add(entry.metadata().map(|m| m.len()).unwrap_or(0));
                     } else if ft.is_dir() && !ft.is_symlink() {
-                        total = total.saturating_add(path_size(&p));
+                        total = total.saturating_add(path_size_cancellable(&p, cancel, max_depth - 1));
                     }
                 }
             }
