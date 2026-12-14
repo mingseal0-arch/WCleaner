@@ -23,7 +23,7 @@ use wcleaner_core::duplicates::{
     delete_paths, scan_duplicates, smart_select_duplicates, DeleteMode, DeleteSummary,
     DuplicateGroup, DuplicateReason, DuplicateScanOptions,
 };
-use wcleaner_core::i18n::{strings, Lang};
+use wcleaner_core::i18n::{fill, strings, Lang};
 use wcleaner_core::models::{format_bytes, CleanerEntry, ScanResult};
 use wcleaner_core::parser::Winapp2Parser;
 use wcleaner_core::process_guard::{
@@ -334,23 +334,16 @@ impl WCleanerApp {
         self.progress_total.store(0, Ordering::Relaxed);
         self.rx = None;
         self.busy = false;
-        let msg = if self.settings.language == Lang::ZhCn {
-            "已取消当前任务".to_string()
-        } else {
-            "Task cancelled.".to_string()
-        };
-        self.toast = Some((msg, ToastKind::Info));
+        let s = strings(self.settings.language);
+        self.toast = Some((s.status_task_cancelled.to_string(), ToastKind::Info));
     }
 
     fn pick_folder_sync(&mut self, target: FolderPickTarget) {
-        let lang = self.settings.language;
-        let title = match (lang, target) {
-            (Lang::ZhCn, FolderPickTarget::Duplicates) => "选择重复文件扫描目录",
-            (Lang::ZhCn, FolderPickTarget::AiProject) => "选择代码项目目录",
-            (Lang::ZhCn, FolderPickTarget::DiskAnalyze) => "选择要分析空间占用的目录",
-            (Lang::EnUs, FolderPickTarget::Duplicates) => "Select Folder to Scan for Duplicates",
-            (Lang::EnUs, FolderPickTarget::AiProject) => "Select Project Directory",
-            (Lang::EnUs, FolderPickTarget::DiskAnalyze) => "Select Directory to Analyze",
+        let s = strings(self.settings.language);
+        let title = match target {
+            FolderPickTarget::Duplicates => s.pick_title_dups,
+            FolderPickTarget::AiProject => s.pick_title_ai,
+            FolderPickTarget::DiskAnalyze => s.pick_title_disk,
         }
         .to_string();
 
@@ -605,12 +598,8 @@ impl WCleanerApp {
 
     fn start_scan_duplicates(&mut self) {
         if self.dup_options.roots.is_empty() {
-            let msg = if self.settings.language == Lang::ZhCn {
-                "请先点击“+ 目录”或下方快捷目录（下载 / 桌面 / 文档）添加扫描路径".to_string()
-            } else {
-                "Please add at least one folder to scan.".to_string()
-            };
-            self.toast = Some((msg, ToastKind::Warning));
+            let s = strings(self.settings.language);
+            self.toast = Some((s.dup_need_folder.to_string(), ToastKind::Warning));
             return;
         }
         self.busy = true;
@@ -858,15 +847,8 @@ impl WCleanerApp {
             .cloned()
             .collect();
         if picked.is_empty() {
-            let lang = self.settings.language;
-            self.toast = Some((
-                if lang == Lang::ZhCn {
-                    "请先勾选需要清理的注册表项".to_string()
-                } else {
-                    "Please select registry items to clean".to_string()
-                },
-                ToastKind::Warning,
-            ));
+            let s = strings(self.settings.language);
+            self.toast = Some((s.reg_need_selection.to_string(), ToastKind::Warning));
             return;
         }
         let cleaned_ids: Vec<String> = picked.iter().map(|i| i.id.clone()).collect();
@@ -888,13 +870,10 @@ impl WCleanerApp {
 
     fn start_analyze_disk(&mut self) {
         if !self.disk_target.is_dir() {
-            let lang = self.settings.language;
+            let s = strings(self.settings.language);
+            let path = self.disk_target.display().to_string();
             self.toast = Some((
-                if lang == Lang::ZhCn {
-                    format!("目标路径不存在：{}", self.disk_target.display())
-                } else {
-                    format!("Target path not found: {}", self.disk_target.display())
-                },
+                fill(s.disk_target_missing, &[&path]),
                 ToastKind::Warning,
             ));
             return;
@@ -930,17 +909,14 @@ impl WCleanerApp {
             match rx.try_recv() {
                 Ok(Some(dir)) => {
                     self.folder_rx = None;
-                    let lang = self.settings.language;
                     match target {
                         FolderPickTarget::Duplicates => {
                             if !self.dup_options.roots.contains(&dir) {
                                 self.dup_options.roots.push(dir.clone());
+                                let s = strings(self.settings.language);
+                                let shown = dir.display().to_string();
                                 self.toast = Some((
-                                    if lang == Lang::ZhCn {
-                                        format!("已添加扫描目录：{}", dir.display())
-                                    } else {
-                                        format!("Added folder: {}", dir.display())
-                                    },
+                                    fill(s.dup_added_folder, &[&shown]),
                                     ToastKind::Info,
                                 ));
                             }
@@ -951,12 +927,10 @@ impl WCleanerApp {
                                 if !self.busy {
                                     self.start_scan_ai_cache();
                                 } else {
+                                    let s = strings(self.settings.language);
+                                    let shown = dir.display().to_string();
                                     self.toast = Some((
-                                        if lang == Lang::ZhCn {
-                                            format!("已添加项目目录：{}", dir.display())
-                                        } else {
-                                            format!("Added project folder: {}", dir.display())
-                                        },
+                                        fill(s.ai_added_project, &[&shown]),
                                         ToastKind::Info,
                                     ));
                                 }
@@ -986,12 +960,8 @@ impl WCleanerApp {
                 self.busy = false;
                 self.progress_total.store(0, Ordering::Relaxed);
                 self.rx = None;
-                let msg = if self.settings.language == Lang::ZhCn {
-                    "后台任务意外中断，已自动恢复就绪状态".to_string()
-                } else {
-                    "Background task interrupted; ready again.".to_string()
-                };
-                self.toast = Some((msg, ToastKind::Warning));
+                let s = strings(self.settings.language);
+                self.toast = Some((s.status_worker_interrupted.to_string(), ToastKind::Warning));
                 return;
             }
         };
@@ -999,7 +969,6 @@ impl WCleanerApp {
             self.busy = false;
             self.progress_total.store(0, Ordering::Relaxed);
             self.rx = None;
-            let lang = self.settings.language;
 
             match ev {
                 WorkerEvent::LoadedEntries {
@@ -1022,50 +991,32 @@ impl WCleanerApp {
                         .flat_map(|r| r.files.iter().map(|f| f.path.clone()))
                         .collect();
                     self.scan_results = results;
+                    let s = strings(self.settings.language);
                     if !self.scan_results.is_empty() {
                         // Auto-jump to ScanResults when hits are found
                         self.cleaner_filter = CleanerFilter::ScanResults;
-                        let mut msg = if lang == Lang::ZhCn {
-                            format!(
-                                "扫描完成：命中 {} 项（{} 个文件），预计可释放 {}",
-                                self.scan_results.len(),
-                                total_files,
-                                format_bytes(total_bytes)
-                            )
-                        } else {
-                            format!(
-                                "Scan complete: {} entries ({} files), {} reclaimable",
-                                self.scan_results.len(),
-                                total_files,
-                                format_bytes(total_bytes)
-                            )
-                        };
+                        let mut msg = fill(
+                            s.scan_summary,
+                            &[
+                                &self.scan_results.len().to_string(),
+                                &total_files.to_string(),
+                                &format_bytes(total_bytes),
+                            ],
+                        );
                         let total_truncated: usize = self
                             .scan_results
                             .iter()
                             .map(|r| r.depth_truncated_dirs)
                             .sum();
                         if total_truncated > 0 {
-                            if lang == Lang::ZhCn {
-                                msg.push_str(&format!(
-                                    "；{} 个目录超出扫描深度上限，其内容未计入",
-                                    total_truncated
-                                ));
-                            } else {
-                                msg.push_str(&format!(
-                                    "; {} directories exceeded the scan depth cap, contents not counted",
-                                    total_truncated
-                                ));
-                            }
+                            msg.push_str(&fill(
+                                s.scan_depth_cap,
+                                &[&total_truncated.to_string()],
+                            ));
                         }
                         self.toast = Some((msg, ToastKind::Info));
                     } else {
-                        let msg = if lang == Lang::ZhCn {
-                            "扫描完成：系统很干净，未发现需要清理的文件".to_string()
-                        } else {
-                            "Scan complete: no junk files found.".to_string()
-                        };
-                        self.toast = Some((msg, ToastKind::Success));
+                        self.toast = Some((s.scan_clean.to_string(), ToastKind::Success));
                     }
                 }
                 WorkerEvent::CleanFinished {
@@ -1082,61 +1033,49 @@ impl WCleanerApp {
                     self.expanded_scan_entry = None;
                     self.cleaner_filter = CleanerFilter::DefaultClean;
                     self.settings.record_clean(freed_bytes, deleted_items);
+                    let s = strings(self.settings.language);
                     let mut extras = Vec::new();
                     if closed_apps > 0 {
-                        extras.push(if lang == Lang::ZhCn {
-                            format!("已关闭 {} 个占用程序", closed_apps)
-                        } else {
-                            format!("closed {} app(s)", closed_apps)
-                        });
+                        extras.push(fill(s.clean_closed_apps, &[&closed_apps.to_string()]));
                     }
                     if sys_cleaner_ran {
-                        extras.push(if lang == Lang::ZhCn {
-                            "已完成系统磁盘清理".to_string()
-                        } else {
-                            "Windows Disk Cleanup completed".to_string()
-                        });
+                        extras.push(s.clean_sys_done.to_string());
                     }
                     let extra_note = if extras.is_empty() {
                         String::new()
                     } else {
                         format!("（{}）", extras.join(" · "))
                     };
-                    let msg = if lang == Lang::ZhCn {
-                        if skipped_files > 0 {
-                            let top: Vec<String> = skipped_entries
-                                .iter()
-                                .take(3)
-                                .map(|(n, c)| format!("{} ({})", n, c))
-                                .collect();
-                            let detail = if top.is_empty() {
-                                String::new()
-                            } else {
-                                format!("：{}", top.join("、"))
-                            };
-                            format!(
-                                "清理完成{}：删除 {} 项，释放 {}（跳过 {} 个被占用或受保护文件{}）",
-                                extra_note,
-                                deleted_items,
-                                format_bytes(freed_bytes),
-                                skipped_files,
-                                detail
-                            )
-                        } else {
-                            format!(
-                                "清理完成{}：成功删除 {} 项，共释放 {}",
-                                extra_note,
-                                deleted_items,
-                                format_bytes(freed_bytes)
-                            )
-                        }
+                    let detail = if skipped_files > 0 && !skipped_entries.is_empty() {
+                        let top: Vec<String> = skipped_entries
+                            .iter()
+                            .take(3)
+                            .map(|(n, c)| format!("{} ({})", n, c))
+                            .collect();
+                        let joined = top.join(s.clean_list_sep);
+                        fill(s.clean_detail, &[&joined])
                     } else {
-                        format!(
-                            "Cleaned{} {} items · Freed {} ({} skipped)",
-                            extra_note,
-                            deleted_items,
-                            format_bytes(freed_bytes),
-                            skipped_files
+                        String::new()
+                    };
+                    let msg = if skipped_files > 0 {
+                        fill(
+                            s.clean_skipped,
+                            &[
+                                &extra_note,
+                                &deleted_items.to_string(),
+                                &format_bytes(freed_bytes),
+                                &skipped_files.to_string(),
+                                &detail,
+                            ],
+                        )
+                    } else {
+                        fill(
+                            s.clean_done,
+                            &[
+                                &extra_note,
+                                &deleted_items.to_string(),
+                                &format_bytes(freed_bytes),
+                            ],
                         )
                     };
                     self.toast = Some((msg, ToastKind::Success));
@@ -1151,25 +1090,17 @@ impl WCleanerApp {
                     let count = groups.len();
                     self.dup_groups = groups;
                     self.dup_selected = smart_select_duplicates(&self.dup_groups);
+                    let s = strings(self.settings.language);
                     let msg = if count == 0 {
-                        if lang == Lang::ZhCn {
-                            "扫描完成：所选目录中未发现重复文件".to_string()
-                        } else {
-                            "No duplicate files found.".to_string()
-                        }
-                    } else if lang == Lang::ZhCn {
-                        format!(
-                            "找到 {} 组重复文件，可释放 {}（已智能勾选 {} 个冗余副本）",
-                            count,
-                            format_bytes(total_reclaim),
-                            self.dup_selected.len()
-                        )
+                        s.dup_scan_none.to_string()
                     } else {
-                        format!(
-                            "Found {} groups ({} reclaimable, {} selected)",
-                            count,
-                            format_bytes(total_reclaim),
-                            self.dup_selected.len()
+                        fill(
+                            s.dup_scan_found,
+                            &[
+                                &count.to_string(),
+                                &format_bytes(total_reclaim),
+                                &self.dup_selected.len().to_string(),
+                            ],
                         )
                     };
                     self.toast = Some((
@@ -1198,24 +1129,23 @@ impl WCleanerApp {
                     }
                     self.dup_groups.retain(|g| g.files.len() >= 2);
 
-                    let msg = match (lang, mode) {
-                        (Lang::ZhCn, DeleteMode::RecycleBin) => format!(
-                            "已移入回收站 {} 个重复文件，释放 {}（失败 {}）",
-                            summary.deleted_count,
-                            format_bytes(summary.freed_bytes),
-                            summary.failed_count
+                    let s = strings(self.settings.language);
+                    let msg = match mode {
+                        DeleteMode::RecycleBin => fill(
+                            s.dup_deleted_recycle,
+                            &[
+                                &summary.deleted_count.to_string(),
+                                &format_bytes(summary.freed_bytes),
+                                &summary.failed_count.to_string(),
+                            ],
                         ),
-                        (Lang::ZhCn, DeleteMode::Permanent) => format!(
-                            "已永久删除 {} 个重复文件，释放 {}（失败 {}）",
-                            summary.deleted_count,
-                            format_bytes(summary.freed_bytes),
-                            summary.failed_count
-                        ),
-                        _ => format!(
-                            "Deleted {} files · {} freed ({} failed)",
-                            summary.deleted_count,
-                            format_bytes(summary.freed_bytes),
-                            summary.failed_count
+                        DeleteMode::Permanent => fill(
+                            s.dup_deleted_permanent,
+                            &[
+                                &summary.deleted_count.to_string(),
+                                &format_bytes(summary.freed_bytes),
+                                &summary.failed_count.to_string(),
+                            ],
                         ),
                     };
                     self.toast = Some((
@@ -1231,25 +1161,17 @@ impl WCleanerApp {
                         .map(|i| i.id.clone())
                         .collect();
                     self.ai_items = items;
+                    let s = strings(self.settings.language);
                     let msg = if self.ai_items.is_empty() {
-                        if lang == Lang::ZhCn {
-                            "未检测到本机 AI/编译缓存，可点击“+ 项目目录”扫描代码编译产物".to_string()
-                        } else {
-                            "No AI/build caches found.".to_string()
-                        }
-                    } else if lang == Lang::ZhCn {
-                        format!(
-                            "发现 {} 项 AI/编译缓存，总计 {}（已默认勾选 {} 项）",
-                            self.ai_items.len(),
-                            format_bytes(total_bytes),
-                            self.ai_selected.len()
-                        )
+                        s.ai_scan_none.to_string()
                     } else {
-                        format!(
-                            "Found {} caches totaling {} ({} selected)",
-                            self.ai_items.len(),
-                            format_bytes(total_bytes),
-                            self.ai_selected.len()
+                        fill(
+                            s.ai_scan_found,
+                            &[
+                                &self.ai_items.len().to_string(),
+                                &format_bytes(total_bytes),
+                                &self.ai_selected.len().to_string(),
+                            ],
                         )
                     };
                     self.toast = Some((msg, ToastKind::Info));
@@ -1274,24 +1196,23 @@ impl WCleanerApp {
                         item.size > 0
                     });
 
-                    let msg = match (lang, mode) {
-                        (Lang::ZhCn, DeleteMode::RecycleBin) => format!(
-                            "已移入回收站 {} 项，释放 {}（跳过占用 {}）",
-                            summary.deleted_count,
-                            format_bytes(summary.freed_bytes),
-                            summary.failed_count
+                    let s = strings(self.settings.language);
+                    let msg = match mode {
+                        DeleteMode::RecycleBin => fill(
+                            s.ai_cleaned_recycle,
+                            &[
+                                &summary.deleted_count.to_string(),
+                                &format_bytes(summary.freed_bytes),
+                                &summary.failed_count.to_string(),
+                            ],
                         ),
-                        (Lang::ZhCn, DeleteMode::Permanent) => format!(
-                            "已永久删除 {} 项，释放 {}（跳过占用 {}）",
-                            summary.deleted_count,
-                            format_bytes(summary.freed_bytes),
-                            summary.failed_count
-                        ),
-                        _ => format!(
-                            "Cleaned {} items · {} freed ({} skipped)",
-                            summary.deleted_count,
-                            format_bytes(summary.freed_bytes),
-                            summary.failed_count
+                        DeleteMode::Permanent => fill(
+                            s.ai_cleaned_permanent,
+                            &[
+                                &summary.deleted_count.to_string(),
+                                &format_bytes(summary.freed_bytes),
+                                &summary.failed_count.to_string(),
+                            ],
                         ),
                     };
                     self.toast = Some((
@@ -1306,11 +1227,11 @@ impl WCleanerApp {
                 WorkerEvent::TweaksChecked { states, silent } => {
                     self.tweak_states = states.into_iter().collect();
                     if !silent {
-                        let msg = if lang == Lang::ZhCn {
-                            format!("已检查 {} 项系统优化设置", self.tweak_states.len())
-                        } else {
-                            format!("{} tweaks checked", self.tweak_states.len())
-                        };
+                        let s = strings(self.settings.language);
+                        let msg = fill(
+                            s.tweaks_checked,
+                            &[&self.tweak_states.len().to_string()],
+                        );
                         self.toast = Some((msg, ToastKind::Info));
                     }
                 }
@@ -1321,22 +1242,18 @@ impl WCleanerApp {
                     needs_explorer,
                     needs_reboot,
                 } => {
-                    let mut note = if lang == Lang::ZhCn {
-                        format!("系统优化完成：应用 {} 项 · 还原 {} 项", applied, reset)
-                    } else {
-                        format!("Tweaks done: {} applied · {} reset", applied, reset)
-                    };
+                    let s = strings(self.settings.language);
+                    let mut note = fill(
+                        s.tweaks_done,
+                        &[&applied.to_string(), &reset.to_string()],
+                    );
                     if failed > 0 {
-                        note.push_str(&if lang == Lang::ZhCn {
-                            format!(" · 失败 {} 项（请以管理员身份运行）", failed)
-                        } else {
-                            format!(" · {} failed (run as Administrator)", failed)
-                        });
+                        note.push_str(&fill(s.tweaks_failed, &[&failed.to_string()]));
                     }
                     if needs_explorer {
-                        note.push_str(" · 建议点击“重启桌面”生效");
+                        note.push_str(s.tweaks_explorer);
                     } else if needs_reboot {
-                        note.push_str(" · 部分设置需重启电脑生效");
+                        note.push_str(s.tweaks_reboot);
                     }
                     self.toast = Some((
                         note,
@@ -1352,23 +1269,16 @@ impl WCleanerApp {
                         .map(|i| i.id.clone())
                         .collect();
                     self.reg_issues = issues;
+                    let s = strings(self.settings.language);
                     let msg = if self.reg_issues.is_empty() {
-                        if lang == Lang::ZhCn {
-                            "未检测到失效或残留的注册表条目，系统注册表非常干净！".to_string()
-                        } else {
-                            "No orphaned or invalid registry entries found!".to_string()
-                        }
-                    } else if lang == Lang::ZhCn {
-                        format!(
-                            "扫描完成：发现 {} 条可清理注册表项（已默认勾选 {} 条安全项）",
-                            self.reg_issues.len(),
-                            self.reg_selected.len()
-                        )
+                        s.reg_scan_none.to_string()
                     } else {
-                        format!(
-                            "Found {} registry issues ({} selected)",
-                            self.reg_issues.len(),
-                            self.reg_selected.len()
+                        fill(
+                            s.reg_scan_found,
+                            &[
+                                &self.reg_issues.len().to_string(),
+                                &self.reg_selected.len().to_string(),
+                            ],
                         )
                     };
                     self.toast = Some((
@@ -1390,14 +1300,8 @@ impl WCleanerApp {
                     if backup_failed {
                         // Core aborts when the restorable backup cannot be created, so
                         // keep the items listed and warn instead of reporting success.
-                        self.toast = Some((
-                            if lang == Lang::ZhCn {
-                                "注册表还原备份生成失败，为安全起见已取消清理（未删除任何项）".to_string()
-                            } else {
-                                "Registry restore backup failed; cleaning cancelled for safety (nothing deleted)".to_string()
-                            },
-                            ToastKind::Warning,
-                        ));
+                        let s = strings(self.settings.language);
+                        self.toast = Some((s.reg_backup_failed.to_string(), ToastKind::Warning));
                     } else {
                         if summary.deleted_count > 0 {
                             self.settings.record_clean(0, summary.deleted_count);
@@ -1406,24 +1310,16 @@ impl WCleanerApp {
                         self.reg_issues.retain(|i| !removed.contains(&i.id));
                         self.reg_selected.retain(|id| !removed.contains(id));
 
-                        let mut msg = if lang == Lang::ZhCn {
-                            format!("注册表清理完成：已清理 {} 项", summary.deleted_count)
-                        } else {
-                            format!("Registry cleaned: {} removed", summary.deleted_count)
-                        };
+                        let s = strings(self.settings.language);
+                        let mut msg = fill(s.reg_clean_done, &[&summary.deleted_count.to_string()]);
                         if summary.failed_count > 0 {
-                            msg.push_str(&if lang == Lang::ZhCn {
-                                format!(" · 跳过 {} 项（HKLM 项需以管理员身份运行）", summary.failed_count)
-                            } else {
-                                format!(" · {} skipped (run as Administrator for HKLM)", summary.failed_count)
-                            });
+                            msg.push_str(&fill(
+                                s.reg_clean_failed,
+                                &[&summary.failed_count.to_string()],
+                            ));
                         }
                         if summary.backup_path.is_some() {
-                            msg.push_str(if lang == Lang::ZhCn {
-                                " · 已保存可还原备份（.reg，双击即可恢复）"
-                            } else {
-                                " · Restorable .reg backup saved (double-click to restore)"
-                            });
+                            msg.push_str(s.reg_backup_saved);
                         }
                         self.toast = Some((
                             msg,
@@ -1438,45 +1334,28 @@ impl WCleanerApp {
                 WorkerEvent::DiskAnalyzed(node) => {
                     self.disk_nav_path.clear();
                     if let Some(root) = node {
-                        let mut msg = if lang == Lang::ZhCn {
-                            format!(
-                                "磁盘分析完成：{} 共占用 {}（{} 个文件 · {} 个文件夹），双击文件夹可逐级进入",
-                                root.path.display(),
-                                format_bytes(root.size),
-                                root.file_count,
-                                root.dir_count
-                            )
-                        } else {
-                            format!(
-                                "Analysis complete: {} ({} · {} files · {} folders)",
-                                root.path.display(),
-                                format_bytes(root.size),
-                                root.file_count,
-                                root.dir_count
-                            )
-                        };
+                        let s = strings(self.settings.language);
+                        let mut msg = fill(
+                            s.disk_done,
+                            &[
+                                &root.path.display().to_string(),
+                                &format_bytes(root.size),
+                                &root.file_count.to_string(),
+                                &root.dir_count.to_string(),
+                            ],
+                        );
                         self.disk_tree = Some(root);
                         let skipped = take_skipped_dir_count();
                         if skipped > 0 {
-                            msg.push_str(&if lang == Lang::ZhCn {
-                                format!(" · 已跳过 {} 个无法读取的目录（权限或长路径）", skipped)
-                            } else {
-                                format!(" · {} unreadable directories skipped (permissions or long path)", skipped)
-                            });
+                            msg.push_str(&fill(s.disk_skipped, &[&skipped.to_string()]));
                         }
                         self.toast = Some((
                             msg,
                             if skipped > 0 { ToastKind::Warning } else { ToastKind::Success },
                         ));
                     } else {
-                        self.toast = Some((
-                            if lang == Lang::ZhCn {
-                                "磁盘分析已取消或无权访问该目录".to_string()
-                            } else {
-                                "Disk analysis cancelled or access denied.".to_string()
-                            },
-                            ToastKind::Warning,
-                        ));
+                        let s = strings(self.settings.language);
+                        self.toast = Some((s.disk_cancelled.to_string(), ToastKind::Warning));
                     }
                 }
             }
@@ -1526,7 +1405,7 @@ impl WCleanerApp {
                             VecIcon::WinClose,
                             false,
                             true,
-                            if lang == Lang::ZhCn { "关闭" } else { "Close" },
+                            s.btn_close,
                         )
                         .clicked()
                         {
@@ -1539,7 +1418,7 @@ impl WCleanerApp {
                             VecIcon::WinMax,
                             false,
                             false,
-                            if lang == Lang::ZhCn { "最大化 / 还原" } else { "Maximize" },
+                            s.win_maximize,
                         )
                         .clicked()
                         {
@@ -1552,7 +1431,7 @@ impl WCleanerApp {
                             VecIcon::WinMin,
                             false,
                             false,
-                            if lang == Lang::ZhCn { "最小化" } else { "Minimize" },
+                            s.win_minimize,
                         )
                         .clicked()
                         {
@@ -1607,17 +1486,9 @@ impl WCleanerApp {
                         }
 
                         let (theme_icon, theme_tip, next_mode) = if pal.dark {
-                            (
-                                VecIcon::Sun,
-                                if lang == Lang::ZhCn { "切换亮色主题" } else { "Light Theme" },
-                                ThemeMode::Light,
-                            )
+                            (VecIcon::Sun, s.theme_light, ThemeMode::Light)
                         } else {
-                            (
-                                VecIcon::Moon,
-                                if lang == Lang::ZhCn { "切换暗色主题" } else { "Dark Theme" },
-                                ThemeMode::Dark,
-                            )
+                            (VecIcon::Moon, s.theme_dark, ThemeMode::Dark)
                         };
                         if icon_button(ui, pal, theme_icon, false, false, theme_tip).clicked() {
                             self.settings.theme = next_mode;
@@ -1625,11 +1496,7 @@ impl WCleanerApp {
                             apply_theme(ctx, next_mode);
                         }
 
-                        let lang_label = match lang {
-                            Lang::ZhCn => "中",
-                            Lang::EnUs => "EN",
-                        };
-                        if compact_pill_button(ui, pal, lang_label, false).clicked() {
+                        if compact_pill_button(ui, pal, s.lang_label, false).clicked() {
                             self.settings.language = match lang {
                                 Lang::ZhCn => Lang::EnUs,
                                 Lang::EnUs => Lang::ZhCn,
@@ -1657,7 +1524,7 @@ impl WCleanerApp {
     // --- 2. Purpose-Built Summary Header (Clean, No Lightning Bolt!) ---------
 
     fn render_summary_header(&mut self, ui: &mut egui::Ui, pal: Palette) {
-        let lang = self.settings.language;
+        let s = strings(self.settings.language);
 
         let (headline, sub_left, sub_right, cta_icon, cta_label, cta_action) = match self.tab {
             ActiveTab::Cleaner => {
@@ -1677,48 +1544,34 @@ impl WCleanerApp {
                 if self.busy {
                     let stage = self.clean_stage.load(Ordering::Relaxed);
                     let (hl, sub_r) = if stage == 2 {
-                        (
-                            if lang == Lang::ZhCn { "正在运行系统磁盘清理…" } else { "Running Disk Cleanup…" },
-                            if lang == Lang::ZhCn { "完成或关闭系统清理窗口后自动继续" } else { "Waiting for cleanmgr to finish" },
-                        )
+                        (s.hdr_clean_busy_sys, s.hdr_clean_busy_sys_sub)
                     } else {
-                        (
-                            if lang == Lang::ZhCn { "正在处理…" } else { "Working…" },
-                            if lang == Lang::ZhCn { "请稍候" } else { "Please wait" },
-                        )
+                        (s.hdr_clean_busy, s.hdr_clean_busy_sub)
                     };
                     (
                         hl.to_string(),
-                        format!("已勾选 {} 项规则", self.selected_entries.len()),
+                        fill(s.hdr_selected_rules, &[&self.selected_entries.len().to_string()]),
                         sub_r.to_string(),
                         Some(VecIcon::Ban),
-                        if lang == Lang::ZhCn { "取消" } else { "Cancel" }.to_string(),
+                        s.btn_cancel.to_string(),
                         0u8,
                     )
                 } else if !self.scan_results.is_empty() {
                     (
-                        format!(
-                            "{} {}",
-                            if lang == Lang::ZhCn { "可释放" } else { "Reclaimable" },
-                            format_bytes(reclaim)
-                        ),
-                        format!("{} 项命中", self.scan_results.len()),
-                        format!("{} 个文件", files),
+                        format!("{} {}", s.hdr_reclaimable, format_bytes(reclaim)),
+                        fill(s.hdr_hits, &[&self.scan_results.len().to_string()]),
+                        fill(s.hdr_files, &[&files.to_string()]),
                         Some(VecIcon::Trash),
-                        if lang == Lang::ZhCn { "立即清理" } else { "Clean Now" }.to_string(),
+                        s.btn_clean_now.to_string(),
                         1u8,
                     )
                 } else {
                     (
-                        if lang == Lang::ZhCn {
-                            format!("已识别 {} 项清理规则", self.entries.len())
-                        } else {
-                            format!("{} rules detected", self.entries.len())
-                        },
-                        format!("已勾选 {} 项", self.selected_entries.len()),
-                        format!("规则库共 {} 条", self.total_parsed_rules),
+                        fill(s.hdr_rules_detected, &[&self.entries.len().to_string()]),
+                        fill(s.hdr_selected_count, &[&self.selected_entries.len().to_string()]),
+                        fill(s.hdr_rules_total, &[&self.total_parsed_rules.to_string()]),
                         None,
-                        if lang == Lang::ZhCn { "开始扫描" } else { "Scan Now" }.to_string(),
+                        s.btn_scan_now.to_string(),
                         2u8,
                     )
                 }
@@ -1727,50 +1580,44 @@ impl WCleanerApp {
                 let reclaim: u64 = self.dup_groups.iter().map(|g| g.reclaimable_bytes).sum();
                 if self.busy {
                     (
-                        if lang == Lang::ZhCn { "正在查找重复文件…" } else { "Scanning…" }.to_string(),
-                        format!("{} 个扫描目录", self.dup_options.roots.len()),
-                        "".to_string(),
+                        s.hdr_dup_busy.to_string(),
+                        fill(s.hdr_dup_dirs, &[&self.dup_options.roots.len().to_string()]),
+                        String::new(),
                         Some(VecIcon::Ban),
-                        if lang == Lang::ZhCn { "取消" } else { "Cancel" }.to_string(),
+                        s.btn_cancel.to_string(),
                         0u8,
                     )
                 } else if !self.dup_groups.is_empty() && !self.dup_selected.is_empty() {
                     (
-                        format!(
-                            "{} 组重复 · {}",
-                            self.dup_groups.len(),
-                            format_bytes(reclaim)
+                        fill(
+                            s.hdr_dup_groups,
+                            &[&self.dup_groups.len().to_string(), &format_bytes(reclaim)],
                         ),
-                        format!("已选 {} 个副本", self.dup_selected.len()),
-                        if lang == Lang::ZhCn { "可移到回收站或永久删除" } else { "Recycle or permanent" }.to_string(),
+                        fill(s.hdr_dup_selected, &[&self.dup_selected.len().to_string()]),
+                        s.hdr_dup_delete_hint.to_string(),
                         Some(VecIcon::Trash),
-                        if lang == Lang::ZhCn {
-                            format!("删除清理 ({})", self.dup_selected.len())
-                        } else {
-                            format!("Delete ({})", self.dup_selected.len())
-                        },
+                        fill(s.cta_delete_count, &[&self.dup_selected.len().to_string()]),
                         10u8,
                     )
                 } else if !self.dup_groups.is_empty() {
                     (
-                        format!(
-                            "{} 组重复 · {}",
-                            self.dup_groups.len(),
-                            format_bytes(reclaim)
+                        fill(
+                            s.hdr_dup_groups,
+                            &[&self.dup_groups.len().to_string(), &format_bytes(reclaim)],
                         ),
-                        if lang == Lang::ZhCn { "尚未勾选副本" } else { "Nothing selected" }.to_string(),
-                        if lang == Lang::ZhCn { "勾选后可删除清理" } else { "Select items to delete" }.to_string(),
+                        s.hdr_dup_nothing_selected.to_string(),
+                        s.hdr_dup_select_hint.to_string(),
                         None,
-                        if lang == Lang::ZhCn { "重新查找" } else { "Rescan" }.to_string(),
+                        s.dup_btn_rescan.to_string(),
                         3u8,
                     )
                 } else {
                     (
-                        if lang == Lang::ZhCn { "查找重复文件" } else { "Find Duplicates" }.to_string(),
-                        format!("{} 个目录待扫描", self.dup_options.roots.len()),
-                        if lang == Lang::ZhCn { "同名 · 同大小 · 多序号" } else { "Name · Size · Copies" }.to_string(),
+                        s.hdr_dup_find.to_string(),
+                        fill(s.hdr_dup_dirs_pending, &[&self.dup_options.roots.len().to_string()]),
+                        s.hdr_dup_match.to_string(),
                         None,
-                        if lang == Lang::ZhCn { "开始查找" } else { "Find Now" }.to_string(),
+                        s.btn_find_now.to_string(),
                         3u8,
                     )
                 }
@@ -1785,41 +1632,29 @@ impl WCleanerApp {
                     .sum();
                 if self.busy {
                     (
-                        if lang == Lang::ZhCn { "正在扫描 AI 与编译缓存…" } else { "Scanning…" }.to_string(),
-                        format!("{} 个项目目录", self.ai_project_roots.len()),
-                        "".to_string(),
+                        s.hdr_ai_busy.to_string(),
+                        fill(s.hdr_ai_dirs, &[&self.ai_project_roots.len().to_string()]),
+                        String::new(),
                         Some(VecIcon::Ban),
-                        if lang == Lang::ZhCn { "取消" } else { "Cancel" }.to_string(),
+                        s.btn_cancel.to_string(),
                         0u8,
                     )
                 } else if !self.ai_selected.is_empty() {
                     (
-                        format!(
-                            "{} {}",
-                            if lang == Lang::ZhCn { "AI 与编译缓存" } else { "AI & Build" },
-                            format_bytes(total)
-                        ),
-                        format!("检测到 {} 项", self.ai_items.len()),
-                        format!("已选 {}", format_bytes(sel_bytes)),
+                        format!("{} {}", s.hdr_ai_label, format_bytes(total)),
+                        fill(s.hdr_ai_detected, &[&self.ai_items.len().to_string()]),
+                        fill(s.hdr_ai_selected, &[&format_bytes(sel_bytes)]),
                         Some(VecIcon::Trash),
-                        if lang == Lang::ZhCn {
-                            format!("删除清理 ({})", self.ai_selected.len())
-                        } else {
-                            format!("Delete ({})", self.ai_selected.len())
-                        },
+                        fill(s.cta_delete_count, &[&self.ai_selected.len().to_string()]),
                         11u8,
                     )
                 } else {
                     (
-                        format!(
-                            "{} {}",
-                            if lang == Lang::ZhCn { "AI 与编译缓存" } else { "AI & Build" },
-                            format_bytes(total)
-                        ),
-                        format!("检测到 {} 项", self.ai_items.len()),
-                        format!("已选 {}", format_bytes(sel_bytes)),
+                        format!("{} {}", s.hdr_ai_label, format_bytes(total)),
+                        fill(s.hdr_ai_detected, &[&self.ai_items.len().to_string()]),
+                        fill(s.hdr_ai_selected, &[&format_bytes(sel_bytes)]),
                         None,
-                        if lang == Lang::ZhCn { "重新扫描" } else { "Rescan" }.to_string(),
+                        s.ai_btn_rescan.to_string(),
                         4u8,
                     )
                 }
@@ -1838,20 +1673,20 @@ impl WCleanerApp {
                     .count();
                 if self.busy {
                     (
-                        if lang == Lang::ZhCn { "正在检查系统优化项…" } else { "Checking…" }.to_string(),
-                        format!("已勾选 {} 项", self.tweak_selected.len()),
+                        s.hdr_tweaks_busy.to_string(),
+                        fill(s.hdr_selected_count, &[&self.tweak_selected.len().to_string()]),
                         String::new(),
                         Some(VecIcon::Ban),
-                        if lang == Lang::ZhCn { "取消" } else { "Cancel" }.to_string(),
+                        s.btn_cancel.to_string(),
                         0u8,
                     )
                 } else {
                     (
-                        format!("{} / {} {}", applied, total, if lang == Lang::ZhCn { "项已优化" } else { "applied" }),
-                        format!("已勾选 {} 项", self.tweak_selected.len()),
-                        if lang == Lang::ZhCn { "注册表安全可还原" } else { "Reversible" }.to_string(),
+                        fill(s.hdr_tweaks_applied, &[&applied.to_string(), &total.to_string()]),
+                        fill(s.hdr_selected_count, &[&self.tweak_selected.len().to_string()]),
+                        s.hdr_tweaks_reversible.to_string(),
                         None,
-                        if lang == Lang::ZhCn { "检查状态" } else { "Check" }.to_string(),
+                        s.btn_check.to_string(),
                         5u8,
                     )
                 }
@@ -1861,41 +1696,33 @@ impl WCleanerApp {
                 let selected = self.reg_selected.len();
                 if self.busy {
                     (
-                        if lang == Lang::ZhCn { "正在扫描注册表…" } else { "Scanning Registry…" }.to_string(),
-                        if lang == Lang::ZhCn { "检查失效卸载、启动项与缓存" } else { "Checking orphaned keys" }.to_string(),
+                        s.hdr_reg_busy.to_string(),
+                        s.hdr_reg_busy_sub.to_string(),
                         String::new(),
                         Some(VecIcon::Ban),
-                        if lang == Lang::ZhCn { "取消" } else { "Cancel" }.to_string(),
+                        s.btn_cancel.to_string(),
                         0u8,
                     )
                 } else if total > 0 && selected > 0 {
                     (
-                        if lang == Lang::ZhCn {
-                            format!("发现 {} 项注册表问题", total)
-                        } else {
-                            format!("{} registry issues", total)
-                        },
-                        if lang == Lang::ZhCn {
-                            format!("已选 {} 项", selected)
-                        } else {
-                            format!("{} selected", selected)
-                        },
-                        if lang == Lang::ZhCn { "清理前自动备份" } else { "Auto-backup before clean" }.to_string(),
+                        fill(s.hdr_reg_found, &[&total.to_string()]),
+                        fill(s.hdr_reg_selected, &[&selected.to_string()]),
+                        s.hdr_reg_backup_hint.to_string(),
                         Some(VecIcon::Trash),
-                        if lang == Lang::ZhCn { "清理所选" } else { "Clean Selected" }.to_string(),
+                        s.btn_clean_selected.to_string(),
                         7u8,
                     )
                 } else {
                     (
-                        if lang == Lang::ZhCn { "注册表清理" } else { "Registry Cleaner" }.to_string(),
-                        if lang == Lang::ZhCn { "失效卸载 · 启动项 · MUI/兼容性" } else { "Uninstall · Startup · MUI/Compat" }.to_string(),
+                        s.hdr_reg_title.to_string(),
+                        s.hdr_reg_scope.to_string(),
                         if total > 0 {
-                            format!("共 {} 项", total)
+                            fill(s.hdr_reg_total, &[&total.to_string()])
                         } else {
                             String::new()
                         },
                         None,
-                        if lang == Lang::ZhCn { "扫描注册表" } else { "Scan Registry" }.to_string(),
+                        s.btn_scan_registry.to_string(),
                         6u8,
                     )
                 }
@@ -1905,34 +1732,30 @@ impl WCleanerApp {
                     let files = self.disk_progress_files.load(Ordering::Relaxed);
                     let bytes = self.disk_progress_bytes.load(Ordering::Relaxed);
                     (
-                        if lang == Lang::ZhCn {
-                            format!("正在分析 {}…", self.disk_target.display())
-                        } else {
-                            format!("Analyzing {}…", self.disk_target.display())
-                        },
-                        format!("已扫描 {} 个文件", files),
+                        fill(s.hdr_disk_busy, &[&self.disk_target.display().to_string()]),
+                        fill(s.hdr_disk_scanned, &[&files.to_string()]),
                         format_bytes(bytes),
                         Some(VecIcon::Ban),
-                        if lang == Lang::ZhCn { "取消" } else { "Cancel" }.to_string(),
+                        s.btn_cancel.to_string(),
                         0u8,
                     )
                 } else if let Some(tree) = &self.disk_tree {
                     let cur = tree.resolve_by_indices(&self.disk_nav_path);
                     (
                         format!("{} · {}", cur.name, format_bytes(cur.size)),
-                        format!("{} 个文件夹", cur.dir_count),
-                        format!("{} 个文件", cur.file_count),
+                        fill(s.hdr_disk_dirs, &[&cur.dir_count.to_string()]),
+                        fill(s.hdr_files, &[&cur.file_count.to_string()]),
                         None,
-                        if lang == Lang::ZhCn { "重新分析" } else { "Rescan" }.to_string(),
+                        s.disk_btn_rescan.to_string(),
                         8u8,
                     )
                 } else {
                     (
-                        if lang == Lang::ZhCn { "磁盘结构分析" } else { "Disk Analyzer" }.to_string(),
+                        s.hdr_disk_title.to_string(),
                         self.disk_target.display().to_string(),
-                        if lang == Lang::ZhCn { "按大小排序 · 双击下钻" } else { "Sorted by size" }.to_string(),
+                        s.hdr_disk_sort.to_string(),
                         None,
-                        if lang == Lang::ZhCn { "开始分析" } else { "Analyze" }.to_string(),
+                        s.btn_analyze.to_string(),
                         8u8,
                     )
                 }
@@ -2042,7 +1865,7 @@ impl WCleanerApp {
     // --- 3. Bottom Joined Navigation Bar + Theme Toggle ----------------------
 
     fn render_bottom_bar(&mut self, ctx: &egui::Context, pal: Palette) {
-        let lang = self.settings.language;
+        let s = strings(self.settings.language);
         egui::TopBottomPanel::bottom("bottom_nav")
             .frame(
                 egui::Frame::none()
@@ -2058,12 +1881,12 @@ impl WCleanerApp {
             )
             .show(ctx, |ui| {
                 let tabs = [
-                    (ActiveTab::Cleaner, VecIcon::Shield, if lang == Lang::ZhCn { "缓存清理" } else { "Clean" }),
-                    (ActiveTab::Duplicates, VecIcon::Layers, if lang == Lang::ZhCn { "重复文件" } else { "Dups" }),
-                    (ActiveTab::AiCache, VecIcon::Spark, if lang == Lang::ZhCn { "AI工具缓存" } else { "AI Cache" }),
-                    (ActiveTab::Disk, VecIcon::Folder, if lang == Lang::ZhCn { "磁盘分析" } else { "Disk" }),
-                    (ActiveTab::Registry, VecIcon::FileDoc, if lang == Lang::ZhCn { "注册表清理" } else { "Registry" }),
-                    (ActiveTab::Tweaks, VecIcon::Wrench, if lang == Lang::ZhCn { "系统优化" } else { "Tweaks" }),
+                    (ActiveTab::Cleaner, VecIcon::Shield, s.nav_clean),
+                    (ActiveTab::Duplicates, VecIcon::Layers, s.nav_dups),
+                    (ActiveTab::AiCache, VecIcon::Spark, s.nav_ai),
+                    (ActiveTab::Disk, VecIcon::Folder, s.nav_disk),
+                    (ActiveTab::Registry, VecIcon::FileDoc, s.nav_registry),
+                    (ActiveTab::Tweaks, VecIcon::Wrench, s.nav_tweaks),
                 ];
 
                 let full_w = ui.available_width();
@@ -2173,23 +1996,13 @@ impl WCleanerApp {
             .inner_margin(Margin::symmetric(14.0, 8.0))
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
-                    let opts = if lang == Lang::ZhCn {
-                        [
-                            (CleanerFilter::DefaultClean, "默认清理"),
-                            (CleanerFilter::CustomSelect, "选择清理"),
-                            (CleanerFilter::ChineseApps, "国产软件"),
-                            (CleanerFilter::SystemBrowser, "系统/浏览器"),
-                            (CleanerFilter::ScanResults, "扫描结果"),
-                        ]
-                    } else {
-                        [
-                            (CleanerFilter::DefaultClean, "Default"),
-                            (CleanerFilter::CustomSelect, "Select"),
-                            (CleanerFilter::ChineseApps, "CN Apps"),
-                            (CleanerFilter::SystemBrowser, "System/Web"),
-                            (CleanerFilter::ScanResults, "Results"),
-                        ]
-                    };
+                    let opts = [
+                        (CleanerFilter::DefaultClean, s.clean_filter_default),
+                        (CleanerFilter::CustomSelect, s.clean_filter_select),
+                        (CleanerFilter::ChineseApps, s.clean_filter_cn),
+                        (CleanerFilter::SystemBrowser, s.clean_filter_system),
+                        (CleanerFilter::ScanResults, s.clean_filter_results),
+                    ];
                     segmented_pills(ui, pal, &mut self.cleaner_filter, &opts);
                 });
             });
@@ -2243,9 +2056,9 @@ impl WCleanerApp {
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
                     let heading = if self.cleaner_filter == CleanerFilter::ScanResults {
-                        format!("{} ({})", if lang == Lang::ZhCn { "扫描结果" } else { "Results" }, count_shown)
+                        format!("{} ({})", s.cleaner_heading_results, count_shown)
                     } else {
-                        format!("{} ({})", if lang == Lang::ZhCn { "清理项目" } else { "Entries" }, count_shown)
+                        format!("{} ({})", s.cleaner_heading_entries, count_shown)
                     };
                     ui.label(egui::RichText::new(heading).size(13.5).strong());
 
@@ -2280,15 +2093,7 @@ impl WCleanerApp {
         egui::ScrollArea::vertical().show(ui, |ui| {
             if self.cleaner_filter == CleanerFilter::ScanResults {
                 if self.scan_results.is_empty() {
-                    render_empty_state(
-                        ui,
-                        pal,
-                        if lang == Lang::ZhCn {
-                            "暂无扫描结果，请点击上方“开始扫描”执行分析。"
-                        } else {
-                            "No scan results yet. Click Scan Now."
-                        },
-                    );
+                    render_empty_state(ui, pal, s.cleaner_empty_scan);
                     return;
                 }
 
@@ -2305,7 +2110,7 @@ impl WCleanerApp {
                         "HIT",
                         pal.accent,
                         &r.entry_name,
-                        &format!("{} 文件", r.files.len()),
+                        &fill(s.clean_hit_files, &[&r.files.len().to_string()]),
                         &format_bytes(r.total_bytes),
                         pal.green,
                     );
@@ -2335,11 +2140,10 @@ impl WCleanerApp {
                                     .filter(|f| self.scan_selected_files.contains(&f.path))
                                     .count();
                                 ui.label(
-                                    egui::RichText::new(if lang == Lang::ZhCn {
-                                        format!("本项已选 {} / 共 {} 个文件", checked_count, r.files.len())
-                                    } else {
-                                        format!("{} of {} files selected", checked_count, r.files.len())
-                                    })
+                                    egui::RichText::new(fill(
+                                        s.clean_entry_selected,
+                                        &[&checked_count.to_string(), &r.files.len().to_string()],
+                                    ))
                                     .small()
                                     .color(pal.text_muted),
                                 );
@@ -2382,13 +2186,8 @@ impl WCleanerApp {
                                             .max_rect(right_rect)
                                             .layout(egui::Layout::right_to_left(egui::Align::Center)),
                                     );
-                                    if compact_pill_button(
-                                        &mut right_ui,
-                                        pal,
-                                        if lang == Lang::ZhCn { "打开目录" } else { "Open Dir" },
-                                        false,
-                                    )
-                                    .on_hover_text(&f.path)
+                                    if compact_pill_button(&mut right_ui, pal, s.btn_open_dir, false)
+                                        .on_hover_text(&f.path)
                                     .clicked()
                                     {
                                         open_file_in_explorer(&f.path);
@@ -2403,21 +2202,15 @@ impl WCleanerApp {
                                 if r.files.len() > limit {
                                     ui.horizontal(|ui| {
                                         ui.label(
-                                            egui::RichText::new(if lang == Lang::ZhCn {
-                                                format!("… 还有 {} 个未显示（已勾选）", r.files.len() - limit)
-                                            } else {
-                                                format!("… {} more not shown (selected)", r.files.len() - limit)
-                                            })
+                                            egui::RichText::new(fill(
+                                                s.clean_more_hidden,
+                                                &[&(r.files.len() - limit).to_string()],
+                                            ))
                                             .small()
                                             .color(pal.text_muted),
                                         );
-                                        if compact_pill_button(
-                                            ui,
-                                            pal,
-                                            if lang == Lang::ZhCn { "加载更多" } else { "Load more" },
-                                            false,
-                                        )
-                                        .clicked()
+                                        if compact_pill_button(ui, pal, s.btn_load_more, false)
+                                            .clicked()
                                         {
                                             *self
                                                 .scan_file_limits
@@ -2431,11 +2224,7 @@ impl WCleanerApp {
                 }
             } else {
                 if filtered_indices.is_empty() {
-                    render_empty_state(
-                        ui,
-                        pal,
-                        if lang == Lang::ZhCn { "当前分类下暂无匹配条目。" } else { "No matching entries." },
-                    );
+                    render_empty_state(ui, pal, s.cleaner_empty_filter);
                     return;
                 }
                 let scan_sizes: HashMap<&str, u64> = self
@@ -2458,9 +2247,9 @@ impl WCleanerApp {
                     let right_metric = if let Some(&bytes) = scan_sizes.get(entry.name.as_str()) {
                         format_bytes(bytes)
                     } else if entry.warning.is_some() {
-                        if lang == Lang::ZhCn { "慎选" } else { "Warn" }.into()
+                        s.tag_warn.into()
                     } else if selected {
-                        if lang == Lang::ZhCn { "已选" } else { "On" }.into()
+                        s.tag_selected.into()
                     } else {
                         "—".into()
                     };
@@ -2512,21 +2301,12 @@ impl WCleanerApp {
             .fill(pal.bg_page)
             .inner_margin(Margin::symmetric(14.0, 8.0))
             .show(ui, |ui| {
-                let opts = if lang == Lang::ZhCn {
-                    [
-                        (DupFilter::All, "全部"),
-                        (DupFilter::SameContent, "同大小/内容"),
-                        (DupFilter::SameName, "同名文件"),
-                        (DupFilter::Numbered, "多序号副本"),
-                    ]
-                } else {
-                    [
-                        (DupFilter::All, "All"),
-                        (DupFilter::SameContent, "Same Size"),
-                        (DupFilter::SameName, "Same Name"),
-                        (DupFilter::Numbered, "Numbered"),
-                    ]
-                };
+                let opts = [
+                    (DupFilter::All, s.dup_filter_all),
+                    (DupFilter::SameContent, s.dup_filter_same_content),
+                    (DupFilter::SameName, s.dup_filter_same_name),
+                    (DupFilter::Numbered, s.dup_filter_numbered),
+                ];
                 segmented_pills(ui, pal, &mut self.dup_filter, &opts);
             });
         draw_hairline(ui, pal);
@@ -2536,40 +2316,19 @@ impl WCleanerApp {
             .inner_margin(Margin::symmetric(14.0, 8.0))
             .show(ui, |ui| {
                 ui.horizontal_wrapped(|ui| {
-                    if compact_pill_button(
-                        ui,
-                        pal,
-                        if lang == Lang::ZhCn { "+ 目录" } else { "+ Folder" },
-                        false,
-                    )
-                    .clicked()
-                    {
+                    if compact_pill_button(ui, pal, s.btn_add_folder, false).clicked() {
                         self.pick_folder_sync(FolderPickTarget::Duplicates);
                     }
 
-                    if compact_pill_button(
-                        ui,
-                        pal,
-                        if lang == Lang::ZhCn { "智能选" } else { "Auto" },
-                        false,
-                    )
-                    .clicked()
-                    {
+                    if compact_pill_button(ui, pal, s.dup_smart_select, false).clicked() {
                         self.dup_selected = smart_select_duplicates(&self.dup_groups);
                     }
 
-                    if !self.dup_groups.is_empty() {
-                        if compact_pill_button(
-                            ui,
-                            pal,
-                            if lang == Lang::ZhCn { "重新查找" } else { "Rescan" },
-                            false,
-                        )
-                        .clicked()
-                            && !self.busy
-                        {
-                            self.start_scan_duplicates();
-                        }
+                    if !self.dup_groups.is_empty()
+                        && compact_pill_button(ui, pal, s.dup_btn_rescan, false).clicked()
+                        && !self.busy
+                    {
+                        self.start_scan_duplicates();
                     }
                 });
 
@@ -2579,22 +2338,10 @@ impl WCleanerApp {
                     let resp = ui.add(
                         egui::TextEdit::singleline(&mut self.dup_path_input)
                             .desired_width(input_w)
-                            .hint_text(if lang == Lang::ZhCn {
-                                "也可直接粘贴目录路径（如 D:\\Downloads）..."
-                            } else {
-                                "Or paste folder path directly..."
-                            }),
+                            .hint_text(s.dup_path_hint),
                     );
                     let enter = resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                    if compact_pill_button(
-                        ui,
-                        pal,
-                        if lang == Lang::ZhCn { "+ 添加" } else { "+ Add" },
-                        false,
-                    )
-                    .clicked()
-                        || enter
-                    {
+                    if compact_pill_button(ui, pal, s.btn_add, false).clicked() || enter {
                         let raw = self.dup_path_input.trim().trim_matches('"');
                         if !raw.is_empty() {
                             let p = PathBuf::from(raw);
@@ -2605,11 +2352,7 @@ impl WCleanerApp {
                                 self.dup_path_input.clear();
                             } else {
                                 self.toast = Some((
-                                    if lang == Lang::ZhCn {
-                                        format!("目录不存在：{}", raw)
-                                    } else {
-                                        format!("Folder not found: {}", raw)
-                                    },
+                                    fill(s.path_not_found, &[raw]),
                                     ToastKind::Warning,
                                 ));
                             }
@@ -2707,7 +2450,7 @@ impl WCleanerApp {
                     code,
                     col,
                     &g.label,
-                    &format!("{} 份", g.files.len()),
+                    &fill(s.dup_copies, &[&g.files.len().to_string()]),
                     &format_bytes(g.reclaimable_bytes),
                     pal.green,
                 );
@@ -2764,14 +2507,9 @@ impl WCleanerApp {
                                         .max_rect(right_rect)
                                         .layout(egui::Layout::right_to_left(egui::Align::Center)),
                                 );
-                                if compact_pill_button(
-                                    &mut right_ui,
-                                    pal,
-                                    if lang == Lang::ZhCn { "打开目录" } else { "Open Dir" },
-                                    false,
-                                )
-                                .on_hover_text(&path_str)
-                                .clicked()
+                                if compact_pill_button(&mut right_ui, pal, s.btn_open_dir, false)
+                                    .on_hover_text(&path_str)
+                                    .clicked()
                                 {
                                     open_file_in_explorer(&path_str);
                                 }
@@ -2799,21 +2537,12 @@ impl WCleanerApp {
             .fill(pal.bg_page)
             .inner_margin(Margin::symmetric(14.0, 8.0))
             .show(ui, |ui| {
-                let opts = if lang == Lang::ZhCn {
-                    [
-                        (AiFilter::All, "全部"),
-                        (AiFilter::Tools, "AI工具"),
-                        (AiFilter::ModelsGpu, "模型/GPU"),
-                        (AiFilter::BuildTemp, "编译/临时"),
-                    ]
-                } else {
-                    [
-                        (AiFilter::All, "All"),
-                        (AiFilter::Tools, "AI Apps"),
-                        (AiFilter::ModelsGpu, "Models/GPU"),
-                        (AiFilter::BuildTemp, "Build/Temp"),
-                    ]
-                };
+                let opts = [
+                    (AiFilter::All, s.ai_filter_all),
+                    (AiFilter::Tools, s.ai_filter_tools),
+                    (AiFilter::ModelsGpu, s.ai_filter_models),
+                    (AiFilter::BuildTemp, s.ai_filter_build),
+                ];
                 segmented_pills(ui, pal, &mut self.ai_filter, &opts);
             });
         draw_hairline(ui, pal);
@@ -2823,29 +2552,15 @@ impl WCleanerApp {
             .inner_margin(Margin::symmetric(14.0, 8.0))
             .show(ui, |ui| {
                 ui.horizontal_wrapped(|ui| {
-                    if compact_pill_button(
-                        ui,
-                        pal,
-                        if lang == Lang::ZhCn { "+ 项目目录" } else { "+ Project" },
-                        false,
-                    )
-                    .clicked()
-                    {
+                    if compact_pill_button(ui, pal, s.ai_add_project, false).clicked() {
                         self.pick_folder_sync(FolderPickTarget::AiProject);
                     }
 
-                    if !self.ai_items.is_empty() {
-                        if compact_pill_button(
-                            ui,
-                            pal,
-                            if lang == Lang::ZhCn { "重新扫描" } else { "Rescan" },
-                            false,
-                        )
-                        .clicked()
-                            && !self.busy
-                        {
-                            self.start_scan_ai_cache();
-                        }
+                    if !self.ai_items.is_empty()
+                        && compact_pill_button(ui, pal, s.ai_btn_rescan, false).clicked()
+                        && !self.busy
+                    {
+                        self.start_scan_ai_cache();
                     }
                 });
 
@@ -2855,22 +2570,10 @@ impl WCleanerApp {
                     let resp = ui.add(
                         egui::TextEdit::singleline(&mut self.ai_path_input)
                             .desired_width(input_w)
-                            .hint_text(if lang == Lang::ZhCn {
-                                "也可直接粘贴项目目录路径（如 D:\\Projects）..."
-                            } else {
-                                "Or paste project directory path..."
-                            }),
+                            .hint_text(s.ai_path_hint),
                     );
                     let enter = resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                    if compact_pill_button(
-                        ui,
-                        pal,
-                        if lang == Lang::ZhCn { "+ 添加" } else { "+ Add" },
-                        false,
-                    )
-                    .clicked()
-                        || enter
-                    {
+                    if compact_pill_button(ui, pal, s.btn_add, false).clicked() || enter {
                         let raw = self.ai_path_input.trim().trim_matches('"');
                         if !raw.is_empty() {
                             let p = PathBuf::from(raw);
@@ -2884,11 +2587,7 @@ impl WCleanerApp {
                                 self.ai_path_input.clear();
                             } else {
                                 self.toast = Some((
-                                    if lang == Lang::ZhCn {
-                                        format!("目录不存在：{}", raw)
-                                    } else {
-                                        format!("Folder not found: {}", raw)
-                                    },
+                                    fill(s.path_not_found, &[raw]),
                                     ToastKind::Warning,
                                 ));
                             }
@@ -2942,18 +2641,11 @@ impl WCleanerApp {
 
             if visible.is_empty() {
                 if !self.ai_items.is_empty() && self.ai_filter != AiFilter::All {
-                    let hint = if lang == Lang::ZhCn {
-                        format!(
-                            "当前分类下暂无命中项（共检测到 {} 项缓存，可切换至“全部”查看）",
-                            self.ai_items.len()
-                        )
-                    } else {
-                        format!(
-                            "No items in this category ({} total found — switch to 'All' to view)",
-                            self.ai_items.len()
-                        )
-                    };
-                    render_empty_state(ui, pal, &hint);
+                    render_empty_state(
+                        ui,
+                        pal,
+                        &fill(s.ai_empty_category, &[&self.ai_items.len().to_string()]),
+                    );
                 } else {
                     render_empty_state(ui, pal, s.ai_empty_hint);
                 }
@@ -2995,11 +2687,7 @@ impl WCleanerApp {
                     AiCacheKind::BuildArtifacts => ("BLD", pal.orange),
                     AiCacheKind::AiTempFiles => ("TMP", pal.red),
                 };
-                let count_tag = if lang == Lang::ZhCn {
-                    format!("{} 项", items.len())
-                } else {
-                    format!("{} items", items.len())
-                };
+                let count_tag = fill(s.count_items, &[&items.len().to_string()]);
                 let resp = render_flat_row(
                     ui,
                     pal,
@@ -3065,14 +2753,9 @@ impl WCleanerApp {
                                         .max_rect(right_rect)
                                         .layout(egui::Layout::right_to_left(egui::Align::Center)),
                                 );
-                                if compact_pill_button(
-                                    &mut right_ui,
-                                    pal,
-                                    if lang == Lang::ZhCn { "打开目录" } else { "Open Dir" },
-                                    false,
-                                )
-                                .on_hover_text(item.display_desc(lang))
-                                .clicked()
+                                if compact_pill_button(&mut right_ui, pal, s.btn_open_dir, false)
+                                    .on_hover_text(item.display_desc(lang))
+                                    .clicked()
                                 {
                                     open_file_in_explorer(&path_str);
                                 }
@@ -3100,19 +2783,11 @@ impl WCleanerApp {
             .fill(pal.bg_page)
             .inner_margin(Margin::symmetric(14.0, 8.0))
             .show(ui, |ui| {
-                let opts = if lang == Lang::ZhCn {
-                    [
-                        (TweakFilter::All, "全部"),
-                        (TweakFilter::Open, "未应用"),
-                        (TweakFilter::Applied, "已应用"),
-                    ]
-                } else {
-                    [
-                        (TweakFilter::All, "All"),
-                        (TweakFilter::Open, "Open"),
-                        (TweakFilter::Applied, "Applied"),
-                    ]
-                };
+                let opts = [
+                    (TweakFilter::All, s.tweaks_filter_all),
+                    (TweakFilter::Open, s.tweaks_open),
+                    (TweakFilter::Applied, s.tweaks_applied),
+                ];
                 segmented_pills(ui, pal, &mut self.tweak_filter, &opts);
             });
         draw_hairline(ui, pal);
@@ -3125,31 +2800,19 @@ impl WCleanerApp {
                     if compact_pill_button(
                         ui,
                         pal,
-                        if lang == Lang::ZhCn { "应用所选" } else { "Apply" },
+                        s.tweaks_btn_apply,
                         !self.tweak_selected.is_empty(),
                     )
                     .clicked() && !self.busy
                     {
                         self.start_tweak_action(true);
                     }
-                    if compact_pill_button(
-                        ui,
-                        pal,
-                        if lang == Lang::ZhCn { "还原所选" } else { "Reset" },
-                        false,
-                    )
-                    .clicked() && !self.busy
+                    if compact_pill_button(ui, pal, s.tweaks_btn_reset, false).clicked()
+                        && !self.busy
                     {
                         self.start_tweak_action(false);
                     }
-                    if compact_pill_button(
-                        ui,
-                        pal,
-                        if lang == Lang::ZhCn { "重启桌面" } else { "Explorer" },
-                        false,
-                    )
-                    .clicked()
-                    {
+                    if compact_pill_button(ui, pal, s.tweaks_btn_explorer, false).clicked() {
                         let _ = TweakDatabase::restart_explorer();
                     }
                 });
@@ -3251,11 +2914,7 @@ impl WCleanerApp {
             .inner_margin(Margin::symmetric(14.0, 8.0))
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
-                    let filter_opts = if lang == Lang::ZhCn {
-                        [(false, "全部"), (true, "仅文件夹")]
-                    } else {
-                        [(false, "All"), (true, "Folders")]
-                    };
+                    let filter_opts = [(false, s.disk_filter_all), (true, s.disk_filter_dirs)];
                     segmented_pills(ui, pal, &mut self.disk_only_dirs, &filter_opts);
 
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -3264,7 +2923,7 @@ impl WCleanerApp {
                                 ui,
                                 pal,
                                 Some((VecIcon::Back, pal.text_primary)),
-                                if lang == Lang::ZhCn { "返回上级" } else { "Up" },
+                                s.btn_up,
                                 false,
                                 false,
                                 true,
@@ -3294,14 +2953,7 @@ impl WCleanerApp {
                         }
                     }
 
-                    if compact_pill_button(
-                        ui,
-                        pal,
-                        if lang == Lang::ZhCn { "+ 目录" } else { "+ Folder" },
-                        false,
-                    )
-                    .clicked()
-                    {
+                    if compact_pill_button(ui, pal, s.btn_add_folder, false).clicked() {
                         self.pick_folder_sync(FolderPickTarget::DiskAnalyze);
                     }
                 });
@@ -3338,11 +2990,9 @@ impl WCleanerApp {
                         }
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             let hint = if cur_has_subdirs {
-                                if lang == Lang::ZhCn { "双击文件夹进入下级" } else { "Double-click folder" }
-                            } else if lang == Lang::ZhCn {
-                                "当前目录无子文件夹"
+                                s.disk_hint_subdirs
                             } else {
-                                "No subfolders"
+                                s.disk_hint_nosub
                             };
                             ui.label(egui::RichText::new(hint).small().color(pal.text_muted));
                         });
@@ -3362,15 +3012,9 @@ impl WCleanerApp {
             .show(ui, |ui| {
                 let Some(tree) = &self.disk_tree else {
                     let msg = if self.busy {
-                        if lang == Lang::ZhCn {
-                            "正在高速并行分析磁盘目录占用情况，请稍候…"
-                        } else {
-                            "Analyzing disk space usage in parallel…"
-                        }
-                    } else if lang == Lang::ZhCn {
-                        "选择上方盘符（如 C:\\）或自定义目录后点击“开始分析”，将按空间占比从大到小排序，双击任意文件夹可逐级深入分析。"
+                        s.disk_empty_busy
                     } else {
-                        "Select a drive or folder and click Analyze. Double-click any folder to drill down by size."
+                        s.disk_empty_hint
                     };
                     render_empty_state(ui, pal, msg);
                     return;
@@ -3393,15 +3037,7 @@ impl WCleanerApp {
                     .collect();
 
                 if visible.is_empty() {
-                    render_empty_state(
-                        ui,
-                        pal,
-                        if lang == Lang::ZhCn {
-                            "该目录下没有可显示的子项。"
-                        } else {
-                            "No items in this directory."
-                        },
-                    );
+                    render_empty_state(ui, pal, s.disk_empty_dir);
                     return;
                 }
 
@@ -3500,14 +3136,9 @@ impl WCleanerApp {
                             .layout(egui::Layout::right_to_left(egui::Align::Center)),
                     );
                     let path_str = child.path.to_string_lossy().to_string();
-                    if compact_pill_button(
-                        &mut right_ui,
-                        pal,
-                        if lang == Lang::ZhCn { "打开目录" } else { "Open Dir" },
-                        false,
-                    )
-                    .on_hover_text(&path_str)
-                    .clicked()
+                    if compact_pill_button(&mut right_ui, pal, s.btn_open_dir, false)
+                        .on_hover_text(&path_str)
+                        .clicked()
                     {
                         if child.is_dir {
                             open_folder_in_explorer(&child.path);
@@ -3762,7 +3393,7 @@ impl WCleanerApp {
                             ui,
                             pal,
                             Some((VecIcon::Back, pal.text_secondary)),
-                            if lang == Lang::ZhCn { "返回" } else { "Back" },
+                            s.btn_back,
                             false,
                             false,
                             true,
@@ -3791,10 +3422,7 @@ impl WCleanerApp {
                                     if std::fs::write(&file, &self.custom_content).is_ok() {
                                         self.custom_files = list_custom_files();
                                         self.start_load_entries();
-                                        self.toast = Some((
-                                            if lang == Lang::ZhCn { "自定义规则已保存并重载" } else { "Saved & reloaded" }.into(),
-                                            ToastKind::Success,
-                                        ));
+                                        self.toast = Some((s.custom_saved.to_string(), ToastKind::Success));
                                     }
                                 }
                             }
@@ -3878,7 +3506,7 @@ impl WCleanerApp {
                             ui,
                             pal,
                             Some((VecIcon::Back, pal.text_secondary)),
-                            if lang == Lang::ZhCn { "返回" } else { "Back" },
+                            s.btn_back,
                             false,
                             false,
                             true,
@@ -3940,12 +3568,7 @@ impl WCleanerApp {
                                     )
                                     .clicked()
                                     {
-                                        let title = if lang == Lang::ZhCn {
-                                            "选择自定义 INI 规则库"
-                                        } else {
-                                            "Select Custom INI Database"
-                                        };
-                                        if let Some(p) = pick_ini_file_windows_sta(title) {
+                                        if let Some(p) = pick_ini_file_windows_sta(s.settings_pick_db) {
                                             self.settings.custom_database_path =
                                                 Some(p.to_string_lossy().to_string());
                                             db_changed = true;
@@ -4001,11 +3624,7 @@ impl WCleanerApp {
                                         ui,
                                         pal,
                                         Some((VecIcon::Trash, pal.red)),
-                                        &format!(
-                                            "{} ({})",
-                                            if lang == Lang::ZhCn { "移除所选" } else { "Remove" },
-                                            sel_ex_count
-                                        ),
+                                        &format!("{} ({})", s.settings_remove_selected, sel_ex_count),
                                         false,
                                         true,
                                         true,
@@ -4051,16 +3670,9 @@ impl WCleanerApp {
                                 egui::TextEdit::singleline(&mut self.new_exclusion_input)
                                     .desired_width(w)
                                     .margin(Vec2::new(8.0, 5.0))
-                                    .hint_text("PATH|C:\\Temp 或 FILE|C:\\a.log"),
+                                    .hint_text(s.settings_exclusion_hint),
                             );
-                            if compact_pill_button(
-                                ui,
-                                pal,
-                                if lang == Lang::ZhCn { "+ 添加" } else { "+ Add" },
-                                true,
-                            )
-                            .clicked()
-                            {
+                            if compact_pill_button(ui, pal, s.btn_add, true).clicked() {
                                 let v = self.new_exclusion_input.trim().to_string();
                                 if !v.is_empty() && !self.settings.global_exclusions.contains(&v) {
                                     self.settings.global_exclusions.push(v);
@@ -4205,11 +3817,8 @@ impl WCleanerApp {
                                                             egui::Align::Center,
                                                         ),
                                                         |ui| {
-                                                            let items_lbl = if lang == Lang::ZhCn {
-                                                                format!("{} 项", h.items_removed)
-                                                            } else {
-                                                                format!("{} items", h.items_removed)
-                                                            };
+                                                            let items_lbl =
+                                                                fill(s.count_items, &[&h.items_removed.to_string()]);
                                                             draw_subtle_tag(ui, pal, &items_lbl);
                                                             ui.add_space(6.0);
                                                             ui.label(
@@ -4246,11 +3855,7 @@ impl WCleanerApp {
 
         if let ConfirmAction::CloseLockingApps { apps, scans } = action {
             let mut open = true;
-            let title = if lang == Lang::ZhCn {
-                "检测到正在运行的占用程序"
-            } else {
-                "Running Apps Locking Caches"
-            };
+            let title = s.modal_locking_title;
             egui::Window::new(title)
                 .open(&mut open)
                 .collapsible(false)
@@ -4260,12 +3865,7 @@ impl WCleanerApp {
                     ui.set_min_width(360.0);
                     ui.add(
                         egui::Label::new(
-                            egui::RichText::new(if lang == Lang::ZhCn {
-                                "以下程序正在运行，其缓存文件正被系统锁定（即使以管理员运行也无法直接删除）："
-                            } else {
-                                "The following running apps are locking cache files (even with Administrator rights):"
-                            })
-                            .color(pal.text_secondary),
+                            egui::RichText::new(s.modal_locking_body).color(pal.text_secondary),
                         )
                         .wrap(),
                     );
@@ -4291,19 +3891,7 @@ impl WCleanerApp {
                         });
                     ui.add_space(12.0);
                     ui.horizontal(|ui| {
-                        if primary_cta_button(
-                            ui,
-                            pal,
-                            None,
-                            if lang == Lang::ZhCn {
-                                "关闭以上程序并清理"
-                            } else {
-                                "Close Apps & Clean"
-                            },
-                            true,
-                        )
-                        .clicked()
-                        {
+                        if primary_cta_button(ui, pal, None, s.modal_close_apps, true).clicked() {
                             self.confirm_modal = None;
                             self.start_clean_with_scans(scans.clone(), Some(apps.clone()));
                         }
@@ -4311,11 +3899,7 @@ impl WCleanerApp {
                             ui,
                             pal,
                             None,
-                            if lang == Lang::ZhCn {
-                                "直接清理"
-                            } else {
-                                "Clean Anyway"
-                            },
+                            s.modal_clean_anyway,
                             false,
                             false,
                             true,
@@ -4338,11 +3922,7 @@ impl WCleanerApp {
 
         if let ConfirmAction::ElevateForClean(denied_count) = action {
             let mut open = true;
-            let title = if lang == Lang::ZhCn {
-                "需要管理员权限"
-            } else {
-                "Administrator Privileges Required"
-            };
+            let title = s.modal_elevate_title;
             egui::Window::new(title)
                 .open(&mut open)
                 .collapsible(false)
@@ -4352,49 +3932,23 @@ impl WCleanerApp {
                     ui.set_min_width(360.0);
                     ui.add(
                         egui::Label::new(
-                            egui::RichText::new(if lang == Lang::ZhCn {
-                                format!(
-                                    "有 {} 个文件因权限不足未能删除，是否以管理员身份重新启动 WCleaner 以继续清理？",
-                                    denied_count
-                                )
-                            } else {
-                                format!(
-                                    "{} file(s) require Administrator privileges to delete. Restart WCleaner as Administrator?",
-                                    denied_count
-                                )
-                            })
+                            egui::RichText::new(fill(
+                                s.modal_elevate_body,
+                                &[&denied_count.to_string()],
+                            ))
                             .color(pal.text_secondary),
                         )
                         .wrap(),
                     );
                     ui.add_space(12.0);
                     ui.horizontal(|ui| {
-                        if primary_cta_button(
-                            ui,
-                            pal,
-                            None,
-                            if lang == Lang::ZhCn {
-                                "以管理员身份重启"
-                            } else {
-                                "Restart as Admin"
-                            },
-                            true,
-                        )
-                        .clicked()
-                        {
+                        if primary_cta_button(ui, pal, None, s.modal_elevate_cta, true).clicked() {
                             self.confirm_modal = None;
                             if relaunch_as_admin() {
                                 ctx.send_viewport_cmd(ViewportCommand::Close);
                             }
                         }
-                        if compact_pill_button(
-                            ui,
-                            pal,
-                            if lang == Lang::ZhCn { "暂不" } else { "Later" },
-                            false,
-                        )
-                        .clicked()
-                        {
+                        if compact_pill_button(ui, pal, s.btn_later, false).clicked() {
                             self.confirm_modal = None;
                         }
                     });
@@ -4407,11 +3961,7 @@ impl WCleanerApp {
 
         if let ConfirmAction::CleanRegistry(issues) = action {
             let mut open = true;
-            let title = if lang == Lang::ZhCn {
-                "清理注册表项"
-            } else {
-                "Clean Registry Items"
-            };
+            let title = s.modal_reg_title;
             let kinds = [
                 RegIssueKind::InvalidUninstall,
                 RegIssueKind::InvalidStartup,
@@ -4436,17 +3986,7 @@ impl WCleanerApp {
                 .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
                 .show(ctx, |ui| {
                     ui.set_min_width(360.0);
-                    let msg = if lang == Lang::ZhCn {
-                        format!(
-                            "即将清理 {} 个注册表项。清理前会先保存可还原备份（.reg，双击即可恢复）。确认继续吗？",
-                            issues.len()
-                        )
-                    } else {
-                        format!(
-                            "Clean {} registry item(s)? A restorable .reg backup (double-click to restore) is saved first. Continue?",
-                            issues.len()
-                        )
-                    };
+                    let msg = fill(s.modal_reg_body, &[&issues.len().to_string()]);
                     ui.add(egui::Label::new(egui::RichText::new(msg).color(pal.text_secondary)).wrap());
                     if !breakdown.is_empty() {
                         ui.add_space(6.0);
@@ -4462,7 +4002,7 @@ impl WCleanerApp {
                             ui,
                             pal,
                             Some((VecIcon::Trash, pal.red)),
-                            if lang == Lang::ZhCn { "清理" } else { "Clean" },
+                            s.btn_clean,
                             false,
                             true,
                             true,
@@ -4491,12 +4031,7 @@ impl WCleanerApp {
             | ConfirmAction::CleanRegistry(_) => unreachable!(),
         };
 
-        let title = if lang == Lang::ZhCn {
-            "选择删除方式"
-        } else {
-            "Choose Deletion"
-        }
-        .to_string();
+        let title = s.modal_delete_title.to_string();
 
         let mut open = true;
         egui::Window::new(title)
@@ -4506,19 +4041,10 @@ impl WCleanerApp {
             .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
             .show(ctx, |ui| {
                 ui.set_min_width(360.0);
-                let msg = if lang == Lang::ZhCn {
-                    format!(
-                        "即将删除 {} 个项目（共 {}）。移到回收站可恢复，永久删除不可恢复——请选择删除方式。",
-                        count,
-                        format_bytes(bytes)
-                    )
-                } else {
-                    format!(
-                        "Delete {} items ({})? The recycle bin keeps them recoverable; permanent delete does not.",
-                        count,
-                        format_bytes(bytes)
-                    )
-                };
+                let msg = fill(
+                    s.modal_delete_body,
+                    &[&count.to_string(), &format_bytes(bytes)],
+                );
                 ui.add(egui::Label::new(egui::RichText::new(msg).color(pal.text_secondary)).wrap());
                 ui.add_space(12.0);
                 let (recycle_label, perm_label) = match &action {
@@ -4602,7 +4128,6 @@ impl eframe::App for WCleanerApp {
                 .collect()
         });
         if !dropped.is_empty() {
-            let lang = self.settings.language;
             match self.tab {
                 ActiveTab::Duplicates => {
                     let mut added = 0usize;
@@ -4613,12 +4138,9 @@ impl eframe::App for WCleanerApp {
                         }
                     }
                     if added > 0 {
+                        let s = strings(self.settings.language);
                         self.toast = Some((
-                            if lang == Lang::ZhCn {
-                                format!("已拖入添加 {} 个扫描目录", added)
-                            } else {
-                                format!("Added {} dropped folder(s)", added)
-                            },
+                            fill(s.dup_dropped_added, &[&added.to_string()]),
                             ToastKind::Info,
                         ));
                     }
