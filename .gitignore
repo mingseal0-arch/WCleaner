@@ -4,6 +4,7 @@
 Cargo.lock
 
 # Editor / OS
+.easycode/
 .vscode/
 .idea/
 *.swp
