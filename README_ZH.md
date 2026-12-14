@@ -16,9 +16,7 @@
 - **AI 与编译缓存清理**：
   - 自动检测并清理 Cursor、Windsurf、Trae、Kiro、VS Code、Antigravity、Zed、JetBrains、Claude Desktop、LM Studio、Ollama、HuggingFace、ModelScope、PyTorch/Triton、NVIDIA/AMD/Intel GPU 着色器缓存、pip/uv/Conda/Poetry/npm/pnpm/Bun/Cargo/Go 缓存。
   - 支持添加本地代码目录深度扫描 `target`、`.next`、`__pycache__`、`obj`、`*.tmp` 等编译与 AI 临时文件。
-- **Windows 更新缓存清理**：
-  - 扫描并清理 `%SystemRoot%\SoftwareDistribution\Download` 与传递优化缓存（清除后系统会按需重新下载，不影响已安装更新）。
-  - 支持逐项勾选，可选择**移至回收站**或**永久删除**。
+- **Windows 更新缓存清理**：`SoftwareDistribution\Download` 与传递优化缓存作为内置规则，随清理列表一起扫描、勾选与清理（清除后系统会按需重新下载，不影响已安装更新）。
 - **回收站清理**：清理页直接显示回收站占用体积与条目数，确认后一键永久清空。
 - **系统优化（System Tweaks）**：内置 98 条可逆 Windows 注册表优化规则（带完整简体中文说明），支持一键启用与还原。
 - **自定义规则与全局排除**：支持在线编辑自定义 INI 规则与全局路径/文件排除项，支持配置导入导出。

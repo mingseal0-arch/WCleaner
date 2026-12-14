@@ -36,9 +36,6 @@ use wcleaner_core::reg_cleaner::{
 use wcleaner_core::scanner::CleaningService;
 use wcleaner_core::settings::{AppSettings, ThemeMode};
 use wcleaner_core::tweaks::{localize_tweak_category, TweakDatabase, TweakState};
-use wcleaner_core::windows_update::{
-    clean_update_cache_items, scan_windows_update_caches, UpdateCacheItem,
-};
 use wcleaner_core::{
     custom_rules_dir, ensure_dir, is_portable_mode, resolve_data_file, EMBEDDED_WINAPP2_INI,
     EMBEDDED_WINAPP_CN_INI,
@@ -49,7 +46,6 @@ enum ActiveTab {
     Cleaner,
     Duplicates,
     AiCache,
-    WindowsUpdate,
     Disk,
     Registry,
     Tweaks,
@@ -115,7 +111,6 @@ enum ToastKind {
 enum ConfirmAction {
     PermanentDeleteDuplicates(Vec<PathBuf>, u64),
     PermanentDeleteAiCache(Vec<AiCacheItem>, u64),
-    PermanentDeleteUpdateCache(Vec<UpdateCacheItem>, u64),
     EmptyRecycleBin(RecycleBinInfo),
     CloseLockingApps {
         apps: Vec<LockingApp>,
@@ -148,12 +143,6 @@ enum WorkerEvent {
     },
     AiCacheScanned(Vec<AiCacheItem>),
     AiCacheCleaned {
-        summary: DeleteSummary,
-        cleaned_ids: Vec<String>,
-        mode: DeleteMode,
-    },
-    UpdateCacheScanned(Vec<UpdateCacheItem>),
-    UpdateCacheCleaned {
         summary: DeleteSummary,
         cleaned_ids: Vec<String>,
         mode: DeleteMode,
@@ -214,11 +203,6 @@ struct WCleanerApp {
     expanded_ai_group: Option<String>,
     ai_path_input: String,
 
-    // Windows Update Cache state
-    update_items: Vec<UpdateCacheItem>,
-    update_selected: HashSet<String>,
-    update_scanned_once: bool,
-
     // Recycle Bin state (shown on the Cleaner tab)
     recycle_info: Option<RecycleBinInfo>,
 
@@ -259,6 +243,10 @@ struct WCleanerApp {
     egui_ctx: egui::Context,
     busy: bool,
     clean_stage: Arc<AtomicU8>,
+    /// Items finished / items total of the running scan or clean task, driving the
+    /// header progress bar (`progress_total == 0` hides it).
+    progress_done: Arc<AtomicU64>,
+    progress_total: Arc<AtomicU64>,
     toast: Option<(String, ToastKind)>,
     cancel_flag: Arc<AtomicBool>,
     rx: Option<Receiver<WorkerEvent>>,
@@ -309,9 +297,6 @@ impl WCleanerApp {
             ai_scanned_once: false,
             expanded_ai_group: None,
             ai_path_input: String::new(),
-            update_items: Vec::new(),
-            update_selected: HashSet::new(),
-            update_scanned_once: false,
             recycle_info: None,
             reg_filter: RegFilter::All,
             reg_issues: Vec::new(),
@@ -337,6 +322,8 @@ impl WCleanerApp {
             egui_ctx: cc.egui_ctx.clone(),
             busy: false,
             clean_stage: Arc::new(AtomicU8::new(0)),
+            progress_done: Arc::new(AtomicU64::new(0)),
+            progress_total: Arc::new(AtomicU64::new(0)),
             toast: None,
             cancel_flag: Arc::new(AtomicBool::new(false)),
             rx: None,
@@ -353,6 +340,7 @@ impl WCleanerApp {
         self.cancel_flag.store(true, Ordering::Relaxed);
         self.cancel_flag = Arc::new(AtomicBool::new(false));
         self.clean_stage.store(0, Ordering::Relaxed);
+        self.progress_total.store(0, Ordering::Relaxed);
         self.rx = None;
         self.busy = false;
         let msg = if self.settings.language == Lang::ZhCn {
@@ -488,9 +476,13 @@ impl WCleanerApp {
         let ctx = self.egui_ctx.clone();
         self.rx = Some(rx);
 
+        self.progress_done.store(0, Ordering::Relaxed);
+        self.progress_total.store(picked.len() as u64, Ordering::Relaxed);
+        let progress_done = self.progress_done.clone();
+
         std::thread::spawn(move || {
             let svc = CleaningService::new(exclusions);
-            let mut results = svc.scan_entries(&picked, &cancel);
+            let mut results = svc.scan_entries_with_progress(&picked, &cancel, &progress_done);
             results.sort_by(|a, b| b.total_bytes.cmp(&a.total_bytes));
             let _ = tx.send(WorkerEvent::ScanFinished(results));
             ctx.request_repaint();
@@ -566,6 +558,16 @@ impl WCleanerApp {
         let ctx = self.egui_ctx.clone();
         self.rx = Some(rx);
 
+        self.progress_done.store(0, Ordering::Relaxed);
+        self.progress_total.store(
+            scans
+                .iter()
+                .map(|s| s.files.len() + s.reg_keys.len())
+                .sum::<usize>() as u64,
+            Ordering::Relaxed,
+        );
+        let progress_done = self.progress_done.clone();
+
         std::thread::spawn(move || {
             let closed_apps = if let Some(apps) = apps_to_close {
                 close_locking_apps(&apps)
@@ -573,7 +575,7 @@ impl WCleanerApp {
                 0
             };
             let svc = CleaningService::new(exclusions);
-            let cleaned = svc.clean_scan_results(&scans, &cancel);
+            let cleaned = svc.clean_scan_results_with_progress(&scans, &cancel, &progress_done);
             let freed_bytes = cleaned.iter().map(|c| c.freed_bytes).sum();
             let deleted_items = cleaned
                 .iter()
@@ -731,60 +733,6 @@ impl WCleanerApp {
         });
     }
 
-    fn start_scan_update_cache(&mut self) {
-        self.busy = true;
-        self.update_scanned_once = true;
-        self.toast = None;
-        self.update_items.clear();
-        self.update_selected.clear();
-        self.cancel_flag.store(true, Ordering::Relaxed);
-        self.cancel_flag = Arc::new(AtomicBool::new(false));
-
-        let cancel = self.cancel_flag.clone();
-        let (tx, rx) = mpsc::channel();
-        let ctx = self.egui_ctx.clone();
-        self.rx = Some(rx);
-
-        std::thread::spawn(move || {
-            let items = scan_windows_update_caches(&cancel);
-            let _ = tx.send(WorkerEvent::UpdateCacheScanned(items));
-            ctx.request_repaint();
-        });
-    }
-
-    fn start_clean_update_cache(&mut self, items: Vec<UpdateCacheItem>, mode: DeleteMode) {
-        if items.is_empty() {
-            self.toast = Some((
-                strings(self.settings.language).status_nothing_selected.to_string(),
-                ToastKind::Warning,
-            ));
-            return;
-        }
-        self.busy = true;
-        let (tx, rx) = mpsc::channel();
-        let ctx = self.egui_ctx.clone();
-        self.rx = Some(rx);
-
-        std::thread::spawn(move || {
-            let summary = clean_update_cache_items(&items, mode);
-            let failed_set: HashSet<String> = summary
-                .failed_paths
-                .iter()
-                .map(|s| s.to_ascii_lowercase())
-                .collect();
-            let cleaned_ids: Vec<String> = items
-                .iter()
-                .filter(|i| !failed_set.contains(&i.path.to_string_lossy().to_ascii_lowercase()))
-                .map(|i| i.id.clone())
-                .collect();
-            let _ = tx.send(WorkerEvent::UpdateCacheCleaned {
-                summary,
-                cleaned_ids,
-                mode,
-            });
-            ctx.request_repaint();
-        });
-    }
 
     fn start_empty_recycle_bin(&mut self) {
         self.busy = true;
@@ -902,6 +850,26 @@ impl WCleanerApp {
             let _ = tx.send(WorkerEvent::RegistryScanned(issues));
             ctx.request_repaint();
         });
+    }
+
+    /// Opens the confirmation dialog for the currently selected registry issues.
+    fn request_clean_registry(&mut self) {
+        let picked: Vec<RegIssue> = self
+            .reg_issues
+            .iter()
+            .filter(|i| self.reg_selected.contains(&i.id))
+            .cloned()
+            .collect();
+        if picked.is_empty() {
+            self.toast = Some((
+                strings(self.settings.language)
+                    .status_nothing_selected
+                    .to_string(),
+                ToastKind::Warning,
+            ));
+            return;
+        }
+        self.confirm_modal = Some(ConfirmAction::CleanRegistry(picked));
     }
 
     fn start_clean_registry(&mut self) {
@@ -1038,6 +1006,7 @@ impl WCleanerApp {
             Err(mpsc::TryRecvError::Empty) => return,
             Err(mpsc::TryRecvError::Disconnected) => {
                 self.busy = false;
+                self.progress_total.store(0, Ordering::Relaxed);
                 self.rx = None;
                 let msg = if self.settings.language == Lang::ZhCn {
                     "后台任务意外中断，已自动恢复就绪状态".to_string()
@@ -1050,6 +1019,7 @@ impl WCleanerApp {
         };
         {
             self.busy = false;
+            self.progress_total.store(0, Ordering::Relaxed);
             self.rx = None;
             let lang = self.settings.language;
 
@@ -1336,84 +1306,6 @@ impl WCleanerApp {
                         ),
                         (Lang::ZhCn, DeleteMode::Permanent) => format!(
                             "已永久删除 {} 项，释放 {}（跳过占用 {}）",
-                            summary.deleted_count,
-                            format_bytes(summary.freed_bytes),
-                            summary.failed_count
-                        ),
-                        _ => format!(
-                            "Cleaned {} items · {} freed ({} skipped)",
-                            summary.deleted_count,
-                            format_bytes(summary.freed_bytes),
-                            summary.failed_count
-                        ),
-                    };
-                    self.toast = Some((
-                        msg,
-                        if summary.deleted_count == 0 && summary.failed_count > 0 {
-                            ToastKind::Warning
-                        } else {
-                            ToastKind::Success
-                        },
-                    ));
-                }
-                WorkerEvent::UpdateCacheScanned(items) => {
-                    let total_bytes: u64 = items.iter().map(|i| i.size).sum();
-                    self.update_selected = items
-                        .iter()
-                        .filter(|i| i.default_selected)
-                        .map(|i| i.id.clone())
-                        .collect();
-                    self.update_items = items;
-                    let msg = if self.update_items.is_empty() {
-                        if lang == Lang::ZhCn {
-                            "未检测到 Windows 更新缓存（目录为空或不存在）".to_string()
-                        } else {
-                            "No Windows Update caches found.".to_string()
-                        }
-                    } else if lang == Lang::ZhCn {
-                        format!(
-                            "发现 {} 项更新缓存，总计 {}（已默认勾选）",
-                            self.update_items.len(),
-                            format_bytes(total_bytes)
-                        )
-                    } else {
-                        format!(
-                            "Found {} update caches totaling {}",
-                            self.update_items.len(),
-                            format_bytes(total_bytes)
-                        )
-                    };
-                    self.toast = Some((msg, ToastKind::Info));
-                }
-                WorkerEvent::UpdateCacheCleaned {
-                    summary,
-                    cleaned_ids,
-                    mode,
-                } => {
-                    self.settings
-                        .record_clean(summary.freed_bytes, summary.deleted_count);
-                    let id_set: HashSet<String> = cleaned_ids.into_iter().collect();
-                    self.update_selected.retain(|id| !id_set.contains(id));
-                    self.update_items.retain_mut(|item| {
-                        if !id_set.contains(&item.id) {
-                            return true;
-                        }
-                        if !item.path.exists() {
-                            return false;
-                        }
-                        item.size = wcleaner_core::duplicates::path_size(&item.path);
-                        item.size > 0
-                    });
-
-                    let msg = match (lang, mode) {
-                        (Lang::ZhCn, DeleteMode::RecycleBin) => format!(
-                            "已移入回收站 {} 项，{}（跳过占用 {}）",
-                            summary.deleted_count,
-                            format_bytes(summary.freed_bytes),
-                            summary.failed_count
-                        ),
-                        (Lang::ZhCn, DeleteMode::Permanent) => format!(
-                            "已永久删除 {} 项，{}（跳过占用 {}）",
                             summary.deleted_count,
                             format_bytes(summary.freed_bytes),
                             summary.failed_count
@@ -2041,42 +1933,6 @@ impl WCleanerApp {
                     )
                 }
             }
-            ActiveTab::WindowsUpdate => {
-                let total: u64 = self.update_items.iter().map(|i| i.size).sum();
-                if self.busy {
-                    (
-                        if lang == Lang::ZhCn { "正在扫描更新缓存…" } else { "Scanning…" }.to_string(),
-                        "SoftwareDistribution".to_string(),
-                        String::new(),
-                        Some(VecIcon::Ban),
-                        if lang == Lang::ZhCn { "取消" } else { "Cancel" }.to_string(),
-                        0u8,
-                    )
-                } else {
-                    (
-                        format!(
-                            "{} {}",
-                            if lang == Lang::ZhCn { "更新缓存" } else { "Update Caches" },
-                            format_bytes(total)
-                        ),
-                        format!("检测到 {} 项", self.update_items.len()),
-                        if lang == Lang::ZhCn {
-                            "可安全清除 · 会自动重新下载"
-                        } else {
-                            "Safe to clear · re-downloaded"
-                        }
-                            .to_string(),
-                        None,
-                        if self.update_scanned_once {
-                            if lang == Lang::ZhCn { "重新扫描" } else { "Rescan" }
-                        } else {
-                            if lang == Lang::ZhCn { "扫描更新缓存" } else { "Scan" }
-                        }
-                            .to_string(),
-                        9u8,
-                    )
-                }
-            }
             _ => return,
         };
 
@@ -2105,6 +1961,20 @@ impl WCleanerApp {
                                 ui.label(egui::RichText::new(&sub_right).size(12.5).color(pal.text_secondary));
                             }
                         });
+
+                        let total = self.progress_total.load(Ordering::Relaxed);
+                        if self.busy && total > 0 {
+                            let done = self.progress_done.load(Ordering::Relaxed).min(total);
+                            ui.add_space(3.0);
+                            ui.add(
+                                egui::ProgressBar::new(done as f32 / total as f32)
+                                    .desired_width(240.0)
+                                    .desired_height(10.0)
+                                    .text(
+                                        egui::RichText::new(format!("{done} / {total}")).size(10.5),
+                                    ),
+                            );
+                        }
                     });
 
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -2130,9 +2000,8 @@ impl WCleanerApp {
                                 4 => self.start_scan_ai_cache(),
                                 5 => self.start_check_tweaks(false),
                                 6 => self.start_scan_registry(),
-                                7 => self.start_clean_registry(),
+                                7 => self.request_clean_registry(),
                                 8 => self.start_analyze_disk(),
-                                9 => self.start_scan_update_cache(),
                                 _ => {}
                             }
                         }
@@ -2164,7 +2033,6 @@ impl WCleanerApp {
                     (ActiveTab::Cleaner, VecIcon::Shield, if lang == Lang::ZhCn { "缓存清理" } else { "Clean" }),
                     (ActiveTab::Duplicates, VecIcon::Layers, if lang == Lang::ZhCn { "重复文件" } else { "Dups" }),
                     (ActiveTab::AiCache, VecIcon::Spark, if lang == Lang::ZhCn { "AI工具缓存" } else { "AI Cache" }),
-                    (ActiveTab::WindowsUpdate, VecIcon::Sliders, if lang == Lang::ZhCn { "更新缓存" } else { "Update" }),
                     (ActiveTab::Disk, VecIcon::Folder, if lang == Lang::ZhCn { "磁盘分析" } else { "Disk" }),
                     (ActiveTab::Registry, VecIcon::FileDoc, if lang == Lang::ZhCn { "注册表清理" } else { "Registry" }),
                     (ActiveTab::Tweaks, VecIcon::Wrench, if lang == Lang::ZhCn { "系统优化" } else { "Tweaks" }),
@@ -2433,34 +2301,6 @@ impl WCleanerApp {
                             }
                         }
 
-                        let has_results = !self.scan_results.is_empty();
-                        if action_pill_button(
-                            ui,
-                            pal,
-                            Some((VecIcon::Trash, if has_results { pal.accent } else { pal.text_muted })),
-                            if lang == Lang::ZhCn { "清理" } else { "Clean" },
-                            has_results,
-                            false,
-                            !self.busy && has_results,
-                        )
-                        .clicked()
-                        {
-                            self.start_clean();
-                        }
-
-                        if action_pill_button(
-                            ui,
-                            pal,
-                            None,
-                            if lang == Lang::ZhCn { "扫描" } else { "Scan" },
-                            false,
-                            false,
-                            !self.busy,
-                        )
-                        .clicked()
-                        {
-                            self.start_scan();
-                        }
                     });
                 });
             });
@@ -2753,20 +2593,6 @@ impl WCleanerApp {
                     if action_pill_button(
                         ui,
                         pal,
-                        None,
-                        if lang == Lang::ZhCn { "开始查找" } else { "Scan" },
-                        true,
-                        false,
-                        !self.busy,
-                    )
-                    .clicked()
-                    {
-                        self.start_scan_duplicates();
-                    }
-
-                    if action_pill_button(
-                        ui,
-                        pal,
                         Some((VecIcon::Sliders, pal.accent)),
                         if lang == Lang::ZhCn { "智能选" } else { "Auto" },
                         false,
@@ -3037,170 +2863,6 @@ impl WCleanerApp {
         });
     }
 
-    // --- Windows Update Cache Body -------------------------------------------
-
-    fn render_update_cache_body(&mut self, ui: &mut egui::Ui, pal: Palette) {
-        let lang = self.settings.language;
-
-        egui::Frame::none()
-            .fill(pal.bg_page)
-            .inner_margin(Margin::symmetric(14.0, 8.0))
-            .show(ui, |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    if action_pill_button(
-                        ui,
-                        pal,
-                        None,
-                        if lang == Lang::ZhCn { "扫描" } else { "Scan" },
-                        true,
-                        false,
-                        !self.busy,
-                    )
-                    .clicked()
-                    {
-                        self.start_scan_update_cache();
-                    }
-
-                    let picked: Vec<UpdateCacheItem> = self
-                        .update_items
-                        .iter()
-                        .filter(|i| self.update_selected.contains(&i.id))
-                        .cloned()
-                        .collect();
-                    let picked_bytes: u64 = picked.iter().map(|i| i.size).sum();
-
-                    let rec_label = if picked.is_empty() {
-                        if lang == Lang::ZhCn { "回收站" } else { "Recycle" }.to_string()
-                    } else {
-                        format!(
-                            "{} ({})",
-                            if lang == Lang::ZhCn { "回收站" } else { "Recycle" },
-                            picked.len()
-                        )
-                    };
-                    if action_pill_button(
-                        ui,
-                        pal,
-                        Some((VecIcon::Trash, pal.accent)),
-                        &rec_label,
-                        !picked.is_empty(),
-                        false,
-                        !self.busy && !picked.is_empty(),
-                    )
-                    .clicked()
-                    {
-                        self.start_clean_update_cache(picked.clone(), DeleteMode::RecycleBin);
-                    }
-
-                    if action_pill_button(
-                        ui,
-                        pal,
-                        Some((VecIcon::Trash, pal.red)),
-                        if lang == Lang::ZhCn { "永删" } else { "Delete" },
-                        false,
-                        true,
-                        !self.busy && !picked.is_empty(),
-                    )
-                    .clicked()
-                    {
-                        self.confirm_modal = Some(ConfirmAction::PermanentDeleteUpdateCache(
-                            picked,
-                            picked_bytes,
-                        ));
-                    }
-                });
-            });
-        draw_hairline(ui, pal);
-
-        let total_bytes: u64 = self.update_items.iter().map(|i| i.size).sum();
-        egui::Frame::none()
-            .fill(pal.bg_page)
-            .inner_margin(Margin::symmetric(14.0, 6.0))
-            .show(ui, |ui| {
-                ui.label(
-                    egui::RichText::new(if lang == Lang::ZhCn {
-                        format!(
-                            "检测到 {} 项 · 共 {}",
-                            self.update_items.len(),
-                            format_bytes(total_bytes)
-                        )
-                    } else {
-                        format!("{} caches · {}", self.update_items.len(), format_bytes(total_bytes))
-                    })
-                    .size(12.5)
-                    .color(pal.text_secondary),
-                );
-            });
-
-        egui::ScrollArea::vertical().show(ui, |ui| {
-            if self.update_items.is_empty() {
-                let hint = if lang == Lang::ZhCn {
-                    "点击“扫描”检测 Windows 更新下载缓存与传递优化缓存"
-                } else {
-                    "Click 'Scan' to detect Windows Update download & Delivery Optimization caches"
-                };
-                render_empty_state(ui, pal, &hint);
-                return;
-            }
-
-            for item in &self.update_items {
-                let checked = self.update_selected.contains(&item.id);
-                let name = if lang == Lang::ZhCn {
-                    item.name_zh.clone()
-                } else {
-                    item.name_en.clone()
-                };
-                let path_str = item.path.to_string_lossy().to_string();
-                let short = truncate_middle(&path_str, 46);
-
-                egui::Frame::none()
-                    .fill(if checked { pal.accent_soft } else { pal.bg_surface })
-                    .stroke(Stroke::new(
-                        1.0_f32,
-                        if checked { pal.accent } else { pal.border },
-                    ))
-                    .rounding(Rounding::same(8.0))
-                    .inner_margin(Margin::symmetric(10.0, 7.0))
-                    .show(ui, |ui| {
-                        ui.horizontal(|ui| {
-                            let mut checked_mut = checked;
-                            if vector_checkbox_row(
-                                ui,
-                                pal,
-                                &mut checked_mut,
-                                &format!("{} · {}", name, short),
-                            ) {
-                                if checked_mut {
-                                    self.update_selected.insert(item.id.clone());
-                                } else {
-                                    self.update_selected.remove(&item.id.clone());
-                                }
-                            }
-                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                if compact_pill_button(
-                                    ui,
-                                    pal,
-                                    if lang == Lang::ZhCn { "打开目录" } else { "Open Dir" },
-                                    false,
-                                )
-                                .clicked()
-                                {
-                                    open_file_in_explorer(&path_str);
-                                }
-                                ui.add_space(6.0);
-                                ui.label(
-                                    egui::RichText::new(format_bytes(item.size))
-                                        .small()
-                                        .color(pal.text_muted),
-                                );
-                            });
-                        });
-                    });
-                ui.add_space(4.0);
-            }
-        });
-    }
-
     // --- Tab 3: AI & Build Cache Body ----------------------------------------
 
     fn render_ai_cache_body(&mut self, ui: &mut egui::Ui, pal: Palette) {
@@ -3255,20 +2917,6 @@ impl WCleanerApp {
                     .clicked()
                     {
                         self.pick_folder_sync(FolderPickTarget::AiProject);
-                    }
-
-                    if action_pill_button(
-                        ui,
-                        pal,
-                        None,
-                        if lang == Lang::ZhCn { "扫描" } else { "Scan" },
-                        true,
-                        false,
-                        !self.busy,
-                    )
-                    .clicked()
-                    {
-                        self.start_scan_ai_cache();
                     }
 
                     let rec_label = if picked_items.is_empty() {
@@ -4116,48 +3764,6 @@ impl WCleanerApp {
                             }
                         }
 
-                        if action_pill_button(
-                            ui,
-                            pal,
-                            Some((VecIcon::Trash, pal.accent)),
-                            if lang == Lang::ZhCn { "清理" } else { "Clean" },
-                            true,
-                            false,
-                            !self.reg_selected.is_empty() && !self.busy,
-                        )
-                        .clicked()
-                        {
-                            let picked: Vec<RegIssue> = self
-                                .reg_issues
-                                .iter()
-                                .filter(|i| self.reg_selected.contains(&i.id))
-                                .cloned()
-                                .collect();
-                            if picked.is_empty() {
-                                let msg = if lang == Lang::ZhCn {
-                                    "请先勾选需要清理的注册表项".to_string()
-                                } else {
-                                    "Please select registry items to clean".to_string()
-                                };
-                                self.toast = Some((msg, ToastKind::Warning));
-                            } else {
-                                self.confirm_modal = Some(ConfirmAction::CleanRegistry(picked));
-                            }
-                        }
-
-                        if action_pill_button(
-                            ui,
-                            pal,
-                            None,
-                            if lang == Lang::ZhCn { "扫描" } else { "Scan" },
-                            false,
-                            false,
-                            !self.busy,
-                        )
-                        .clicked()
-                        {
-                            self.start_scan_registry();
-                        }
                     });
                 });
             });
@@ -5050,7 +4656,6 @@ impl WCleanerApp {
         let (count, bytes) = match &action {
             ConfirmAction::PermanentDeleteDuplicates(p, b) => (p.len(), *b),
             ConfirmAction::PermanentDeleteAiCache(i, b) => (i.len(), *b),
-            ConfirmAction::PermanentDeleteUpdateCache(i, b) => (i.len(), *b),
             ConfirmAction::EmptyRecycleBin(info) => (info.count, info.size),
             ConfirmAction::CloseLockingApps { .. }
             | ConfirmAction::ElevateForClean(_)
@@ -5122,9 +4727,6 @@ impl WCleanerApp {
                             }
                             ConfirmAction::PermanentDeleteAiCache(items, _) => {
                                 self.start_clean_ai_cache(items, DeleteMode::Permanent);
-                            }
-                            ConfirmAction::PermanentDeleteUpdateCache(items, _) => {
-                                self.start_clean_update_cache(items, DeleteMode::Permanent);
                             }
                             ConfirmAction::EmptyRecycleBin(_) => {
                                 self.start_empty_recycle_bin();
@@ -5257,7 +4859,6 @@ impl eframe::App for WCleanerApp {
                     ActiveTab::Cleaner => self.render_cleaner_body(ui, pal),
                     ActiveTab::Duplicates => self.render_duplicates_body(ui, pal),
                     ActiveTab::AiCache => self.render_ai_cache_body(ui, pal),
-                    ActiveTab::WindowsUpdate => self.render_update_cache_body(ui, pal),
                     ActiveTab::Disk => self.render_disk_body(ui, pal),
                     ActiveTab::Registry => self.render_registry_body(ui, pal),
                     ActiveTab::Tweaks => self.render_tweaks_body(ui, pal),

@@ -6,7 +6,7 @@ use crate::registry;
 use rayon::prelude::*;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 /// Protected substrings that are never deleted (e.g. browser extension storage like password managers).
 const PROTECTED_PATH_FRAGMENTS: &[&str] = &[
@@ -35,6 +35,18 @@ impl CleaningService {
         entries: &[CleanerEntry],
         cancel: &AtomicBool,
     ) -> Vec<ScanResult> {
+        let never = AtomicU64::new(0);
+        self.scan_entries_with_progress(entries, cancel, &never)
+    }
+
+    /// Same as [`Self::scan_entries`] but bumps `done` once per finished entry so
+    /// the UI can render a live progress bar.
+    pub fn scan_entries_with_progress(
+        &self,
+        entries: &[CleanerEntry],
+        cancel: &AtomicBool,
+        done: &AtomicU64,
+    ) -> Vec<ScanResult> {
         entries
             .par_iter()
             .filter_map(|entry| {
@@ -42,6 +54,7 @@ impl CleaningService {
                     return None;
                 }
                 let res = self.scan_entry(entry, cancel);
+                done.fetch_add(1, Ordering::Relaxed);
                 if res.is_empty() {
                     None
                 } else {
@@ -141,6 +154,18 @@ impl CleaningService {
         scans: &[ScanResult],
         cancel: &AtomicBool,
     ) -> Vec<CleanResult> {
+        let never = AtomicU64::new(0);
+        self.clean_scan_results_with_progress(scans, cancel, &never)
+    }
+
+    /// Same as [`Self::clean_scan_results`] but bumps `done` for every file whose
+    /// cleanup finished, so the UI can render a live progress bar.
+    pub fn clean_scan_results_with_progress(
+        &self,
+        scans: &[ScanResult],
+        cancel: &AtomicBool,
+        done: &AtomicU64,
+    ) -> Vec<CleanResult> {
         use std::sync::Mutex;
 
         // Deduplicate file paths across multiple ScanResults so a file deleted by one rule
@@ -166,11 +191,14 @@ impl CleaningService {
                     {
                         let mut guard = claimed.lock().unwrap_or_else(|e| e.into_inner());
                         if !guard.insert(key) {
+                            done.fetch_add(1, Ordering::Relaxed);
                             continue;
                         }
                     }
 
-                    match force_remove_file(Path::new(&file.path)) {
+                    let outcome = force_remove_file(Path::new(&file.path));
+                    done.fetch_add(1, Ordering::Relaxed);
+                    match outcome {
                         Ok(true) => {
                             res.deleted_files += 1;
                             res.freed_bytes = res.freed_bytes.saturating_add(file.size);

@@ -14,7 +14,6 @@ pub mod registry;
 pub mod scanner;
 pub mod settings;
 pub mod tweaks;
-pub mod windows_update;
 
 use std::path::{Path, PathBuf};
 
@@ -107,6 +106,21 @@ mod integration_tests {
         // Ensure Windows Temp rules resolve to Windows, NOT 国产常用软件
         for e in entries.iter().filter(|e| e.name.contains("%Temp%")) {
             assert_eq!(resolve_category(e).key, "Windows");
+        }
+    }
+
+    #[test]
+    fn windows_update_cache_rules_are_present_safe_and_default_on() {
+        let entries = Winapp2Parser::parse(EMBEDDED_WINAPP_CN_INI, "winapp_cn.ini");
+        for needle in ["SoftwareDistribution\\Download", "DeliveryOptimization"] {
+            let entry = entries
+                .iter()
+                .find(|e| e.name.contains(needle))
+                .unwrap_or_else(|| panic!("missing update cache rule for {needle}"));
+            assert!(entry.default_selected, "{needle} should be default-selected");
+            assert_eq!(resolve_category(entry).key, "Windows");
+            assert!(!entry.file_keys.is_empty());
+            assert!(entry.file_keys.iter().all(|fk| fk.flags.recurse));
         }
     }
 
