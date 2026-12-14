@@ -288,7 +288,9 @@ pub fn delete_paths(paths: &[PathBuf], mode: DeleteMode) -> DeleteSummary {
 
 pub fn path_size(path: &Path) -> u64 {
     let never = AtomicBool::new(false);
-    path_size_cancellable(path, &never, 16)
+    // 64 levels: deeper than any real directory tree, so the reported size
+    // is not silently undercounted; the deletion itself is uncapped.
+    path_size_cancellable(path, &never, 64).0
 }
 
 fn is_reparse_point(path: &Path) -> bool {
@@ -304,33 +306,45 @@ fn is_reparse_point(path: &Path) -> bool {
     false
 }
 
-pub fn path_size_cancellable(path: &Path, cancel: &AtomicBool, max_depth: usize) -> u64 {
+/// Returns (measured bytes, number of directories whose contents were NOT
+/// measured because the depth cap was reached), so an undercount is never silent.
+pub fn path_size_cancellable(path: &Path, cancel: &AtomicBool, max_depth: usize) -> (u64, usize) {
     if cancel.load(Ordering::Relaxed) || is_reparse_point(path) {
-        return 0;
+        return (0, 0);
     }
     if path.is_file() {
-        return path.metadata().map(|m| m.len()).unwrap_or(0);
+        return (path.metadata().map(|m| m.len()).unwrap_or(0), 0);
     }
-    if path.is_dir() && max_depth > 0 {
+    if path.is_dir() {
+        if max_depth == 0 {
+            let truncated = match std::fs::read_dir(path) {
+                Ok(mut rd) => usize::from(rd.next().is_some()),
+                Err(_) => 0,
+            };
+            return (0, truncated);
+        }
         let mut total = 0u64;
+        let mut truncated_dirs = 0usize;
         if let Ok(rd) = std::fs::read_dir(path) {
             for entry in rd.flatten() {
                 if cancel.load(Ordering::Relaxed) {
-                    return total;
+                    return (total, truncated_dirs);
                 }
                 let p = entry.path();
                 if let Ok(ft) = entry.file_type() {
                     if ft.is_file() {
                         total = total.saturating_add(entry.metadata().map(|m| m.len()).unwrap_or(0));
                     } else if ft.is_dir() && !ft.is_symlink() && !is_reparse_point(&p) {
-                        total = total.saturating_add(path_size_cancellable(&p, cancel, max_depth - 1));
+                        let (sub, skipped) = path_size_cancellable(&p, cancel, max_depth - 1);
+                        total = total.saturating_add(sub);
+                        truncated_dirs += skipped;
                     }
                 }
             }
         }
-        return total;
+        return (total, truncated_dirs);
     }
-    0
+    (0, 0)
 }
 
 fn collect_files(

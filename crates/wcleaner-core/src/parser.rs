@@ -129,7 +129,6 @@ fn is_numbered_key(key_lower: &str, prefix: &str, require_digits: bool) -> bool 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::models::FileKeyFlag;
 
     #[test]
     fn parses_basic_winapp2_entry() {
@@ -148,7 +147,8 @@ ExcludeKey1=FILE|%LocalAppData%\DemoApp\Cache|keep.dat
         assert_eq!(e.lang_sec_ref, Some(3021));
         assert!(e.default_selected);
         assert_eq!(e.file_keys.len(), 1);
-        assert_eq!(e.file_keys[0].flag, FileKeyFlag::Recurse);
+        assert!(e.file_keys[0].flags.recurse);
+        assert!(!e.file_keys[0].flags.remove_self);
         assert_eq!(e.exclude_keys.len(), 1);
     }
 }

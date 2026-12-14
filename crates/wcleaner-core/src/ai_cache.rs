@@ -447,6 +447,18 @@ const BUILTIN_TARGETS: &[BuiltinAiTarget] = &[
     },
 ];
 
+/// Appends a note when some subdirectories were not measured due to the depth
+/// cap, so the reported cache size is not silently undercounted.
+fn with_truncation_note(desc_zh: String, desc_en: String, truncated: usize) -> (String, String) {
+    if truncated == 0 {
+        return (desc_zh, desc_en);
+    }
+    (
+        format!("{}；{} 个深层子目录未计入", desc_zh, truncated),
+        format!("{}; {} deep subdirectories not counted", desc_en, truncated),
+    )
+}
+
 /// Scans built-in AI/dev caches AND optionally scans user project directories for build caches & AI temp files.
 pub fn scan_ai_and_build_caches(
     project_roots: &[PathBuf],
@@ -468,16 +480,21 @@ pub fn scan_ai_and_build_caches(
                     if !p.exists() {
                         continue;
                     }
-                    let size = path_size_cancellable(&p, cancel, 12);
+                    let (size, truncated) = path_size_cancellable(&p, cancel, 12);
                     if size == 0 {
                         continue;
                     }
+                    let (desc_zh, desc_en) = with_truncation_note(
+                        format!("{} ({})", t.desc_zh, p.to_string_lossy()),
+                        format!("{} ({})", t.desc_en, p.to_string_lossy()),
+                        truncated,
+                    );
                     found.push(AiCacheItem {
                         id: format!("builtin:{}", p.to_string_lossy().to_ascii_lowercase()),
                         name_zh: t.name_zh.to_string(),
                         name_en: t.name_en.to_string(),
-                        desc_zh: format!("{} ({})", t.desc_zh, p.to_string_lossy()),
-                        desc_en: format!("{} ({})", t.desc_en, p.to_string_lossy()),
+                        desc_zh,
+                        desc_en,
                         kind: t.kind,
                         path: p,
                         size,
@@ -671,22 +688,27 @@ fn collect_ai_tool_cache_subdirs(
             if SAFE_AI_CACHE_SUBDIRS.contains(&name_lower.as_str()) {
                 let key = path.to_string_lossy().to_ascii_lowercase();
                 if seen_paths.insert(key.clone()) {
-                    let size = path_size_cancellable(&path, cancel, 10);
+                    let (size, truncated) = path_size_cancellable(&path, cancel, 10);
                     if size > 0 {
-                        out.push(AiCacheItem {
-                            id: format!("dyn_ai:{}", key),
-                            name_zh: format!("{} 缓存与临时文件", tool_label),
-                            name_en: format!("{} Cache & Temp", tool_label),
-                            desc_zh: format!(
+                        let (desc_zh, desc_en) = with_truncation_note(
+                            format!(
                                 "自动识别的 {} 缓存/日志目录 ({})",
                                 tool_label,
                                 path.to_string_lossy()
                             ),
-                            desc_en: format!(
+                            format!(
                                 "Detected {} cache/log folder ({})",
                                 tool_label,
                                 path.to_string_lossy()
                             ),
+                            truncated,
+                        );
+                        out.push(AiCacheItem {
+                            id: format!("dyn_ai:{}", key),
+                            name_zh: format!("{} 缓存与临时文件", tool_label),
+                            name_en: format!("{} Cache & Temp", tool_label),
+                            desc_zh,
+                            desc_en,
                             kind: AiCacheKind::AiTools,
                             path,
                             size,
@@ -818,14 +840,19 @@ fn scan_project_dir(
 
             // Detect known build / compilation cache directories
             if let Some((zh, en, default_sel)) = classify_build_cache_dir(&path, &lower) {
-                let size = path_size_cancellable(&path, cancel, 12);
+                let (size, truncated) = path_size_cancellable(&path, cancel, 12);
                 if size > 0 {
+                    let (desc_zh, desc_en) = with_truncation_note(
+                        path.to_string_lossy().to_string(),
+                        path.to_string_lossy().to_string(),
+                        truncated,
+                    );
                     out.push(AiCacheItem {
                         id: format!("build:{}", path.to_string_lossy().to_ascii_lowercase()),
                         name_zh: zh.to_string(),
                         name_en: en.to_string(),
-                        desc_zh: path.to_string_lossy().to_string(),
-                        desc_en: path.to_string_lossy().to_string(),
+                        desc_zh,
+                        desc_en,
                         kind: AiCacheKind::BuildArtifacts,
                         path,
                         size,
@@ -840,8 +867,13 @@ fn scan_project_dir(
             if lower == "node_modules" {
                 let nm_cache = path.join(".cache");
                 if nm_cache.is_dir() {
-                    let size = path_size_cancellable(&nm_cache, cancel, 12);
+                    let (size, truncated) = path_size_cancellable(&nm_cache, cancel, 12);
                     if size > 0 {
+                        let (desc_zh, desc_en) = with_truncation_note(
+                            nm_cache.to_string_lossy().to_string(),
+                            nm_cache.to_string_lossy().to_string(),
+                            truncated,
+                        );
                         out.push(AiCacheItem {
                             id: format!(
                                 "build:{}",
@@ -849,8 +881,8 @@ fn scan_project_dir(
                             ),
                             name_zh: "Node.js 模块编译缓存 (node_modules/.cache)".into(),
                             name_en: "Node.js Module Cache (node_modules/.cache)".into(),
-                            desc_zh: nm_cache.to_string_lossy().to_string(),
-                            desc_en: nm_cache.to_string_lossy().to_string(),
+                            desc_zh,
+                            desc_en,
                             kind: AiCacheKind::BuildArtifacts,
                             path: nm_cache,
                             size,

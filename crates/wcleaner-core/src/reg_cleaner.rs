@@ -12,6 +12,7 @@ pub enum RegIssueKind {
     InvalidMuiCache,
     InvalidCompat,
     InvalidSharedDll,
+    InvalidFirewallRule,
     HistoryMru,
 }
 
@@ -24,6 +25,7 @@ impl RegIssueKind {
             (Lang::ZhCn, Self::InvalidMuiCache) => "失效 MUI 缓存",
             (Lang::ZhCn, Self::InvalidCompat) => "失效兼容性记录",
             (Lang::ZhCn, Self::InvalidSharedDll) => "失效共享 DLL",
+            (Lang::ZhCn, Self::InvalidFirewallRule) => "失效防火墙规则",
             (Lang::ZhCn, Self::HistoryMru) => "历史记录与 MRU",
             (Lang::EnUs, Self::InvalidUninstall) => "Invalid Uninstall",
             (Lang::EnUs, Self::InvalidStartup) => "Invalid Startup",
@@ -31,6 +33,7 @@ impl RegIssueKind {
             (Lang::EnUs, Self::InvalidMuiCache) => "Invalid MUI Cache",
             (Lang::EnUs, Self::InvalidCompat) => "Invalid Compat Flags",
             (Lang::EnUs, Self::InvalidSharedDll) => "Invalid Shared DLLs",
+            (Lang::EnUs, Self::InvalidFirewallRule) => "Invalid Firewall Rule",
             (Lang::EnUs, Self::HistoryMru) => "History & MRU",
         }
     }
@@ -43,6 +46,7 @@ impl RegIssueKind {
             Self::InvalidMuiCache => "MUI",
             Self::InvalidCompat => "CMP",
             Self::InvalidSharedDll => "DLL",
+            Self::InvalidFirewallRule => "FW",
             Self::HistoryMru => "MRU",
         }
     }
@@ -557,7 +561,7 @@ pub fn scan_registry_issues(cancel: &AtomicBool) -> Vec<RegIssue> {
                                     .unwrap_or(&exe_path)
                                     .to_string();
                                 push_issue(
-                                    RegIssueKind::InvalidCompat,
+                                    RegIssueKind::InvalidFirewallRule,
                                     "HKLM",
                                     fw_key.to_string(),
                                     Some(val_name),
@@ -649,13 +653,29 @@ fn format_reg_value(name: &str, value: &winreg::RegValue) -> Option<String> {
     match value.vtype {
         REG_SZ | REG_EXPAND_SZ => {
             let text = decode_wide_string(&value.bytes);
+            // Control characters cannot live inside a .reg quoted string without
+            // corrupting the file; fall back to byte-exact hex instead.
+            if text.chars().any(|c| c.is_control()) {
+                return Some(format!("{}=hex:{}", key, hex_bytes(&value.bytes)));
+            }
             Some(format!("{}=\"{}\"", key, escape_reg_text(&text)))
         }
         REG_DWORD if value.bytes.len() >= 4 => {
             let val = u32::from_le_bytes([value.bytes[0], value.bytes[1], value.bytes[2], value.bytes[3]]);
             Some(format!("{}=dword:{:08x}", key, val))
         }
-        // REG_QWORD has no classic .reg literal; REG_MULTI_SZ / others fall back to hex.
+        // .reg has no literal for QWORD / MULTI_SZ: export byte-exact hex and note
+        // the original type, since regedit imports hex: as REG_BINARY.
+        REG_QWORD => Some(format!(
+            "; REG_QWORD (restored as REG_BINARY)\n{}=hex:{}",
+            key,
+            hex_bytes(&value.bytes)
+        )),
+        REG_MULTI_SZ => Some(format!(
+            "; REG_MULTI_SZ (restored as REG_BINARY; NUL-separated strings)\n{}=hex:{}",
+            key,
+            hex_bytes(&value.bytes)
+        )),
         _ => Some(format!("{}=hex:{}", key, hex_bytes(&value.bytes))),
     }
 }
@@ -696,7 +716,7 @@ fn build_reg_backup(issues: &[RegIssue]) -> Option<PathBuf> {
     let reg_file = backup_dir.join(format!("reg_restore_{}.reg", ts));
     let mut content = String::from("Windows Registry Editor Version 5.00\n\n");
     content.push_str(&format!(
-        "; WCleaner registry clean backup\n; Generated: {}\n; Items: {}\n\n",
+        "; WCleaner registry clean backup\n; Generated: {}\n; Items: {}\n; Note: REG_QWORD/REG_MULTI_SZ values are exported as hex: and import\n; back as REG_BINARY (byte content preserved, value type changed).\n\n",
         chrono::Local::now().format("%Y-%m-%d %H:%M:%S"),
         issues.len()
     ));
@@ -821,5 +841,27 @@ mod tests {
         assert_eq!(format_reg_value("Count", &dword).unwrap(), "\"Count\"=dword:00000001");
         let sz = winreg::RegValue { bytes: vec![0x61, 0, 0x62, 0, 0, 0], vtype: REG_SZ };
         assert_eq!(format_reg_value("Cmd", &sz).unwrap(), "\"Cmd\"=\"ab\"");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn format_reg_value_keeps_qword_multi_sz_and_control_char_strings() {
+        use winreg::enums::*;
+        let qword = winreg::RegValue { bytes: vec![1, 0, 0, 0, 0, 0, 0, 0], vtype: REG_QWORD };
+        let out = format_reg_value("Big", &qword).unwrap();
+        assert!(out.contains("REG_QWORD"));
+        assert!(out.ends_with("\"Big\"=hex:01,00,00,00,00,00,00,00"));
+
+        let multi = winreg::RegValue { bytes: vec![0x61, 0, 0, 0], vtype: REG_MULTI_SZ };
+        let out2 = format_reg_value("List", &multi).unwrap();
+        assert!(out2.contains("REG_MULTI_SZ"));
+        assert!(out2.ends_with("\"List\"=hex:61,00,00,00"));
+
+        // REG_SZ containing a newline falls back to hex instead of corrupting the .reg file
+        let sz_nl = winreg::RegValue { bytes: vec![0x61, 0, 0x0a, 0, 0, 0], vtype: REG_SZ };
+        assert_eq!(
+            format_reg_value("Odd", &sz_nl).unwrap(),
+            "\"Odd\"=hex:61,00,0a,00,00,00"
+        );
     }
 }

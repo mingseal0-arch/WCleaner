@@ -194,6 +194,17 @@ fn main() -> Result<()> {
                     format_bytes(total_bytes)
                 );
             }
+            let total_truncated: usize = results.iter().map(|r| r.depth_truncated_dirs).sum();
+            if total_truncated > 0 {
+                if lang == Lang::ZhCn {
+                    println!("注意：{} 个目录超出扫描深度上限，其内容未计入体积。", total_truncated);
+                } else {
+                    println!(
+                        "Note: {} directories exceeded the scan depth cap; their contents are not counted.",
+                        total_truncated
+                    );
+                }
+            }
         }
         Commands::Clean { filter, all, dry_run, yes } => {
             let entries = filter_entries(load_detected_entries(&settings), filter.as_deref(), all);

@@ -495,6 +495,7 @@ impl WCleanerApp {
                     reg_keys: r.reg_keys.clone(),
                     total_bytes,
                     remove_self_paths: r.remove_self_paths.clone(),
+                    depth_truncated_dirs: r.depth_truncated_dirs,
                 })
             })
             .collect();
@@ -980,7 +981,7 @@ impl WCleanerApp {
                     if !self.scan_results.is_empty() {
                         // Auto-jump to ScanResults when hits are found
                         self.cleaner_filter = CleanerFilter::ScanResults;
-                        let msg = if lang == Lang::ZhCn {
+                        let mut msg = if lang == Lang::ZhCn {
                             format!(
                                 "扫描完成：命中 {} 项（{} 个文件），预计可释放 {}",
                                 self.scan_results.len(),
@@ -995,6 +996,24 @@ impl WCleanerApp {
                                 format_bytes(total_bytes)
                             )
                         };
+                        let total_truncated: usize = self
+                            .scan_results
+                            .iter()
+                            .map(|r| r.depth_truncated_dirs)
+                            .sum();
+                        if total_truncated > 0 {
+                            if lang == Lang::ZhCn {
+                                msg.push_str(&format!(
+                                    "；{} 个目录超出扫描深度上限，其内容未计入",
+                                    total_truncated
+                                ));
+                            } else {
+                                msg.push_str(&format!(
+                                    "; {} directories exceeded the scan depth cap, contents not counted",
+                                    total_truncated
+                                ));
+                            }
+                        }
                         self.toast = Some((msg, ToastKind::Info));
                     } else {
                         let msg = if lang == Lang::ZhCn {
@@ -3585,6 +3604,7 @@ impl WCleanerApp {
                             | RegIssueKind::InvalidCompat
                             | RegIssueKind::InvalidAppPaths
                             | RegIssueKind::InvalidSharedDll
+                            | RegIssueKind::InvalidFirewallRule
                     ),
                     RegFilter::StartupUninstall => matches!(
                         item.kind,
@@ -3754,6 +3774,7 @@ impl WCleanerApp {
                         RegIssueKind::InvalidMuiCache => pal.accent,
                         RegIssueKind::InvalidCompat => Color32::from_rgb(13, 148, 136),
                         RegIssueKind::InvalidSharedDll => Color32::from_rgb(217, 119, 6),
+                        RegIssueKind::InvalidFirewallRule => Color32::from_rgb(37, 99, 235),
                         RegIssueKind::HistoryMru => pal.text_muted,
                     };
 
@@ -4516,6 +4537,7 @@ impl WCleanerApp {
                 RegIssueKind::InvalidMuiCache,
                 RegIssueKind::InvalidCompat,
                 RegIssueKind::InvalidSharedDll,
+                RegIssueKind::InvalidFirewallRule,
                 RegIssueKind::HistoryMru,
             ];
             let mut breakdown: Vec<String> = Vec::new();

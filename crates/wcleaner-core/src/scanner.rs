@@ -1,5 +1,5 @@
 use crate::models::{
-    CleanResult, CleanerEntry, ExcludeKeyEntry, ExcludeType, FileKeyFlag, FoundFile, ScanResult,
+    CleanResult, CleanerEntry, ExcludeKeyEntry, ExcludeType, FoundFile, ScanResult,
 };
 use crate::path_expander::{wildcard_match, PathExpander};
 use crate::registry;
@@ -59,6 +59,7 @@ impl CleaningService {
 
         let all_exclusions = self.resolve_exclusions(&entry.exclude_keys);
         let mut seen_files: HashSet<String> = HashSet::new();
+        let mut depth_truncated = 0usize;
 
         for fk in &entry.file_keys {
             if cancel.load(Ordering::Relaxed) {
@@ -79,8 +80,8 @@ impl CleaningService {
                     continue;
                 }
 
-                let recursive = matches!(fk.flag, FileKeyFlag::Recurse | FileKeyFlag::RemoveSelf);
-                visit_files(&dir, recursive, 24, cancel, &mut |path, size| {
+                let recursive = fk.flags.recurse || fk.flags.remove_self;
+                visit_files(&dir, recursive, 24, cancel, &mut depth_truncated, &mut |path, size| {
                     let file_name = path
                         .file_name()
                         .map(|s| s.to_string_lossy().to_string())
@@ -127,9 +128,10 @@ impl CleaningService {
         result.remove_self_paths = entry
             .file_keys
             .iter()
-            .filter(|fk| matches!(fk.flag, FileKeyFlag::RemoveSelf))
+            .filter(|fk| fk.flags.remove_self)
             .map(|fk| fk.path.clone())
             .collect();
+        result.depth_truncated_dirs = depth_truncated;
 
         result
     }
@@ -287,9 +289,26 @@ fn is_file_excluded(path: &Path, path_str: &str, excludes: &[ResolvedExclude]) -
 
 fn is_reg_excluded(raw_reg: &str, excludes: &[ResolvedExclude]) -> bool {
     let lower = raw_reg.to_ascii_lowercase();
-    excludes
-        .iter()
-        .any(|ex| ex.kind == ExcludeType::Reg && lower.starts_with(&ex.path_lower))
+    excludes.iter().any(|ex| {
+        if ex.kind != ExcludeType::Reg {
+            return false;
+        }
+        // Require a path boundary after the prefix so excluding HKCU\Software
+        // does not also exclude HKCU\SoftwareXxx.
+        let prefix = ex.path_lower.trim_end_matches('\\');
+        if !lower.starts_with(prefix) {
+            return false;
+        }
+        let rest = match lower.get(prefix.len()..) {
+            Some(r) => r,
+            None => return false,
+        };
+        match rest.chars().next() {
+            None => true,
+            Some('\\') | Some('|') => true,
+            _ => false,
+        }
+    })
 }
 
 /// Tests whether a file can currently be opened with Windows `DELETE` access
@@ -407,9 +426,20 @@ fn visit_files(
     recursive: bool,
     max_depth: usize,
     cancel: &AtomicBool,
+    truncated: &mut usize,
     on_file: &mut impl FnMut(&Path, u64),
 ) {
-    if cancel.load(Ordering::Relaxed) || max_depth == 0 || is_reparse_point(dir) {
+    if cancel.load(Ordering::Relaxed) || is_reparse_point(dir) {
+        return;
+    }
+    if max_depth == 0 {
+        // Depth cap reached: record the subtree as unmeasured instead of
+        // silently dropping its contents from the size report.
+        if let Ok(mut rd) = std::fs::read_dir(dir) {
+            if rd.next().is_some() {
+                *truncated += 1;
+            }
+        }
         return;
     }
     let Ok(rd) = std::fs::read_dir(dir) else {
@@ -427,7 +457,7 @@ fn visit_files(
             let size = entry.metadata().map(|m| m.len()).unwrap_or(0);
             on_file(&path, size);
         } else if recursive && ft.is_dir() && !ft.is_symlink() && !is_reparse_point(&path) {
-            visit_files(&path, true, max_depth - 1, cancel, on_file);
+            visit_files(&path, true, max_depth - 1, cancel, truncated, on_file);
         }
     }
 }
@@ -509,6 +539,7 @@ mod tests {
                 reg_keys: Vec::new(),
                 total_bytes: 6,
                 remove_self_paths: vec![sub_str],
+                depth_truncated_dirs: 0,
             },
             ScanResult {
                 entry_name: "RuleB".into(),
@@ -519,6 +550,7 @@ mod tests {
                 reg_keys: Vec::new(),
                 total_bytes: 6,
                 remove_self_paths: Vec::new(),
+                depth_truncated_dirs: 0,
             },
         ];
 
@@ -544,5 +576,42 @@ mod tests {
         assert!(!is_protected_path(
             r"C:\Users\X\AppData\Local\Google\Chrome\User Data\Default\Cache\f_0001"
         ));
+    }
+
+    #[test]
+    fn reg_exclude_requires_path_boundary() {
+        let excludes = [ResolvedExclude {
+            kind: ExcludeType::Reg,
+            path_lower: r"hkcu\software".into(),
+            pattern: None,
+        }];
+        assert!(is_reg_excluded(r"HKCU\Software\Microsoft\Run|x", &excludes));
+        assert!(is_reg_excluded(r"HKCU\Software", &excludes));
+        assert!(!is_reg_excluded(r"HKCU\SoftwareXxx\Run", &excludes));
+        assert!(!is_reg_excluded(r"HKCU\Softwarefoo|bar", &excludes));
+    }
+
+    #[test]
+    fn visit_files_counts_depth_truncation() {
+        let dir = make_temp_dir("depth_trunc");
+        let sub = dir.join("deep");
+        std::fs::create_dir_all(&sub).unwrap();
+        std::fs::write(sub.join("x.tmp"), b"123").unwrap();
+
+        let mut found: Vec<String> = Vec::new();
+        let mut truncated = 0usize;
+        let cancel = AtomicBool::new(false);
+        visit_files(
+            &dir,
+            true,
+            1,
+            &cancel,
+            &mut truncated,
+            &mut |p, _| found.push(p.to_string_lossy().to_string()),
+        );
+        assert_eq!(truncated, 1);
+        assert!(found.is_empty()); // file below the cap is not reported
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

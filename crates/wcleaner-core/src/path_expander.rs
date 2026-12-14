@@ -3,7 +3,8 @@ use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone)]
 pub struct PathExpander {
-    vars: Vec<(String, String)>,
+    /// Lowercased variable name (without surrounding `%`) -> expanded value.
+    vars: HashMap<String, String>,
 }
 
 impl Default for PathExpander {
@@ -19,7 +20,7 @@ impl PathExpander {
             if let Some(p) = val {
                 let s = p.to_string_lossy().trim_end_matches(['\\', '/']).to_string();
                 if !s.is_empty() {
-                    map.insert(format!("%{}%", name.to_ascii_lowercase()), s);
+                    map.insert(name.to_ascii_lowercase(), s);
                 }
             }
         };
@@ -43,49 +44,66 @@ impl PathExpander {
         for (k, v) in std::env::vars() {
             let clean = v.trim_end_matches(['\\', '/']).to_string();
             if !clean.is_empty() {
-                map.entry(format!("%{}%", k.to_ascii_lowercase()))
-                    .or_insert(clean);
+                map.entry(k.to_ascii_lowercase()).or_insert(clean);
             }
         }
 
         // Common Winapp2 aliases
-        if let Some(pf86) = map.get("%programfiles(x86)%").cloned() {
-            map.entry("%programfilesx86%".into()).or_insert(pf86);
+        if let Some(pf86) = map.get("programfiles(x86)").cloned() {
+            map.entry("programfilesx86".to_string()).or_insert(pf86);
         }
-        if let Some(pd) = map.get("%programdata%").cloned() {
-            map.entry("%commonappdata%".into()).or_insert(pd);
+        if let Some(pd) = map.get("programdata").cloned() {
+            map.entry("commonappdata".to_string()).or_insert(pd);
         }
         if let Some(sr) = map
-            .get("%systemroot%")
-            .or_else(|| map.get("%windir%"))
+            .get("systemroot")
+            .or_else(|| map.get("windir"))
             .cloned()
         {
-            map.entry("%windir%".into()).or_insert(sr.clone());
-            map.entry("%systemroot%".into()).or_insert(sr.clone());
-            map.entry("%system%".into())
+            map.entry("windir".to_string()).or_insert(sr.clone());
+            map.entry("systemroot".to_string()).or_insert(sr.clone());
+            map.entry("system".to_string())
                 .or_insert(format!("{}\\System32", sr));
-            map.entry("%systemx86%".into())
+            map.entry("systemx86".to_string())
                 .or_insert(format!("{}\\SysWOW64", sr));
         }
 
-        // Sort longest keys first so %ProgramFiles(x86)% matches before %ProgramFiles%
-        let mut vars: Vec<(String, String)> = map.into_iter().collect();
-        vars.sort_by(|a, b| b.0.len().cmp(&a.0.len()));
-        Self { vars }
+        Self { vars: map }
     }
 
+    /// Expands `%var%` tokens in one pass with an O(1) lookup per token, instead of
+    /// rescanning the whole string once per known variable (~60 full scans + allocs).
     pub fn expand_variables(&self, raw: &str) -> String {
-        let mut result = raw.to_string();
-        for (token, val) in &self.vars {
-            result = replace_ignore_ascii_case(&result, token, val);
+        let mut out = String::with_capacity(raw.len());
+        let mut rest = raw;
+        while let Some(open) = rest.find('%') {
+            out.push_str(&rest[..open]);
+            let after = &rest[open + 1..];
+            match after.find('%') {
+                Some(close) => match self.vars.get(&after[..close].to_ascii_lowercase()) {
+                    Some(val) => {
+                        out.push_str(val);
+                        rest = &after[close + 1..];
+                    }
+                    None => {
+                        out.push('%');
+                        rest = after;
+                    }
+                },
+                None => {
+                    out.push('%');
+                    rest = after;
+                }
+            }
         }
+        out.push_str(rest);
 
         // Bare drive like "C:" -> "C:\"
-        let bytes = result.as_bytes();
+        let bytes = out.as_bytes();
         if bytes.len() == 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
-            result.push('\\');
+            out.push('\\');
         }
-        result
+        out
     }
 
     pub fn resolve_paths(&self, raw_path: &str) -> Vec<PathBuf> {
@@ -222,6 +240,25 @@ pub fn wildcard_match(text: &str, pattern: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn expands_known_variables_case_insensitively() {
+        let exp = PathExpander::new();
+        let temp = std::env::temp_dir()
+            .to_string_lossy()
+            .trim_end_matches(['\\', '/'])
+            .to_string();
+        assert_eq!(exp.expand_variables("%TEMP%\\logs"), format!("{temp}\\logs"));
+        assert_eq!(exp.expand_variables("%temp%\\logs"), format!("{temp}\\logs"));
+        // Unknown variables and unpaired percent signs stay literal
+        assert_eq!(
+            exp.expand_variables(r"%nosuchvar_xyz%\file"),
+            r"%nosuchvar_xyz%\file"
+        );
+        assert_eq!(exp.expand_variables("100% done"), "100% done");
+        // Bare drive normalization still applies
+        assert_eq!(exp.expand_variables("C:"), "C:\\".to_string());
+    }
 
     #[test]
     fn wildcard_matching_works() {

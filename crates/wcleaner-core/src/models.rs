@@ -1,53 +1,47 @@
 use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub enum FileKeyFlag {
-    None,
-    Recurse,
-    RemoveSelf,
+/// Winapp2 FileKey flags. A single FileKey may carry both flags at once,
+/// e.g. `path|*.*|RECURSE|REMOVESELF`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct FileKeyFlags {
+    pub recurse: bool,
+    pub remove_self: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FileKeyEntry {
     pub path: String,
     pub pattern: String,
-    pub flag: FileKeyFlag,
+    pub flags: FileKeyFlags,
 }
 
 impl FileKeyEntry {
     pub fn parse(value: &str) -> Self {
         let parts: Vec<&str> = value.split('|').collect();
         let path = parts.first().map(|s| s.trim()).unwrap_or("").to_string();
-        let mut pattern = "*.*".to_string();
-        let mut flag = FileKeyFlag::None;
+        let mut pattern: Option<String> = None;
+        let mut flags = FileKeyFlags::default();
 
-        if parts.len() == 2 {
-            let p = parts[1].trim();
+        for part in parts.iter().skip(1) {
+            let p = part.trim();
+            if p.is_empty() {
+                continue;
+            }
             match p.to_ascii_uppercase().as_str() {
-                "RECURSE" => flag = FileKeyFlag::Recurse,
-                "REMOVESELF" => flag = FileKeyFlag::RemoveSelf,
+                "RECURSE" => flags.recurse = true,
+                "REMOVESELF" => flags.remove_self = true,
                 _ => {
-                    if !p.is_empty() {
-                        pattern = p.to_string();
+                    if pattern.is_none() {
+                        pattern = Some(p.to_string());
                     }
                 }
             }
-        } else if parts.len() > 2 {
-            let p = parts[1].trim();
-            if !p.is_empty() {
-                pattern = p.to_string();
-            }
-            flag = match parts[2].trim().to_ascii_uppercase().as_str() {
-                "RECURSE" => FileKeyFlag::Recurse,
-                "REMOVESELF" => FileKeyFlag::RemoveSelf,
-                _ => FileKeyFlag::None,
-            };
         }
 
         Self {
             path,
-            pattern,
-            flag,
+            pattern: pattern.unwrap_or_else(|| "*.*".to_string()),
+            flags,
         }
     }
 }
@@ -186,6 +180,9 @@ pub struct ScanResult {
     /// clean phase can prune empty dirs without re-looking-up the entry by name
     /// (which is O(n) per result and ambiguous when two rules share a name).
     pub remove_self_paths: Vec<String>,
+    /// Directories whose contents were NOT measured because the scan depth cap
+    /// was reached. Surfaced to the user so the size undercount is not silent.
+    pub depth_truncated_dirs: usize,
 }
 
 impl ScanResult {
@@ -219,5 +216,27 @@ pub fn format_bytes(bytes: u64) -> String {
         format!("{:.1} KB", b / KB)
     } else {
         format!("{} B", bytes)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn file_key_parses_pattern_and_multiple_flags() {
+        let e = FileKeyEntry::parse(r"%AppData%\App\Logs|*.*|RECURSE|REMOVESELF");
+        assert_eq!(e.path, r"%AppData%\App\Logs");
+        assert_eq!(e.pattern, "*.*");
+        assert!(e.flags.recurse);
+        assert!(e.flags.remove_self);
+
+        let e2 = FileKeyEntry::parse(r"%AppData%\App\Cache|*.tmp");
+        assert_eq!(e2.pattern, "*.tmp");
+        assert!(!e2.flags.recurse && !e2.flags.remove_self);
+
+        let e3 = FileKeyEntry::parse(r"%AppData%\App\Tmp|REMOVESELF");
+        assert_eq!(e3.pattern, "*.*");
+        assert!(e3.flags.remove_self && !e3.flags.recurse);
     }
 }
