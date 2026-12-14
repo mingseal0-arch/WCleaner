@@ -114,7 +114,8 @@ fn filter_entries(entries: Vec<CleanerEntry>, filter: Option<&str>, include_all:
                 Some(q) => e.name.to_lowercase().contains(q),
                 None => true,
             };
-            let match_default = include_all || f.is_some() || e.default_selected;
+            // --filter only narrows by name; it must not bypass the Default safety gate.
+            let match_default = include_all || e.default_selected;
             match_filter && match_default
         })
         .collect()

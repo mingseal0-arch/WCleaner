@@ -705,7 +705,13 @@ impl WCleanerApp {
         if !silent {
             self.toast = None;
         }
-        let rules = self.tweak_db.rules.clone();
+        let rules: Vec<_> = self
+            .tweak_db
+            .rules
+            .iter()
+            .filter(|r| r.applies_to_current_os())
+            .cloned()
+            .collect();
         let (tx, rx) = mpsc::channel();
         let ctx = self.egui_ctx.clone();
         self.rx = Some(rx);
@@ -1691,7 +1697,12 @@ impl WCleanerApp {
                 }
             }
             ActiveTab::Tweaks => {
-                let total = self.tweak_db.rules.len();
+                let total = self
+                    .tweak_db
+                    .rules
+                    .iter()
+                    .filter(|r| r.applies_to_current_os())
+                    .count();
                 let applied = self
                     .tweak_states
                     .values()
@@ -3094,6 +3105,9 @@ impl WCleanerApp {
         let query = self.search_query.to_lowercase();
         egui::ScrollArea::vertical().show(ui, |ui| {
             for rule in &self.tweak_db.rules {
+                if !rule.applies_to_current_os() {
+                    continue;
+                }
                 let state = self
                     .tweak_states
                     .get(&rule.id)
@@ -3144,6 +3158,19 @@ impl WCleanerApp {
                     if selected {
                         self.tweak_selected.remove(&rule.id);
                     } else {
+                        // Group mutual exclusion: only one rule per group stays selected.
+                        if let Some(g) = rule.group.as_deref() {
+                            let same_group: Vec<String> = self
+                                .tweak_db
+                                .rules
+                                .iter()
+                                .filter(|r| r.group.as_deref() == Some(g) && r.id != rule.id)
+                                .map(|r| r.id.clone())
+                                .collect();
+                            for id in same_group {
+                                self.tweak_selected.remove(&id);
+                            }
+                        }
                         self.tweak_selected.insert(rule.id.clone());
                     }
                 }

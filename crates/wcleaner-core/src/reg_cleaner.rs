@@ -583,35 +583,162 @@ pub fn scan_registry_issues(_cancel: &AtomicBool) -> Vec<RegIssue> {
     Vec::new()
 }
 
-/// Cleans the selected registry issues, saving a human-readable backup log first.
+/// Escape a string for a .reg file value/name (backslash and double quote).
+#[cfg(windows)]
+fn escape_reg_text(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 2);
+    for ch in s.chars() {
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+/// Decode a UTF-16LE, null-terminated registry string (REG_SZ / REG_EXPAND_SZ).
+#[cfg(windows)]
+fn decode_wide_string(bytes: &[u8]) -> String {
+    let mut units: Vec<u16> = bytes
+        .chunks_exact(2)
+        .map(|c| u16::from_le_bytes([c[0], c[1]]))
+        .collect();
+    while units.last() == Some(&0) {
+        units.pop();
+    }
+    String::from_utf16_lossy(&units)
+}
+
+/// Comma-separated lowercase hex bytes for .reg `hex:` literals.
+#[cfg(windows)]
+fn hex_bytes(bytes: &[u8]) -> String {
+    let mut out = String::new();
+    for (i, b) in bytes.iter().enumerate() {
+        if i > 0 {
+            out.push(',');
+        }
+        out.push_str(&format!("{:02x}", b));
+    }
+    out
+}
+
+/// Maps a hive alias to its (HKEY, .reg root label).
+#[cfg(windows)]
+fn hive_to_reg(hive: &str) -> Option<(winreg::HKEY, &'static str)> {
+    use winreg::enums::*;
+    match hive.trim().to_ascii_uppercase().as_str() {
+        "HKCU" | "HKEY_CURRENT_USER" => Some((HKEY_CURRENT_USER, "HKEY_CURRENT_USER")),
+        "HKLM" | "HKEY_LOCAL_MACHINE" => Some((HKEY_LOCAL_MACHINE, "HKEY_LOCAL_MACHINE")),
+        "HKCR" | "HKEY_CLASSES_ROOT" => Some((HKEY_CLASSES_ROOT, "HKEY_CLASSES_ROOT")),
+        "HKU" | "HKEY_USERS" => Some((HKEY_USERS, "HKEY_USERS")),
+        "HKCC" | "HKEY_CURRENT_CONFIG" => Some((HKEY_CURRENT_CONFIG, "HKEY_CURRENT_CONFIG")),
+        _ => None,
+    }
+}
+
+/// Format one registry value as a .reg line. `None` when it cannot be represented.
+#[cfg(windows)]
+fn format_reg_value(name: &str, value: &winreg::RegValue) -> Option<String> {
+    use winreg::enums::*;
+    let key = if name.is_empty() {
+        "@".to_string()
+    } else {
+        format!("\"{}\"", escape_reg_text(name))
+    };
+    match value.vtype {
+        REG_SZ | REG_EXPAND_SZ => {
+            let text = decode_wide_string(&value.bytes);
+            Some(format!("{}=\"{}\"", key, escape_reg_text(&text)))
+        }
+        REG_DWORD if value.bytes.len() >= 4 => {
+            let val = u32::from_le_bytes([value.bytes[0], value.bytes[1], value.bytes[2], value.bytes[3]]);
+            Some(format!("{}=dword:{:08x}", key, val))
+        }
+        // REG_QWORD has no classic .reg literal; REG_MULTI_SZ / others fall back to hex.
+        _ => Some(format!("{}=hex:{}", key, hex_bytes(&value.bytes))),
+    }
+}
+
+/// Recursively emit a subkey (its values and nested subkeys) as .reg sections.
+#[cfg(windows)]
+fn export_subkey_tree(label: &str, full_sub_key: &str, root: winreg::HKEY, out: &mut String, depth: usize) {
+    if depth > 8 {
+        return;
+    }
+    use winreg::enums::*;
+    let Ok(key) = winreg::RegKey::predef(root).open_subkey_with_flags(full_sub_key, KEY_READ) else {
+        return;
+    };
+    out.push_str(&format!("[{}\\{}]\n", label, full_sub_key));
+    for entry in key.enum_values().flatten() {
+        let (name, value) = entry;
+        if let Some(line) = format_reg_value(&name, &value) {
+            out.push_str(&line);
+            out.push('\n');
+        }
+    }
+    for sub in key.enum_keys().flatten() {
+        export_subkey_tree(label, &format!("{}\\{}", full_sub_key, sub), root, out, depth + 1);
+    }
+    out.push('\n');
+}
+
+/// Builds a restorable .reg backup of every issue before deletion.
+#[cfg(windows)]
+fn build_reg_backup(issues: &[RegIssue]) -> Option<PathBuf> {
+    use winreg::enums::*;
+    let backup_dir = crate::app_data_dir().join("reg_backups");
+    if std::fs::create_dir_all(&backup_dir).is_err() {
+        return None;
+    }
+    let ts = chrono::Local::now().format("%Y%m%d_%H%M%S");
+    let reg_file = backup_dir.join(format!("reg_restore_{}.reg", ts));
+    let mut content = String::from("Windows Registry Editor Version 5.00\n\n");
+    content.push_str(&format!(
+        "; WCleaner registry clean backup\n; Generated: {}\n; Items: {}\n\n",
+        chrono::Local::now().format("%Y-%m-%d %H:%M:%S"),
+        issues.len()
+    ));
+    for item in issues {
+        let Some((root, label)) = hive_to_reg(&item.hive) else {
+            continue;
+        };
+        let Ok(key) = winreg::RegKey::predef(root).open_subkey_with_flags(&item.sub_key, KEY_READ) else {
+            continue;
+        };
+        match &item.value_name {
+            Some(val) => {
+                if let Ok(value) = key.get_raw_value(val) {
+                    if let Some(line) = format_reg_value(val, &value) {
+                        content.push_str(&format!("[{}\\{}]\n", label, item.sub_key));
+                        content.push_str(&line);
+                        content.push_str("\n\n");
+                    }
+                }
+            }
+            None => export_subkey_tree(label, &item.sub_key, root, &mut content, 0),
+        }
+    }
+    if std::fs::write(&reg_file, content).is_ok() {
+        Some(reg_file)
+    } else {
+        None
+    }
+}
+
+/// Cleans the selected registry issues, writing a restorable `.reg` backup first.
 pub fn clean_registry_issues(issues: &[RegIssue]) -> RegCleanSummary {
     let mut summary = RegCleanSummary::default();
     if issues.is_empty() {
         return summary;
     }
 
-    // Write automatic backup manifest before deleting anything
-    let backup_dir = crate::app_data_dir().join("reg_backups");
-    if std::fs::create_dir_all(&backup_dir).is_ok() {
-        let ts = chrono::Local::now().format("%Y%m%d_%H%M%S");
-        let backup_file = backup_dir.join(format!("reg_backup_{}.txt", ts));
-        let mut content = format!(
-            "# WCleaner Registry Clean Backup ({})\n# Items: {}\n\n",
-            chrono::Local::now().format("%Y-%m-%d %H:%M:%S"),
-            issues.len()
-        );
-        for item in issues {
-            content.push_str(&format!(
-                "[{}]\nPath: {}\nName: {}\nTarget: {}\nReason: {}\n\n",
-                item.kind.badge(),
-                item.full_reg_path(),
-                item.display_name,
-                item.target_path,
-                item.reason_zh
-            ));
-        }
-        if std::fs::write(&backup_file, content).is_ok() {
-            summary.backup_path = Some(backup_file);
+    // Write a restorable .reg backup (double-click to restore) before deleting anything.
+    #[cfg(windows)]
+    {
+        if let Some(path) = build_reg_backup(issues) {
+            summary.backup_path = Some(path);
         }
     }
 
@@ -667,5 +794,23 @@ mod tests {
             None
         );
         assert_eq!(extract_mui_path("LangID"), None);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn reg_backup_formatting() {
+        assert_eq!(escape_reg_text(r#"C:\foo"bar"#), r#"C:\\foo\"bar"#);
+        assert_eq!(decode_wide_string(&[0x61, 0, 0x62, 0, 0x63, 0, 0, 0]), "abc");
+        assert_eq!(hex_bytes(&[0x01, 0xAB]), "01,ab");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn format_reg_value_dword_and_string() {
+        use winreg::enums::*;
+        let dword = winreg::RegValue { bytes: vec![1, 0, 0, 0], vtype: REG_DWORD };
+        assert_eq!(format_reg_value("Count", &dword).unwrap(), "\"Count\"=dword:00000001");
+        let sz = winreg::RegValue { bytes: vec![0x61, 0, 0x62, 0, 0, 0], vtype: REG_SZ };
+        assert_eq!(format_reg_value("Cmd", &sz).unwrap(), "\"Cmd\"=\"ab\"");
     }
 }

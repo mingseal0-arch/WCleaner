@@ -3,6 +3,17 @@ use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
+/// Count of directories whose contents could not be read during disk analysis
+/// (permission-denied, long-path, or other I/O errors). Exposed via
+/// `take_skipped_dir_count()` so the UI can warn about silently-skipped subtrees
+/// instead of undercounting with no indication.
+static SKIPPED_DIR_COUNT: AtomicU64 = AtomicU64::new(0);
+
+/// Returns (and resets) the number of unreadable directories skipped so far.
+pub fn take_skipped_dir_count() -> u64 {
+    SKIPPED_DIR_COUNT.swap(0, Ordering::Relaxed)
+}
+
 /// Maximum loose files retained individually per directory to keep RAM bounded
 /// even when scanning a 1,000,000-file drive; remaining tiny files are aggregated.
 const MAX_LOOSE_FILES_PER_DIR: usize = 200;
@@ -83,7 +94,14 @@ pub fn analyze_disk(
         return None;
     }
 
-    let rd = std::fs::read_dir(root).ok()?;
+    SKIPPED_DIR_COUNT.store(0, Ordering::Relaxed);
+    let rd = match std::fs::read_dir(root) {
+        Ok(rd) => rd,
+        Err(_) => {
+            SKIPPED_DIR_COUNT.fetch_add(1, Ordering::Relaxed);
+            return None;
+        }
+    };
     let top_entries: Vec<std::fs::DirEntry> = rd.flatten().collect();
 
     // Parallelize across top-level entries for fast multi-core scanning
@@ -218,6 +236,8 @@ fn scan_dir_recursive(
                 }
             }
         }
+    } else {
+        SKIPPED_DIR_COUNT.fetch_add(1, Ordering::Relaxed);
     }
 
     let children = merge_and_sort_children(dirs, files, dir);

@@ -89,6 +89,9 @@ pub struct DuplicateGroup {
     pub label: String,
     pub files: Vec<DuplicateFileItem>,
     pub reclaimable_bytes: u64,
+    /// True only when the group was formed by SHA-256 content verification (files
+    /// are byte-identical). False for size-only groups, whose contents may differ.
+    pub content_verified: bool,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -191,6 +194,7 @@ pub fn scan_duplicates(options: &DuplicateScanOptions, cancel: &AtomicBool) -> V
                             label,
                             files: list,
                             reclaimable_bytes: reclaimable,
+                            content_verified: true,
                         }
                     })
                     .collect::<Vec<_>>()
@@ -221,6 +225,7 @@ pub fn scan_duplicates(options: &DuplicateScanOptions, cancel: &AtomicBool) -> V
                     label,
                     files: list,
                     reclaimable_bytes: reclaimable,
+                    content_verified: false,
                 });
             }
         }
@@ -230,10 +235,15 @@ pub fn scan_duplicates(options: &DuplicateScanOptions, cancel: &AtomicBool) -> V
     groups
 }
 
-/// Smart selection: in every group, keeps the first item (original / newest) and selects all others.
+/// Smart selection: in every *content-verified* group, keeps the first item
+/// (original / newest) and selects all others. Size-only groups are never
+/// auto-selected, because their contents may differ.
 pub fn smart_select_duplicates(groups: &[DuplicateGroup]) -> HashSet<PathBuf> {
     let mut selected = HashSet::new();
     for g in groups {
+        if !g.content_verified {
+            continue;
+        }
         for item in g.files.iter().skip(1) {
             selected.insert(item.path.clone());
         }
@@ -597,6 +607,61 @@ mod tests {
         assert_eq!(groups.len(), 1);
         assert_eq!(groups[0].reason, DuplicateReason::NumberedCopy);
         assert_eq!(groups[0].files.len(), 2);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn size_only_groups_are_not_auto_selected() {
+        let dir = std::env::temp_dir().join(format!("wcleaner_dup_sizeonly_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        // Same size, DIFFERENT content -> grouped by size, but NOT content-verified.
+        std::fs::write(dir.join("a.txt"), vec![1u8; 2048]).unwrap();
+        std::fs::write(dir.join("b.txt"), vec![2u8; 2048]).unwrap();
+
+        let opts = DuplicateScanOptions {
+            roots: vec![dir.clone()],
+            min_size_bytes: 1,
+            verify_content_hash: false,
+            ..Default::default()
+        };
+        let cancel = AtomicBool::new(false);
+        let groups = scan_duplicates(&opts, &cancel);
+        assert_eq!(groups.len(), 1);
+        assert!(!groups[0].content_verified);
+        assert_eq!(groups[0].reason, DuplicateReason::SameSize);
+
+        let selected = smart_select_duplicates(&groups);
+        assert!(selected.is_empty(), "size-only mode must not auto-select");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn hash_verified_groups_auto_select_copies() {
+        let dir = std::env::temp_dir().join(format!("wcleaner_dup_hashok_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        // Same size, SAME content, numbered copy -> verified duplicate.
+        std::fs::write(dir.join("report.pdf"), vec![9u8; 3000]).unwrap();
+        std::fs::write(dir.join("report (1).pdf"), vec![9u8; 3000]).unwrap();
+
+        let opts = DuplicateScanOptions {
+            roots: vec![dir.clone()],
+            min_size_bytes: 1,
+            verify_content_hash: true,
+            ..Default::default()
+        };
+        let cancel = AtomicBool::new(false);
+        let groups = scan_duplicates(&opts, &cancel);
+        assert_eq!(groups.len(), 1);
+        assert!(groups[0].content_verified);
+
+        let selected = smart_select_duplicates(&groups);
+        assert_eq!(selected.len(), 1, "verified copy should be auto-selected");
 
         let _ = std::fs::remove_dir_all(&dir);
     }

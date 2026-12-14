@@ -4,6 +4,7 @@ use anyhow::{anyhow, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::Path;
+use std::sync::OnceLock;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum TweakActionValue {
@@ -34,6 +35,43 @@ pub struct TweakRule {
     pub default_selected: bool,
     pub ops: Vec<TweakRegOp>,
     pub needs_admin: bool,
+    /// Allowed Windows major versions (10/11); None = applies to all versions.
+    #[serde(default)]
+    pub os_versions: Option<Vec<u8>>,
+    /// Mutually exclusive group; only one rule per group may be selected.
+    #[serde(default)]
+    pub group: Option<String>,
+}
+
+impl TweakRule {
+    /// Whether this rule applies to the running Windows version.
+    pub fn applies_to_current_os(&self) -> bool {
+        match &self.os_versions {
+            None => true,
+            Some(versions) => match current_os_version() {
+                Some(v) => versions.contains(&v),
+                None => true,
+            },
+        }
+    }
+}
+
+/// Running Windows major version (10/11) from the registry build number;
+/// Win11 starts at build 22000. Cached; None when undetectable (no filtering).
+fn current_os_version() -> Option<u8> {
+    static CACHE: OnceLock<Option<u8>> = OnceLock::new();
+    *CACHE.get_or_init(|| {
+        let raw = registry::read_value(
+            "HKLM\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion",
+            "CurrentBuildNumber",
+        );
+        let build = match raw {
+            Some(RegValueData::String(s)) => s.trim().parse::<u32>().ok(),
+            Some(RegValueData::Dword(v)) => Some(v),
+            _ => None,
+        };
+        build.map(|b| if b >= 22000 { 11 } else { 10 })
+    })
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -322,6 +360,21 @@ fn build_rule(id: String, kv: &HashMap<String, String>) -> Option<TweakRule> {
         .map(|s| s.split('|').map(|k| k.trim().to_string()).collect())
         .unwrap_or_default();
 
+    let os_versions = kv.get("osversion").and_then(|s| {
+        let mut versions = Vec::new();
+        for part in s.split('|') {
+            if let Ok(n) = part.trim().parse::<u8>() {
+                versions.push(n);
+            }
+        }
+        if versions.is_empty() {
+            None
+        } else {
+            Some(versions)
+        }
+    });
+    let group = kv.get("group").cloned();
+
     Some(TweakRule {
         id,
         category: kv
@@ -337,6 +390,8 @@ fn build_rule(id: String, kv: &HashMap<String, String>) -> Option<TweakRule> {
             .unwrap_or(false),
         ops,
         needs_admin,
+        os_versions,
+        group,
     })
 }
 

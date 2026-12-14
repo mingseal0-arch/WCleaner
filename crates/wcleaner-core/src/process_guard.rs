@@ -121,7 +121,7 @@ const KNOWN_APPS: &[AppSignature] = &[
         process_name: "QQ.exe",
         display_name_zh: "QQ",
         display_name_en: "QQ",
-        keywords: &[r"\tencent\qq\", "qq / qq nt"],
+        keywords: &[r"\tencent\qq\", "qq", "qq nt"],
     },
     AppSignature {
         process_name: "DingTalk.exe",

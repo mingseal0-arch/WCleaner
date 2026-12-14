@@ -425,21 +425,23 @@ const BUILTIN_TARGETS: &[BuiltinAiTarget] = &[
         raw_paths: &[
             r"%LocalAppData%\npm-cache",
             r"%AppData%\npm-cache",
+            r"%LocalAppData%\pnpm\cache",
             r"%LocalAppData%\Yarn\Cache",
             r"%UserProfile%\.bun\install\cache",
         ],
         default_selected: true,
     },
     BuiltinAiTarget {
-        name_zh: "Go / Maven / Gradle / NuGet 依赖缓存",
-        name_en: "Go / Maven / Gradle / NuGet Cache",
-        desc_zh: "Go、Maven、Gradle 与 NuGet 本地依赖下载缓存。",
-        desc_en: "Local package caches for Go, Maven, Gradle, and NuGet.",
+        name_zh: "Go / Cargo / Maven / Gradle / NuGet 依赖缓存",
+        name_en: "Go / Cargo / Maven / Gradle / NuGet Cache",
+        desc_zh: "Go、Cargo、Maven、Gradle 与 NuGet 本地依赖下载缓存。",
+        desc_en: "Local package caches for Go, Cargo, Maven, Gradle, and NuGet.",
         kind: AiCacheKind::PackageManagers,
         raw_paths: &[
             r"%LocalAppData%\NuGet\v3-cache",
             r"%UserProfile%\.gradle\caches",
             r"%LocalAppData%\go-build",
+            r"%UserProfile%\.cargo\registry",
         ],
         default_selected: false,
     },
@@ -580,12 +582,11 @@ const SAFE_AI_CACHE_SUBDIRS: &[&str] = &[
 fn match_ai_tool_label(dir_name_lower: &str) -> Option<&'static str> {
     let clean = dir_name_lower.trim_start_matches('.');
     for &(kw, label) in DYNAMIC_AI_TOOL_KEYWORDS {
-        if clean == kw
-            || clean.starts_with(&format!("{}-", kw))
-            || clean.starts_with(&format!("{}_", kw))
-            || clean.starts_with(&format!("{} ", kw))
-            || clean.contains(kw)
-        {
+        // Exact name match only. Substring and separator-prefix matching previously
+        // mislabeled user folders (e.g. claude_notes, coze_projects) as AI tools and
+        // auto-selected their cache subdirs; variant tool dirs are covered by the
+        // builtin explicit-path targets.
+        if clean == kw {
             return Some(label);
         }
     }
@@ -953,5 +954,16 @@ mod tests {
         assert!(is_ai_or_build_temp_file("module.pyc"));
         assert!(is_ai_or_build_temp_file("~$report.docx"));
         assert!(!is_ai_or_build_temp_file("main.rs"));
+    }
+
+    #[test]
+    fn ai_tool_label_requires_exact_name() {
+        assert_eq!(match_ai_tool_label("claude"), Some("Claude"));
+        assert_eq!(match_ai_tool_label("lm studio"), Some("LM Studio"));
+        assert_eq!(match_ai_tool_label(".workbuddy"), Some("WorkBuddy"));
+        // User folders that merely contain or start with a tool name must NOT match.
+        assert_eq!(match_ai_tool_label("claude_notes"), None);
+        assert_eq!(match_ai_tool_label("coze_projects"), None);
+        assert_eq!(match_ai_tool_label("my_deepseek_logs"), None);
     }
 }
