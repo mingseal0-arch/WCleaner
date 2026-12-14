@@ -14,7 +14,6 @@ Modern, transparent, single-file Windows cleaner and system tweaker written in *
 - **Duplicate File Finder**: Detects identical-content/same-size (SHA-256), same filename, and numbered copies (`file (1).pdf`, `file - 副本.jpg`, `file_2.zip`), with Recycle Bin and Permanent Delete options.
 - **AI & Build Cache Cleaner**: Cleans Cursor, Windsurf, Trae, Kiro, VS Code, Antigravity, JetBrains, Claude Desktop, Ollama, HuggingFace, ModelScope, PyTorch, CUDA/AMD/Intel GPU caches, package managers (`pip/uv/conda/npm/pnpm/bun/cargo/go`), and project build artifacts (`target`, `.next`, `__pycache__`, `obj`, `*.tmp`).
 - **Windows Update Caches**: `SoftwareDistribution\Download` and Delivery Optimization caches ship as built-in cleaner rules (Windows re-downloads what it needs), scanned and cleaned together with everything else.
-- **Recycle Bin**: Shows how much the bin occupies and empties it behind a confirmation.
 - **System Tweaks**: 98 reversible Windows registry tweaks with full Chinese descriptions.
 
 ## Workspace Structure
