@@ -245,7 +245,7 @@ fn main() -> Result<()> {
                     println!("No matching tweak found for '{}'", target);
                 }
             } else {
-                for rule in &db.rules {
+                for rule in db.rules.iter().filter(|r| r.applies_to_current_os()) {
                     let state = match TweakDatabase::check_state(rule) {
                         TweakState::Applied => if lang == Lang::ZhCn { "已应用" } else { "Applied" },
                         TweakState::Open => if lang == Lang::ZhCn { "未应用" } else { "Open" },

@@ -18,7 +18,7 @@ use wcleaner_core::ai_cache::{
 };
 use wcleaner_core::category::{localize_category, resolve_category};
 use wcleaner_core::detector::DetectionService;
-use wcleaner_core::disk_analyzer::{analyze_disk, list_available_drives, DiskNode};
+use wcleaner_core::disk_analyzer::{analyze_disk, list_available_drives, DiskNode, take_skipped_dir_count};
 use wcleaner_core::duplicates::{
     delete_paths, scan_duplicates, smart_select_duplicates, DeleteMode, DeleteSummary,
     DuplicateGroup, DuplicateReason, DuplicateScanOptions,
@@ -1339,9 +1339,9 @@ impl WCleanerApp {
                     }
                     if summary.backup_path.is_some() {
                         msg.push_str(if lang == Lang::ZhCn {
-                            " · 已自动保存清理备份记录"
+                            " · 已保存可还原备份（.reg，双击即可恢复）"
                         } else {
-                            " · Backup log saved"
+                            " · Restorable .reg backup saved (double-click to restore)"
                         });
                     }
                     self.toast = Some((
@@ -1356,7 +1356,7 @@ impl WCleanerApp {
                 WorkerEvent::DiskAnalyzed(node) => {
                     self.disk_nav_path.clear();
                     if let Some(root) = node {
-                        let msg = if lang == Lang::ZhCn {
+                        let mut msg = if lang == Lang::ZhCn {
                             format!(
                                 "磁盘分析完成：{} 共占用 {}（{} 个文件 · {} 个文件夹），双击文件夹可逐级进入",
                                 root.path.display(),
@@ -1374,7 +1374,18 @@ impl WCleanerApp {
                             )
                         };
                         self.disk_tree = Some(root);
-                        self.toast = Some((msg, ToastKind::Success));
+                        let skipped = take_skipped_dir_count();
+                        if skipped > 0 {
+                            msg.push_str(&if lang == Lang::ZhCn {
+                                format!(" · 已跳过 {} 个无法读取的目录（权限或长路径）", skipped)
+                            } else {
+                                format!(" · {} unreadable directories skipped (permissions or long path)", skipped)
+                            });
+                        }
+                        self.toast = Some((
+                            msg,
+                            if skipped > 0 { ToastKind::Warning } else { ToastKind::Success },
+                        ));
                     } else {
                         self.toast = Some((
                             if lang == Lang::ZhCn {
