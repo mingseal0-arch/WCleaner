@@ -1775,7 +1775,7 @@ impl WCleanerApp {
                         if lang == Lang::ZhCn { "取消" } else { "Cancel" }.to_string(),
                         0u8,
                     )
-                } else if !self.dup_groups.is_empty() {
+                } else if !self.dup_groups.is_empty() && !self.dup_selected.is_empty() {
                     (
                         format!(
                             "{} 组重复 · {}",
@@ -1783,7 +1783,24 @@ impl WCleanerApp {
                             format_bytes(reclaim)
                         ),
                         format!("已选 {} 个副本", self.dup_selected.len()),
-                        if lang == Lang::ZhCn { "支持回收站 / 永删" } else { "Recycle / Permanent" }.to_string(),
+                        if lang == Lang::ZhCn { "可移到回收站或永久删除" } else { "Recycle or permanent" }.to_string(),
+                        Some(VecIcon::Trash),
+                        if lang == Lang::ZhCn {
+                            format!("删除清理 ({})", self.dup_selected.len())
+                        } else {
+                            format!("Delete ({})", self.dup_selected.len())
+                        },
+                        10u8,
+                    )
+                } else if !self.dup_groups.is_empty() {
+                    (
+                        format!(
+                            "{} 组重复 · {}",
+                            self.dup_groups.len(),
+                            format_bytes(reclaim)
+                        ),
+                        if lang == Lang::ZhCn { "尚未勾选副本" } else { "Nothing selected" }.to_string(),
+                        if lang == Lang::ZhCn { "勾选后可删除清理" } else { "Select items to delete" }.to_string(),
                         None,
                         if lang == Lang::ZhCn { "重新查找" } else { "Rescan" }.to_string(),
                         3u8,
@@ -1815,6 +1832,23 @@ impl WCleanerApp {
                         Some(VecIcon::Ban),
                         if lang == Lang::ZhCn { "取消" } else { "Cancel" }.to_string(),
                         0u8,
+                    )
+                } else if !self.ai_selected.is_empty() {
+                    (
+                        format!(
+                            "{} {}",
+                            if lang == Lang::ZhCn { "AI 与编译缓存" } else { "AI & Build" },
+                            format_bytes(total)
+                        ),
+                        format!("检测到 {} 项", self.ai_items.len()),
+                        format!("已选 {}", format_bytes(sel_bytes)),
+                        Some(VecIcon::Trash),
+                        if lang == Lang::ZhCn {
+                            format!("删除清理 ({})", self.ai_selected.len())
+                        } else {
+                            format!("Delete ({})", self.ai_selected.len())
+                        },
+                        11u8,
                     )
                 } else {
                     (
@@ -2002,6 +2036,30 @@ impl WCleanerApp {
                                 6 => self.start_scan_registry(),
                                 7 => self.request_clean_registry(),
                                 8 => self.start_analyze_disk(),
+                                10 => {
+                                    let paths: Vec<PathBuf> =
+                                        self.dup_selected.iter().cloned().collect();
+                                    let bytes: u64 = self
+                                        .dup_groups
+                                        .iter()
+                                        .flat_map(|g| g.files.iter())
+                                        .filter(|f| self.dup_selected.contains(&f.path))
+                                        .map(|f| f.size)
+                                        .sum();
+                                    self.confirm_modal =
+                                        Some(ConfirmAction::DeleteDuplicates(paths, bytes));
+                                }
+                                11 => {
+                                    let items: Vec<AiCacheItem> = self
+                                        .ai_items
+                                        .iter()
+                                        .filter(|i| self.ai_selected.contains(&i.id))
+                                        .cloned()
+                                        .collect();
+                                    let bytes: u64 = items.iter().map(|i| i.size).sum();
+                                    self.confirm_modal =
+                                        Some(ConfirmAction::DeleteAiCache(items, bytes));
+                                }
                                 _ => {}
                             }
                         }
@@ -2553,15 +2611,6 @@ impl WCleanerApp {
             });
         draw_hairline(ui, pal);
 
-        let selected_paths: Vec<PathBuf> = self.dup_selected.iter().cloned().collect();
-        let selected_bytes: u64 = self
-            .dup_groups
-            .iter()
-            .flat_map(|g| g.files.iter())
-            .filter(|f| self.dup_selected.contains(&f.path))
-            .map(|f| f.size)
-            .sum();
-
         egui::Frame::none()
             .fill(pal.bg_page)
             .inner_margin(Margin::symmetric(14.0, 8.0))
@@ -2589,30 +2638,18 @@ impl WCleanerApp {
                         self.dup_selected = smart_select_duplicates(&self.dup_groups);
                     }
 
-                    let del_label = if selected_paths.is_empty() {
-                        if lang == Lang::ZhCn { "删除清理" } else { "Delete" }.to_string()
-                    } else {
-                        format!(
-                            "{} ({})",
-                            if lang == Lang::ZhCn { "删除清理" } else { "Delete" },
-                            selected_paths.len()
+                    if !self.dup_groups.is_empty() {
+                        if compact_pill_button(
+                            ui,
+                            pal,
+                            if lang == Lang::ZhCn { "重新查找" } else { "Rescan" },
+                            false,
                         )
-                    };
-                    if action_pill_button(
-                        ui,
-                        pal,
-                        Some((VecIcon::Trash, pal.accent)),
-                        &del_label,
-                        !selected_paths.is_empty(),
-                        false,
-                        !self.busy && !selected_paths.is_empty(),
-                    )
-                    .clicked()
-                    {
-                        self.confirm_modal = Some(ConfirmAction::DeleteDuplicates(
-                            selected_paths.clone(),
-                            selected_bytes,
-                        ));
+                        .clicked()
+                            && !self.busy
+                        {
+                            self.start_scan_duplicates();
+                        }
                     }
                 });
 
@@ -2863,14 +2900,6 @@ impl WCleanerApp {
             });
         draw_hairline(ui, pal);
 
-        let picked_items: Vec<AiCacheItem> = self
-            .ai_items
-            .iter()
-            .filter(|i| self.ai_selected.contains(&i.id))
-            .cloned()
-            .collect();
-        let picked_bytes: u64 = picked_items.iter().map(|i| i.size).sum();
-
         egui::Frame::none()
             .fill(pal.bg_page)
             .inner_margin(Margin::symmetric(14.0, 8.0))
@@ -2887,30 +2916,18 @@ impl WCleanerApp {
                         self.pick_folder_sync(FolderPickTarget::AiProject);
                     }
 
-                    let del_label = if picked_items.is_empty() {
-                        if lang == Lang::ZhCn { "删除清理" } else { "Delete" }.to_string()
-                    } else {
-                        format!(
-                            "{} ({})",
-                            if lang == Lang::ZhCn { "删除清理" } else { "Delete" },
-                            picked_items.len()
+                    if !self.ai_items.is_empty() {
+                        if compact_pill_button(
+                            ui,
+                            pal,
+                            if lang == Lang::ZhCn { "重新扫描" } else { "Rescan" },
+                            false,
                         )
-                    };
-                    if action_pill_button(
-                        ui,
-                        pal,
-                        Some((VecIcon::Trash, pal.accent)),
-                        &del_label,
-                        !picked_items.is_empty(),
-                        false,
-                        !self.busy && !picked_items.is_empty(),
-                    )
-                    .clicked()
-                    {
-                        self.confirm_modal = Some(ConfirmAction::DeleteAiCache(
-                            picked_items.clone(),
-                            picked_bytes,
-                        ));
+                        .clicked()
+                            && !self.busy
+                        {
+                            self.start_scan_ai_cache();
+                        }
                     }
                 });
 
