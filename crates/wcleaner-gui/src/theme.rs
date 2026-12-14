@@ -24,6 +24,8 @@ pub struct Palette {
     pub orange: Color32,
     pub red: Color32,
     pub purple: Color32,
+    pub teal: Color32,
+    pub amber: Color32,
 }
 
 impl Palette {
@@ -49,6 +51,8 @@ impl Palette {
             orange: Color32::from_rgb(234, 88, 12),
             red: Color32::from_rgb(220, 38, 38),
             purple: Color32::from_rgb(124, 58, 237),
+            teal: Color32::from_rgb(13, 148, 136),
+            amber: Color32::from_rgb(217, 119, 6),
         }
     }
 
@@ -74,6 +78,8 @@ impl Palette {
             orange: Color32::from_rgb(251, 146, 60),
             red: Color32::from_rgb(248, 113, 113),
             purple: Color32::from_rgb(167, 139, 250),
+            teal: Color32::from_rgb(45, 212, 191),
+            amber: Color32::from_rgb(250, 204, 21),
         }
     }
 

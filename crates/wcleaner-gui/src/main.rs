@@ -1835,14 +1835,25 @@ impl WCleanerApp {
                     .values()
                     .filter(|&&s| s == TweakState::Applied)
                     .count();
-                (
-                    format!("{} / {} {}", applied, total, if lang == Lang::ZhCn { "项已优化" } else { "applied" }),
-                    format!("已勾选 {} 项", self.tweak_selected.len()),
-                    if lang == Lang::ZhCn { "注册表安全可还原" } else { "Reversible" }.to_string(),
-                    None,
-                    if lang == Lang::ZhCn { "检查状态" } else { "Check" }.to_string(),
-                    5u8,
-                )
+                if self.busy {
+                    (
+                        if lang == Lang::ZhCn { "正在检查系统优化项…" } else { "Checking…" }.to_string(),
+                        format!("已勾选 {} 项", self.tweak_selected.len()),
+                        String::new(),
+                        Some(VecIcon::Ban),
+                        if lang == Lang::ZhCn { "取消" } else { "Cancel" }.to_string(),
+                        0u8,
+                    )
+                } else {
+                    (
+                        format!("{} / {} {}", applied, total, if lang == Lang::ZhCn { "项已优化" } else { "applied" }),
+                        format!("已勾选 {} 项", self.tweak_selected.len()),
+                        if lang == Lang::ZhCn { "注册表安全可还原" } else { "Reversible" }.to_string(),
+                        None,
+                        if lang == Lang::ZhCn { "检查状态" } else { "Check" }.to_string(),
+                        5u8,
+                    )
+                }
             }
             ActiveTab::Registry => {
                 let total = self.reg_issues.len();
@@ -2227,7 +2238,7 @@ impl WCleanerApp {
 
         egui::Frame::none()
             .fill(pal.bg_page)
-            .inner_margin(Margin::symmetric(14.0, 7.0))
+            .inner_margin(Margin::symmetric(14.0, 8.0))
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
                     let heading = if self.cleaner_filter == CleanerFilter::ScanResults {
@@ -2706,12 +2717,10 @@ impl WCleanerApp {
                 if expanded {
                     egui::Frame::none()
                         .fill(pal.bg_surface)
-                        .inner_margin(Margin {
-                            left: 14.0,
-                            right: 16.0,
-                            top: 6.0,
-                            bottom: 6.0,
-                        })
+                        .stroke(Stroke::new(1.0_f32, pal.border_light))
+                        .rounding(Rounding::same(8.0))
+                        .outer_margin(Margin::symmetric(10.0, 4.0))
+                        .inner_margin(Margin::symmetric(12.0, 6.0))
                         .show(ui, |ui| {
                             ui.set_min_width(ui.available_width());
                             for item in &g.files {
@@ -3009,12 +3018,10 @@ impl WCleanerApp {
                 if expanded {
                     egui::Frame::none()
                         .fill(pal.bg_surface)
-                        .inner_margin(Margin {
-                            left: 14.0,
-                            right: 16.0,
-                            top: 6.0,
-                            bottom: 6.0,
-                        })
+                        .stroke(Stroke::new(1.0_f32, pal.border_light))
+                        .rounding(Rounding::same(8.0))
+                        .outer_margin(Margin::symmetric(10.0, 4.0))
+                        .inner_margin(Margin::symmetric(12.0, 6.0))
                         .show(ui, |ui| {
                             ui.set_min_width(ui.available_width());
                             for item in &items {
@@ -3114,29 +3121,23 @@ impl WCleanerApp {
             .inner_margin(Margin::symmetric(14.0, 8.0))
             .show(ui, |ui| {
                 ui.horizontal_wrapped(|ui| {
-                    if action_pill_button(
+                    if compact_pill_button(
                         ui,
                         pal,
-                        Some((VecIcon::Check, pal.accent)),
                         if lang == Lang::ZhCn { "应用所选" } else { "Apply" },
                         !self.tweak_selected.is_empty(),
-                        false,
-                        !self.busy && !self.tweak_selected.is_empty(),
                     )
-                    .clicked()
+                    .clicked() && !self.busy
                     {
                         self.start_tweak_action(true);
                     }
-                    if action_pill_button(
+                    if compact_pill_button(
                         ui,
                         pal,
-                        Some((VecIcon::Sort, pal.text_secondary)),
                         if lang == Lang::ZhCn { "还原所选" } else { "Reset" },
                         false,
-                        false,
-                        !self.busy && !self.tweak_selected.is_empty(),
                     )
-                    .clicked()
+                    .clicked() && !self.busy
                     {
                         self.start_tweak_action(false);
                     }
@@ -3274,14 +3275,14 @@ impl WCleanerApp {
         // Row 2: Vertically aligned Drive selector + Custom folder button
         egui::Frame::none()
             .fill(pal.bg_page)
-            .inner_margin(Margin::symmetric(14.0, 7.0))
+            .inner_margin(Margin::symmetric(14.0, 8.0))
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
                     let drives = self.disk_drives.clone();
                     for drv in drives {
                         let active = self.disk_target == drv;
                         let lbl = drv.to_string_lossy().to_string();
-                        if action_pill_button(ui, pal, None, &lbl, active, false, !self.busy).clicked() {
+                        if compact_pill_button(ui, pal, &lbl, active).clicked() && !self.busy {
                             self.disk_target = drv;
                             self.start_analyze_disk();
                         }
@@ -3496,7 +3497,7 @@ impl WCleanerApp {
                     if compact_pill_button(
                         &mut right_ui,
                         pal,
-                        if lang == Lang::ZhCn { "打开目录" } else { "Open" },
+                        if lang == Lang::ZhCn { "打开目录" } else { "Open Dir" },
                         false,
                     )
                     .on_hover_text(&path_str)
@@ -3511,7 +3512,7 @@ impl WCleanerApp {
                     right_ui.add_space(6.0);
                     right_ui.label(
                         egui::RichText::new(format_bytes(child.size))
-                            .size(12.5)
+                            .size(12.8)
                             .strong()
                             .color(pal.green),
                     );
@@ -3671,18 +3672,7 @@ impl WCleanerApp {
                     } else {
                         "Click 'Scan Registry' to detect orphaned uninstallers, broken startup items, MUI/Compat caches, and invalid SharedDLLs."
                     };
-                    egui::Frame::none()
-                        .inner_margin(Margin::symmetric(28.0, 48.0))
-                        .show(ui, |ui| {
-                            ui.vertical_centered(|ui| {
-                                ui.add(
-                                    egui::Label::new(
-                                        egui::RichText::new(msg).color(pal.text_muted),
-                                    )
-                                    .wrap(),
-                                );
-                            });
-                        });
+                    render_empty_state(ui, pal, &msg);
                     return;
                 }
 
@@ -3694,9 +3684,9 @@ impl WCleanerApp {
                         RegIssueKind::InvalidStartup => pal.orange,
                         RegIssueKind::InvalidAppPaths => pal.purple,
                         RegIssueKind::InvalidMuiCache => pal.accent,
-                        RegIssueKind::InvalidCompat => Color32::from_rgb(13, 148, 136),
-                        RegIssueKind::InvalidSharedDll => Color32::from_rgb(217, 119, 6),
-                        RegIssueKind::InvalidFirewallRule => Color32::from_rgb(37, 99, 235),
+                        RegIssueKind::InvalidCompat => pal.teal,
+                        RegIssueKind::InvalidSharedDll => pal.amber,
+                        RegIssueKind::InvalidFirewallRule => pal.accent,
                         RegIssueKind::HistoryMru => pal.text_muted,
                     };
 
@@ -4389,7 +4379,7 @@ impl WCleanerApp {
                 .resizable(false)
                 .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
                 .show(ctx, |ui| {
-                    ui.set_min_width(350.0);
+                    ui.set_min_width(360.0);
                     ui.add(
                         egui::Label::new(
                             egui::RichText::new(if lang == Lang::ZhCn {
@@ -4487,7 +4477,7 @@ impl WCleanerApp {
                             issues.len()
                         )
                     };
-                    ui.add(egui::Label::new(msg).wrap());
+                    ui.add(egui::Label::new(egui::RichText::new(msg).color(pal.text_secondary)).wrap());
                     if !breakdown.is_empty() {
                         ui.add_space(6.0);
                         ui.label(
@@ -4545,7 +4535,7 @@ impl WCleanerApp {
             .resizable(false)
             .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
             .show(ctx, |ui| {
-                ui.set_min_width(340.0);
+                ui.set_min_width(360.0);
                 let msg = if lang == Lang::ZhCn {
                     format!(
                         "即将删除 {} 个项目（共 {}）。移到回收站可恢复，永久删除不可恢复——请选择删除方式。",
@@ -4559,7 +4549,7 @@ impl WCleanerApp {
                         format_bytes(bytes)
                     )
                 };
-                ui.add(egui::Label::new(msg).wrap());
+                ui.add(egui::Label::new(egui::RichText::new(msg).color(pal.text_secondary)).wrap());
                 ui.add_space(12.0);
                 ui.horizontal(|ui| {
                     if action_pill_button(
