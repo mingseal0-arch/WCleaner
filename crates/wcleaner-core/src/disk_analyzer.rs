@@ -1,3 +1,4 @@
+use crate::i18n::Lang;
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -89,6 +90,7 @@ pub fn analyze_disk(
     cancel: &AtomicBool,
     progress_files: &AtomicU64,
     progress_bytes: &AtomicU64,
+    lang: Lang,
 ) -> Option<DiskNode> {
     if cancel.load(Ordering::Relaxed) || !root.is_dir() {
         return None;
@@ -132,7 +134,7 @@ pub fn analyze_disk(
                     children: Vec::new(),
                 })
             } else if ft.is_dir() && !is_reparse_point(&path) {
-                scan_dir_recursive(&path, name, 1, cancel, progress_files, progress_bytes)
+                scan_dir_recursive(&path, name, 1, cancel, progress_files, progress_bytes, lang)
             } else {
                 None
             }
@@ -160,7 +162,7 @@ pub fn analyze_disk(
         }
     }
 
-    let children = merge_and_sort_children(dirs, files, root);
+    let children = merge_and_sort_children(dirs, files, root, lang);
     let root_name = root
         .file_name()
         .map(|s| s.to_string_lossy().to_string())
@@ -185,8 +187,65 @@ fn scan_dir_recursive(
     cancel: &AtomicBool,
     progress_files: &AtomicU64,
     progress_bytes: &AtomicU64,
+    lang: Lang,
 ) -> Option<DiskNode> {
     if cancel.load(Ordering::Relaxed) || depth > 32 {
+        return None;
+    }
+
+    let entries: Vec<std::fs::DirEntry> = match std::fs::read_dir(dir) {
+        Ok(rd) => rd.flatten().collect(),
+        Err(_) => {
+            SKIPPED_DIR_COUNT.fetch_add(1, Ordering::Relaxed);
+            Vec::new()
+        }
+    };
+
+    // Parallelize within each directory so deep subtrees (Windows, Users) are not
+    // traversed serially on a single thread.
+    let children: Vec<DiskNode> = entries
+        .par_iter()
+        .filter_map(|entry| {
+            if cancel.load(Ordering::Relaxed) {
+                return None;
+            }
+            let ft = entry.file_type().ok()?;
+            if ft.is_symlink() {
+                return None;
+            }
+            let path = entry.path();
+            let child_name = entry.file_name().to_string_lossy().to_string();
+
+            if ft.is_file() {
+                let size = entry.metadata().map(|m| m.len()).unwrap_or(0);
+                progress_files.fetch_add(1, Ordering::Relaxed);
+                progress_bytes.fetch_add(size, Ordering::Relaxed);
+                Some(DiskNode {
+                    name: child_name,
+                    path,
+                    is_dir: false,
+                    size,
+                    file_count: 1,
+                    dir_count: 0,
+                    children: Vec::new(),
+                })
+            } else if ft.is_dir() && !is_reparse_point(&path) {
+                scan_dir_recursive(
+                    &path,
+                    child_name,
+                    depth + 1,
+                    cancel,
+                    progress_files,
+                    progress_bytes,
+                    lang,
+                )
+            } else {
+                None
+            }
+        })
+        .collect();
+
+    if cancel.load(Ordering::Relaxed) {
         return None;
     }
 
@@ -196,51 +255,18 @@ fn scan_dir_recursive(
     let mut total_files = 0u64;
     let mut total_dirs = 0u64;
 
-    if let Ok(rd) = std::fs::read_dir(dir) {
-        for entry in rd.flatten() {
-            if cancel.load(Ordering::Relaxed) {
-                return None;
-            }
-            let Ok(ft) = entry.file_type() else {
-                continue;
-            };
-            if ft.is_symlink() {
-                continue;
-            }
-            let path = entry.path();
-            let child_name = entry.file_name().to_string_lossy().to_string();
-
-            if ft.is_file() {
-                let size = entry.metadata().map(|m| m.len()).unwrap_or(0);
-                total_size = total_size.saturating_add(size);
-                total_files = total_files.saturating_add(1);
-                progress_files.fetch_add(1, Ordering::Relaxed);
-                progress_bytes.fetch_add(size, Ordering::Relaxed);
-                files.push(DiskNode {
-                    name: child_name,
-                    path,
-                    is_dir: false,
-                    size,
-                    file_count: 1,
-                    dir_count: 0,
-                    children: Vec::new(),
-                });
-            } else if ft.is_dir() && !is_reparse_point(&path) {
-                if let Some(sub) =
-                    scan_dir_recursive(&path, child_name, depth + 1, cancel, progress_files, progress_bytes)
-                {
-                    total_size = total_size.saturating_add(sub.size);
-                    total_files = total_files.saturating_add(sub.file_count);
-                    total_dirs = total_dirs.saturating_add(1 + sub.dir_count);
-                    dirs.push(sub);
-                }
-            }
+    for child in children {
+        total_size = total_size.saturating_add(child.size);
+        total_files = total_files.saturating_add(child.file_count);
+        if child.is_dir {
+            total_dirs = total_dirs.saturating_add(1 + child.dir_count);
+            dirs.push(child);
+        } else {
+            files.push(child);
         }
-    } else {
-        SKIPPED_DIR_COUNT.fetch_add(1, Ordering::Relaxed);
     }
 
-    let children = merge_and_sort_children(dirs, files, dir);
+    let merged = merge_and_sort_children(dirs, files, dir, lang);
     Some(DiskNode {
         name,
         path: dir.to_path_buf(),
@@ -248,7 +274,7 @@ fn scan_dir_recursive(
         size: total_size,
         file_count: total_files,
         dir_count: total_dirs,
-        children,
+        children: merged,
     })
 }
 
@@ -256,14 +282,20 @@ fn merge_and_sort_children(
     mut dirs: Vec<DiskNode>,
     mut files: Vec<DiskNode>,
     parent_dir: &Path,
+    lang: Lang,
 ) -> Vec<DiskNode> {
     files.sort_by(|a, b| b.size.cmp(&a.size));
     if files.len() > MAX_LOOSE_FILES_PER_DIR {
         let rest = files.split_off(MAX_LOOSE_FILES_PER_DIR);
         let rest_count = rest.len() as u64;
         let rest_size: u64 = rest.iter().map(|f| f.size).sum();
+        let label = if lang == Lang::ZhCn {
+            format!("其他 {} 个较小文件", rest_count)
+        } else {
+            format!("{} smaller files", rest_count)
+        };
         files.push(DiskNode {
-            name: format!("其他 {} 个较小文件", rest_count),
+            name: label,
             path: parent_dir.to_path_buf(),
             is_dir: false,
             size: rest_size,
@@ -280,6 +312,7 @@ fn merge_and_sort_children(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::i18n::Lang;
 
     #[test]
     fn analyzes_nested_directory_tree_sorted_by_size() {
@@ -298,7 +331,7 @@ mod tests {
         let cancel = AtomicBool::new(false);
         let pf = AtomicU64::new(0);
         let pb = AtomicU64::new(0);
-        let tree = analyze_disk(&root, &cancel, &pf, &pb).expect("tree");
+        let tree = analyze_disk(&root, &cancel, &pf, &pb, Lang::ZhCn).expect("tree");
 
         assert_eq!(tree.size, 2600);
         assert_eq!(tree.file_count, 3);

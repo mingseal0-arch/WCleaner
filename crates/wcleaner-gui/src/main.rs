@@ -115,6 +115,7 @@ enum ConfirmAction {
         scans: Vec<ScanResult>,
     },
     ElevateForClean(usize),
+    CleanRegistry(Vec<RegIssue>),
 }
 
 enum WorkerEvent {
@@ -176,6 +177,7 @@ struct WCleanerApp {
     total_parsed_rules: usize,
     scan_results: Vec<ScanResult>,
     scan_selected_files: HashSet<String>,
+    scan_file_limits: HashMap<String, usize>,
     expanded_scan_entry: Option<String>,
     source_modal: Option<(String, String)>,
 
@@ -267,6 +269,7 @@ impl WCleanerApp {
             total_parsed_rules: 0,
             scan_results: Vec::new(),
             scan_selected_files: HashSet::new(),
+            scan_file_limits: HashMap::new(),
             expanded_scan_entry: None,
             source_modal: None,
             dup_filter: DupFilter::All,
@@ -407,8 +410,7 @@ impl WCleanerApp {
 
             let total_parsed = raw.len();
             let detector = DetectionService::new();
-            let detected: Vec<CleanerEntry> =
-                raw.into_iter().filter(|e| detector.is_installed(e)).collect();
+            let detected: Vec<CleanerEntry> = detector.filter_installed(raw);
 
             let _ = tx.send(WorkerEvent::LoadedEntries {
                 detected,
@@ -492,6 +494,7 @@ impl WCleanerApp {
                     files,
                     reg_keys: r.reg_keys.clone(),
                     total_bytes,
+                    remove_self_paths: r.remove_self_paths.clone(),
                 })
             })
             .collect();
@@ -527,7 +530,6 @@ impl WCleanerApp {
         self.cancel_flag.store(true, Ordering::Relaxed);
         self.cancel_flag = Arc::new(AtomicBool::new(false));
 
-        let entries = self.entries.clone();
         let exclusions = self.settings.parsed_exclusions();
         let cancel = self.cancel_flag.clone();
         let stage = self.clean_stage.clone();
@@ -542,7 +544,7 @@ impl WCleanerApp {
                 0
             };
             let svc = CleaningService::new(exclusions);
-            let cleaned = svc.clean_scan_results(&scans, &entries, &cancel);
+            let cleaned = svc.clean_scan_results(&scans, &cancel);
             let freed_bytes = cleaned.iter().map(|c| c.freed_bytes).sum();
             let deleted_items = cleaned
                 .iter()
@@ -862,6 +864,7 @@ impl WCleanerApp {
         self.cancel_flag.store(true, Ordering::Relaxed);
         self.cancel_flag = Arc::new(AtomicBool::new(false));
 
+        let lang = self.settings.language;
         let target = self.disk_target.clone();
         let cancel = self.cancel_flag.clone();
         let pf = self.disk_progress_files.clone();
@@ -871,7 +874,7 @@ impl WCleanerApp {
         self.rx = Some(rx);
 
         std::thread::spawn(move || {
-            let node = analyze_disk(&target, &cancel, &pf, &pb);
+            let node = analyze_disk(&target, &cancel, &pf, &pb, lang);
             let _ = tx.send(WorkerEvent::DiskAnalyzed(node));
             ctx.request_repaint();
         });
@@ -1318,40 +1321,56 @@ impl WCleanerApp {
                     summary,
                     cleaned_ids,
                 } => {
-                    if summary.deleted_count > 0 {
-                        self.settings.record_clean(0, summary.deleted_count);
-                    }
-                    let removed: HashSet<String> = cleaned_ids.into_iter().collect();
-                    self.reg_issues.retain(|i| !removed.contains(&i.id));
-                    self.reg_selected.retain(|id| !removed.contains(id));
-
-                    let mut msg = if lang == Lang::ZhCn {
-                        format!("注册表清理完成：已清理 {} 项", summary.deleted_count)
+                    let backup_failed = !cleaned_ids.is_empty()
+                        && summary.backup_path.is_none()
+                        && summary.deleted_count == 0;
+                    if backup_failed {
+                        // Core aborts when the restorable backup cannot be created, so
+                        // keep the items listed and warn instead of reporting success.
+                        self.toast = Some((
+                            if lang == Lang::ZhCn {
+                                "注册表还原备份生成失败，为安全起见已取消清理（未删除任何项）".to_string()
+                            } else {
+                                "Registry restore backup failed; cleaning cancelled for safety (nothing deleted)".to_string()
+                            },
+                            ToastKind::Warning,
+                        ));
                     } else {
-                        format!("Registry cleaned: {} removed", summary.deleted_count)
-                    };
-                    if summary.failed_count > 0 {
-                        msg.push_str(&if lang == Lang::ZhCn {
-                            format!(" · 跳过 {} 项（HKLM 项需以管理员身份运行）", summary.failed_count)
+                        if summary.deleted_count > 0 {
+                            self.settings.record_clean(0, summary.deleted_count);
+                        }
+                        let removed: HashSet<String> = cleaned_ids.into_iter().collect();
+                        self.reg_issues.retain(|i| !removed.contains(&i.id));
+                        self.reg_selected.retain(|id| !removed.contains(id));
+
+                        let mut msg = if lang == Lang::ZhCn {
+                            format!("注册表清理完成：已清理 {} 项", summary.deleted_count)
                         } else {
-                            format!(" · {} skipped (run as Administrator for HKLM)", summary.failed_count)
-                        });
-                    }
-                    if summary.backup_path.is_some() {
-                        msg.push_str(if lang == Lang::ZhCn {
-                            " · 已保存可还原备份（.reg，双击即可恢复）"
-                        } else {
-                            " · Restorable .reg backup saved (double-click to restore)"
-                        });
-                    }
-                    self.toast = Some((
-                        msg,
+                            format!("Registry cleaned: {} removed", summary.deleted_count)
+                        };
                         if summary.failed_count > 0 {
-                            ToastKind::Warning
-                        } else {
-                            ToastKind::Success
-                        },
-                    ));
+                            msg.push_str(&if lang == Lang::ZhCn {
+                                format!(" · 跳过 {} 项（HKLM 项需以管理员身份运行）", summary.failed_count)
+                            } else {
+                                format!(" · {} skipped (run as Administrator for HKLM)", summary.failed_count)
+                            });
+                        }
+                        if summary.backup_path.is_some() {
+                            msg.push_str(if lang == Lang::ZhCn {
+                                " · 已保存可还原备份（.reg，双击即可恢复）"
+                            } else {
+                                " · Restorable .reg backup saved (double-click to restore)"
+                            });
+                        }
+                        self.toast = Some((
+                            msg,
+                            if summary.failed_count > 0 {
+                                ToastKind::Warning
+                            } else {
+                                ToastKind::Success
+                            },
+                        ));
+                    }
                 }
                 WorkerEvent::DiskAnalyzed(node) => {
                     self.disk_nav_path.clear();
@@ -2195,7 +2214,26 @@ impl WCleanerApp {
                             .outer_margin(Margin::symmetric(10.0, 4.0))
                             .inner_margin(Margin::symmetric(12.0, 6.0))
                             .show(ui, |ui| {
-                                for f in r.files.iter().take(60) {
+                                let limit = self
+                                    .scan_file_limits
+                                    .get(&r.entry_name)
+                                    .copied()
+                                    .unwrap_or(60);
+                                let checked_count = r
+                                    .files
+                                    .iter()
+                                    .filter(|f| self.scan_selected_files.contains(&f.path))
+                                    .count();
+                                ui.label(
+                                    egui::RichText::new(if lang == Lang::ZhCn {
+                                        format!("本项已选 {} / 共 {} 个文件", checked_count, r.files.len())
+                                    } else {
+                                        format!("{} of {} files selected", checked_count, r.files.len())
+                                    })
+                                    .small()
+                                    .color(pal.text_muted),
+                                );
+                                for f in r.files.iter().take(limit) {
                                     let mut checked = self.scan_selected_files.contains(&f.path);
                                     let row_w = ui.available_width();
                                     let (row_rect, _) =
@@ -2252,15 +2290,31 @@ impl WCleanerApp {
                                             .color(pal.text_muted),
                                     );
                                 }
-                                if r.files.len() > 60 {
-                                    ui.label(
-                                        egui::RichText::new(format!(
-                                            "… 其余 {} 个文件",
-                                            r.files.len() - 60
-                                        ))
-                                        .small()
-                                        .color(pal.text_muted),
-                                    );
+                                if r.files.len() > limit {
+                                    ui.horizontal(|ui| {
+                                        ui.label(
+                                            egui::RichText::new(if lang == Lang::ZhCn {
+                                                format!("… 还有 {} 个未显示（已勾选）", r.files.len() - limit)
+                                            } else {
+                                                format!("… {} more not shown (selected)", r.files.len() - limit)
+                                            })
+                                            .small()
+                                            .color(pal.text_muted),
+                                        );
+                                        if compact_pill_button(
+                                            ui,
+                                            pal,
+                                            if lang == Lang::ZhCn { "加载更多" } else { "Load more" },
+                                            false,
+                                        )
+                                        .clicked()
+                                        {
+                                            *self
+                                                .scan_file_limits
+                                                .entry(r.entry_name.clone())
+                                                .or_insert(60) += 200;
+                                        }
+                                    });
                                 }
                             });
                     }
@@ -3607,7 +3661,22 @@ impl WCleanerApp {
                         )
                         .clicked()
                         {
-                            self.start_clean_registry();
+                            let picked: Vec<RegIssue> = self
+                                .reg_issues
+                                .iter()
+                                .filter(|i| self.reg_selected.contains(&i.id))
+                                .cloned()
+                                .collect();
+                            if picked.is_empty() {
+                                let msg = if lang == Lang::ZhCn {
+                                    "请先勾选需要清理的注册表项".to_string()
+                                } else {
+                                    "Please select registry items to clean".to_string()
+                                };
+                                self.toast = Some((msg, ToastKind::Warning));
+                            } else {
+                                self.confirm_modal = Some(ConfirmAction::CleanRegistry(picked));
+                            }
                         }
 
                         if action_pill_button(
@@ -4433,10 +4502,89 @@ impl WCleanerApp {
             return;
         }
 
+        if let ConfirmAction::CleanRegistry(issues) = action {
+            let mut open = true;
+            let title = if lang == Lang::ZhCn {
+                "清理注册表项"
+            } else {
+                "Clean Registry Items"
+            };
+            let kinds = [
+                RegIssueKind::InvalidUninstall,
+                RegIssueKind::InvalidStartup,
+                RegIssueKind::InvalidAppPaths,
+                RegIssueKind::InvalidMuiCache,
+                RegIssueKind::InvalidCompat,
+                RegIssueKind::InvalidSharedDll,
+                RegIssueKind::HistoryMru,
+            ];
+            let mut breakdown: Vec<String> = Vec::new();
+            for k in kinds {
+                let n = issues.iter().filter(|i| i.kind == k).count();
+                if n > 0 {
+                    breakdown.push(format!("{} ×{}", k.badge(), n));
+                }
+            }
+            egui::Window::new(title)
+                .open(&mut open)
+                .collapsible(false)
+                .resizable(false)
+                .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+                .show(ctx, |ui| {
+                    ui.set_min_width(360.0);
+                    let msg = if lang == Lang::ZhCn {
+                        format!(
+                            "即将清理 {} 个注册表项。清理前会先保存可还原备份（.reg，双击即可恢复）。确认继续吗？",
+                            issues.len()
+                        )
+                    } else {
+                        format!(
+                            "Clean {} registry item(s)? A restorable .reg backup (double-click to restore) is saved first. Continue?",
+                            issues.len()
+                        )
+                    };
+                    ui.add(egui::Label::new(msg).wrap());
+                    if !breakdown.is_empty() {
+                        ui.add_space(6.0);
+                        ui.label(
+                            egui::RichText::new(breakdown.join(" · "))
+                                .small()
+                                .color(pal.text_secondary),
+                        );
+                    }
+                    ui.add_space(12.0);
+                    ui.horizontal(|ui| {
+                        if action_pill_button(
+                            ui,
+                            pal,
+                            Some((VecIcon::Trash, pal.red)),
+                            if lang == Lang::ZhCn { "清理" } else { "Clean" },
+                            false,
+                            true,
+                            true,
+                        )
+                        .clicked()
+                        {
+                            self.confirm_modal = None;
+                            self.start_clean_registry();
+                        }
+                        if compact_pill_button(ui, pal, s.btn_cancel, false).clicked() {
+                            self.confirm_modal = None;
+                        }
+                    });
+                });
+            if !open {
+                self.confirm_modal = None;
+            }
+            return;
+        }
+
         let (count, bytes) = match &action {
             ConfirmAction::PermanentDeleteDuplicates(p, b) => (p.len(), *b),
             ConfirmAction::PermanentDeleteAiCache(i, b) => (i.len(), *b),
-            ConfirmAction::CloseLockingApps { .. } | ConfirmAction::ElevateForClean(_) => unreachable!(),
+            ConfirmAction::CloseLockingApps { .. }
+            | ConfirmAction::ElevateForClean(_)
+            | ConfirmAction::CleanRegistry(_) => unreachable!(),
         };
 
         let mut open = true;
@@ -4481,7 +4629,9 @@ impl WCleanerApp {
                             ConfirmAction::PermanentDeleteAiCache(items, _) => {
                                 self.start_clean_ai_cache(items, DeleteMode::Permanent);
                             }
-                            ConfirmAction::CloseLockingApps { .. } | ConfirmAction::ElevateForClean(_) => {}
+                            ConfirmAction::CloseLockingApps { .. }
+                            | ConfirmAction::ElevateForClean(_)
+                            | ConfirmAction::CleanRegistry(_) => {}
                         }
                         self.confirm_modal = None;
                     }

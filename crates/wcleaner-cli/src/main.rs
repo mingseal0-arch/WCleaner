@@ -4,6 +4,7 @@ use std::sync::atomic::AtomicBool;
 use wcleaner_core::category::{localize_category, resolve_category};
 use wcleaner_core::detector::DetectionService;
 use wcleaner_core::i18n::Lang;
+use wcleaner_core::process_guard::detect_running_locking_apps;
 use wcleaner_core::models::{format_bytes, CleanerEntry};
 use wcleaner_core::parser::Winapp2Parser;
 use wcleaner_core::scanner::CleaningService;
@@ -49,6 +50,12 @@ enum Commands {
         /// 清理全部匹配条目（默认仅清理 Default=True 的安全条目）
         #[arg(long)]
         all: bool,
+        /// 仅预览将清理的内容，不实际删除
+        #[arg(long)]
+        dry_run: bool,
+        /// 跳过删除前的确认询问
+        #[arg(long)]
+        yes: bool,
     },
     /// 查看或应用系统优化项 (Tweaks)
     Tweaks {
@@ -102,7 +109,7 @@ fn load_detected_entries(settings: &AppSettings) -> Vec<CleanerEntry> {
     }
 
     let detector = DetectionService::new();
-    raw.into_iter().filter(|e| detector.is_installed(e)).collect()
+    detector.filter_installed(raw)
 }
 
 fn filter_entries(entries: Vec<CleanerEntry>, filter: Option<&str>, include_all: bool) -> Vec<CleanerEntry> {
@@ -188,12 +195,81 @@ fn main() -> Result<()> {
                 );
             }
         }
-        Commands::Clean { filter, all } => {
+        Commands::Clean { filter, all, dry_run, yes } => {
             let entries = filter_entries(load_detected_entries(&settings), filter.as_deref(), all);
             let svc = CleaningService::new(settings.parsed_exclusions());
             let cancel = AtomicBool::new(false);
             let scans = svc.scan_entries(&entries, &cancel);
-            let cleaned = svc.clean_scan_results(&scans, &entries, &cancel);
+
+            let plan_files: usize = scans.iter().map(|s| s.files.len()).sum();
+            let plan_reg: usize = scans.iter().map(|s| s.reg_keys.len()).sum();
+            let plan_bytes: u64 = scans.iter().map(|s| s.total_bytes).sum();
+
+            if lang == Lang::ZhCn {
+                println!(
+                    "待清理 {} 个条目：{} 个文件、{} 条注册表项，预计释放 {}。",
+                    scans.len(),
+                    plan_files,
+                    plan_reg,
+                    format_bytes(plan_bytes)
+                );
+            } else {
+                println!(
+                    "To clean {} entries: {} files, {} registry items, ~{} reclaimable.",
+                    scans.len(),
+                    plan_files,
+                    plan_reg,
+                    format_bytes(plan_bytes)
+                );
+            }
+
+            if dry_run {
+                if lang == Lang::ZhCn {
+                    println!("（--dry-run：仅预览，未删除任何内容）");
+                } else {
+                    println!("(--dry-run: preview only, nothing deleted)");
+                }
+                return Ok(());
+            }
+
+            // Warn about running apps that may hold locks on targeted files.
+            let locking = detect_running_locking_apps(&scans);
+            if !locking.is_empty() {
+                let names: Vec<String> = locking
+                    .iter()
+                    .map(|a| a.display_name(lang).to_string())
+                    .collect();
+                if lang == Lang::ZhCn {
+                    println!(
+                        "注意：以下正在运行的程序可能占用部分文件，相关项会被跳过：{}",
+                        names.join("、")
+                    );
+                } else {
+                    println!(
+                        "Note: these running programs may lock some files (they will be skipped): {}",
+                        names.join(", ")
+                    );
+                }
+            }
+
+            if !yes {
+                use std::io::Write;
+                print!("确认删除以上内容？[y/N] ");
+                std::io::stdout().flush()?;
+                let mut input = String::new();
+                std::io::stdin().read_line(&mut input)?;
+                let ans = input.trim().to_ascii_lowercase();
+                if ans != "y" && ans != "yes" {
+                    if lang == Lang::ZhCn {
+                        println!("已取消，未删除任何内容。");
+                    } else {
+                        println!("Cancelled, nothing deleted.");
+                    }
+                    return Ok(());
+                }
+            }
+
+            let cleaned = svc.clean_scan_results(&scans, &cancel);
 
             let total_bytes: u64 = cleaned.iter().map(|c| c.freed_bytes).sum();
             let total_items: usize = cleaned

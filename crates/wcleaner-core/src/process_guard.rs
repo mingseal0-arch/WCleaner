@@ -215,12 +215,14 @@ pub fn detect_running_locking_apps(scans: &[ScanResult]) -> Vec<LockingApp> {
         return Vec::new();
     }
 
-    // Build a quick searchable list of lowercase entry names & sample file paths
-    let mut haystacks: Vec<String> = Vec::with_capacity(scans.len() * 2);
+    // Build a quick searchable list of lowercase entry names & sample file paths.
+    // Sample several paths per scan, not just the first: the first file may not
+    // live in the locking app's directory, which would miss the match.
+    let mut haystacks: Vec<String> = Vec::with_capacity(scans.len() * 6);
     for s in scans {
         haystacks.push(s.entry_name.to_ascii_lowercase());
-        if let Some(first) = s.files.first() {
-            haystacks.push(first.path.to_ascii_lowercase());
+        for f in s.files.iter().take(5) {
+            haystacks.push(f.path.to_ascii_lowercase());
         }
     }
 

@@ -735,10 +735,19 @@ pub fn clean_registry_issues(issues: &[RegIssue]) -> RegCleanSummary {
     }
 
     // Write a restorable .reg backup (double-click to restore) before deleting anything.
+    // If the backup cannot be created, abort — never delete registry items that
+    // cannot be restored afterwards.
     #[cfg(windows)]
     {
-        if let Some(path) = build_reg_backup(issues) {
-            summary.backup_path = Some(path);
+        match build_reg_backup(issues) {
+            Some(path) => summary.backup_path = Some(path),
+            None => {
+                summary.errors.push(
+                    "Registry restore backup could not be created; cleaning was cancelled."
+                        .to_string(),
+                );
+                return summary;
+            }
         }
     }
 

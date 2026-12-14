@@ -124,13 +124,19 @@ impl CleaningService {
             }
         }
 
+        result.remove_self_paths = entry
+            .file_keys
+            .iter()
+            .filter(|fk| matches!(fk.flag, FileKeyFlag::RemoveSelf))
+            .map(|fk| fk.path.clone())
+            .collect();
+
         result
     }
 
     pub fn clean_scan_results(
         &self,
         scans: &[ScanResult],
-        entries: &[CleanerEntry],
         cancel: &AtomicBool,
     ) -> Vec<CleanResult> {
         use std::sync::Mutex;
@@ -180,18 +186,16 @@ impl CleaningService {
                     }
                 }
 
-                // Safely prune empty directories for REMOVESELF FileKeys (skipping symlinks/junctions)
+                // Safely prune empty directories for REMOVESELF FileKeys (skipping symlinks/junctions).
+                // Paths were captured at scan time, avoiding an O(n) per-result entry lookup
+                // (and the ambiguity when two rules share the same name).
                 if !cancel.load(Ordering::Relaxed) {
-                    if let Some(entry) = entries.iter().find(|e| e.name == scan.entry_name) {
-                        for fk in &entry.file_keys {
-                            if cancel.load(Ordering::Relaxed) {
-                                break;
-                            }
-                            if fk.flag == FileKeyFlag::RemoveSelf {
-                                for dir in self.expander.resolve_paths(&fk.path) {
-                                    prune_empty_dirs(&dir, 12, cancel);
-                                }
-                            }
+                    for raw in &scan.remove_self_paths {
+                        if cancel.load(Ordering::Relaxed) {
+                            break;
+                        }
+                        for dir in self.expander.resolve_paths(raw) {
+                            prune_empty_dirs(&dir, 12, cancel);
                         }
                     }
                 }
@@ -454,7 +458,7 @@ fn prune_empty_dirs(root: &Path, max_depth: usize, cancel: &AtomicBool) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::models::{FileKeyEntry, FoundFile};
+    use crate::models::FoundFile;
 
     fn make_temp_dir(label: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!(
@@ -494,15 +498,7 @@ mod tests {
         std::fs::write(&f, b"123456").unwrap();
 
         let f_str = f.to_string_lossy().to_string();
-        let entry = CleanerEntry {
-            name: "RuleA".into(),
-            file_keys: vec![FileKeyEntry {
-                path: sub.to_string_lossy().to_string(),
-                pattern: "*.tmp".into(),
-                flag: FileKeyFlag::RemoveSelf,
-            }],
-            ..Default::default()
-        };
+        let sub_str = sub.to_string_lossy().to_string();
         let scans = vec![
             ScanResult {
                 entry_name: "RuleA".into(),
@@ -512,6 +508,7 @@ mod tests {
                 }],
                 reg_keys: Vec::new(),
                 total_bytes: 6,
+                remove_self_paths: vec![sub_str],
             },
             ScanResult {
                 entry_name: "RuleB".into(),
@@ -521,12 +518,13 @@ mod tests {
                 }],
                 reg_keys: Vec::new(),
                 total_bytes: 6,
+                remove_self_paths: Vec::new(),
             },
         ];
 
         let svc = CleaningService::new(Vec::new());
         let cancel = AtomicBool::new(false);
-        let results = svc.clean_scan_results(&scans, &[entry], &cancel);
+        let results = svc.clean_scan_results(&scans, &cancel);
         let total_deleted: usize = results.iter().map(|r| r.deleted_files).sum();
         let total_skipped: usize = results.iter().map(|r| r.skipped_files).sum();
 

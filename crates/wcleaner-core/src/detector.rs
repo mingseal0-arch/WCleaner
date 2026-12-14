@@ -45,6 +45,17 @@ impl DetectionService {
         false
     }
 
+    /// Filters entries to those detected as installed, checking entries in
+    /// parallel (each check is independent; the caches are mutex-guarded).
+    /// Preserves the original entry order.
+    pub fn filter_installed(&self, entries: Vec<CleanerEntry>) -> Vec<CleanerEntry> {
+        use rayon::prelude::*;
+        entries
+            .into_par_iter()
+            .filter(|e| self.is_installed(e))
+            .collect()
+    }
+
     fn check_reg_cached(&self, reg_path: &str) -> bool {
         let key = reg_path.to_ascii_lowercase();
         if let Ok(cache) = self.reg_cache.lock() {

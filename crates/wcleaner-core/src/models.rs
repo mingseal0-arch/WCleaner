@@ -182,6 +182,10 @@ pub struct ScanResult {
     pub files: Vec<FoundFile>,
     pub reg_keys: Vec<RegKeyEntry>,
     pub total_bytes: u64,
+    /// Raw paths of FileKeys flagged REMOVESELF, captured at scan time so the
+    /// clean phase can prune empty dirs without re-looking-up the entry by name
+    /// (which is O(n) per result and ambiguous when two rules share a name).
+    pub remove_self_paths: Vec<String>,
 }
 
 impl ScanResult {
