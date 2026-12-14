@@ -564,7 +564,7 @@ pub fn strings(lang: Lang) -> Strings {
             clean_sys_done: "Windows Disk Cleanup completed",
             clean_list_sep: ", ",
             clean_detail: ": {}",
-            clean_skipped: "Cleaned{} {} items · Freed {} ({} skipped)",
+            clean_skipped: "Cleaned{} {} items · Freed {} ({} skipped{})",
             clean_done: "Cleaned{} {} items · Freed {}",
             dup_scan_none: "No duplicate files found.",
             dup_scan_found: "Found {} groups ({} reclaimable, {} selected)",
