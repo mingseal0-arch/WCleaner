@@ -1487,6 +1487,7 @@ impl WCleanerApp {
 
     fn render_merged_titlebar(&mut self, ctx: &egui::Context, pal: Palette) {
         let lang = self.settings.language;
+        let s = strings(lang);
         let is_maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
 
         egui::TopBottomPanel::top("merged_titlebar")
@@ -1574,7 +1575,7 @@ impl WCleanerApp {
                             VecIcon::Gear,
                             self.tab == ActiveTab::Settings,
                             false,
-                            if lang == Lang::ZhCn { "设置" } else { "Settings" },
+                            s.nav_settings,
                         )
                         .clicked()
                         {
@@ -1592,7 +1593,7 @@ impl WCleanerApp {
                             VecIcon::FileDoc,
                             self.tab == ActiveTab::Custom,
                             false,
-                            if lang == Lang::ZhCn { "自定义规则" } else { "Custom Rules" },
+                            s.nav_custom,
                         )
                         .clicked()
                         {
@@ -2052,7 +2053,7 @@ impl WCleanerApp {
                         sw: 12.0,
                         se: 12.0,
                     })
-                    .stroke(Stroke::new(1.0_f32, pal.border))
+                    .stroke(Stroke::new(1.0_f32, pal.border_light))
                     .inner_margin(Margin::symmetric(12.0, 8.0)),
             )
             .show(ctx, |ui| {
@@ -3158,6 +3159,7 @@ impl WCleanerApp {
         self.render_search_bar(ui, pal, s.search_placeholder);
 
         let query = self.search_query.to_lowercase();
+        let mut shown = 0usize;
         egui::ScrollArea::vertical().show(ui, |ui| {
             for rule in &self.tweak_db.rules {
                 if !rule.applies_to_current_os() {
@@ -3197,6 +3199,7 @@ impl WCleanerApp {
                     TweakState::Applied => (s.tweaks_applied, pal.green),
                     TweakState::Open => (s.tweaks_open, pal.text_muted),
                 };
+                shown += 1;
                 let resp = render_flat_row(
                     ui,
                     pal,
@@ -3229,6 +3232,9 @@ impl WCleanerApp {
                         self.tweak_selected.insert(rule.id.clone());
                     }
                 }
+            }
+            if shown == 0 {
+                render_empty_state(ui, pal, s.tweaks_empty_hint);
             }
         });
     }
@@ -3535,26 +3541,18 @@ impl WCleanerApp {
 
     fn render_registry_body(&mut self, ui: &mut egui::Ui, pal: Palette) {
         let lang = self.settings.language;
+        let s = strings(lang);
 
         egui::Frame::none()
             .fill(pal.bg_page)
             .inner_margin(Margin::symmetric(14.0, 8.0))
             .show(ui, |ui| {
-                let opts: &[(RegFilter, &str)] = if lang == Lang::ZhCn {
-                    &[
-                        (RegFilter::All, "全部"),
-                        (RegFilter::Orphaned, "失效残留"),
-                        (RegFilter::StartupUninstall, "启动与卸载"),
-                        (RegFilter::History, "历史记录"),
-                    ]
-                } else {
-                    &[
-                        (RegFilter::All, "All"),
-                        (RegFilter::Orphaned, "Orphaned"),
-                        (RegFilter::StartupUninstall, "Startup/Uninst"),
-                        (RegFilter::History, "History"),
-                    ]
-                };
+                let opts: &[(RegFilter, &str)] = &[
+                    (RegFilter::All, s.reg_filter_all),
+                    (RegFilter::Orphaned, s.reg_filter_orphaned),
+                    (RegFilter::StartupUninstall, s.reg_filter_startup),
+                    (RegFilter::History, s.reg_filter_history),
+                ];
                 segmented_pills(ui, pal, &mut self.reg_filter, opts);
             });
         draw_hairline(ui, pal);
@@ -3597,12 +3595,8 @@ impl WCleanerApp {
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
                     ui.label(
-                        egui::RichText::new(if lang == Lang::ZhCn {
-                            format!("扫描项 ({})", filtered.len())
-                        } else {
-                            format!("Items ({})", filtered.len())
-                        })
-                        .size(13.5)
+                        egui::RichText::new(format!("{} ({})", s.reg_items_heading, filtered.len()))
+                            .size(13.5)
                         .strong()
                         .color(pal.text_primary),
                     );
@@ -3613,13 +3607,7 @@ impl WCleanerApp {
                         if compact_pill_button(
                             ui,
                             pal,
-                            if all_selected {
-                                if lang == Lang::ZhCn { "取消全选" } else { "Clear" }
-                            } else if lang == Lang::ZhCn {
-                                "全选"
-                            } else {
-                                "Select All"
-                            },
+                            if all_selected { s.select_none } else { s.select_all },
                             false,
                         )
                         .clicked()
@@ -3640,15 +3628,7 @@ impl WCleanerApp {
             });
         draw_hairline(ui, pal);
 
-        self.render_search_bar(
-            ui,
-            pal,
-            if lang == Lang::ZhCn {
-                "搜索注册表路径、名称或原因..."
-            } else {
-                "Search registry path, name, or reason..."
-            },
-        );
+        self.render_search_bar(ui, pal, s.reg_search_placeholder);
 
         egui::ScrollArea::vertical()
             .id_salt("registry_scroll")
@@ -3656,21 +3636,11 @@ impl WCleanerApp {
             .show(ui, |ui| {
                 if filtered.is_empty() {
                     let msg = if self.busy {
-                        if lang == Lang::ZhCn {
-                            "正在扫描 Windows 注册表失效项…"
-                        } else {
-                            "Scanning Windows Registry…"
-                        }
+                        s.reg_empty_scanning
                     } else if self.reg_scanned_once {
-                        if lang == Lang::ZhCn {
-                            "当前分类下没有失效的注册表项。"
-                        } else {
-                            "No registry issues in this category."
-                        }
-                    } else if lang == Lang::ZhCn {
-                        "点击“扫描注册表”检查失效卸载残留、失效启动项、MUI 缓存、兼容性记录与共享 DLL；清理前将自动保存备份记录。"
+                        s.reg_empty_none
                     } else {
-                        "Click 'Scan Registry' to detect orphaned uninstallers, broken startup items, MUI/Compat caches, and invalid SharedDLLs."
+                        s.reg_empty_hint
                     };
                     render_empty_state(ui, pal, &msg);
                     return;
@@ -4551,12 +4521,16 @@ impl WCleanerApp {
                 };
                 ui.add(egui::Label::new(egui::RichText::new(msg).color(pal.text_secondary)).wrap());
                 ui.add_space(12.0);
+                let (recycle_label, perm_label) = match &action {
+                    ConfirmAction::DeleteAiCache(..) => (s.ai_btn_recycle, s.ai_btn_permanent),
+                    _ => (s.dup_btn_recycle, s.dup_btn_permanent),
+                };
                 ui.horizontal(|ui| {
                     if action_pill_button(
                         ui,
                         pal,
                         Some((VecIcon::Trash, pal.accent)),
-                        if lang == Lang::ZhCn { "移到回收站" } else { "Recycle Bin" },
+                        recycle_label,
                         false,
                         false,
                         true,
@@ -4578,7 +4552,7 @@ impl WCleanerApp {
                         ui,
                         pal,
                         Some((VecIcon::Trash, pal.red)),
-                        if lang == Lang::ZhCn { "永久删除" } else { "Delete Permanently" },
+                        perm_label,
                         false,
                         true,
                         true,
@@ -4730,8 +4704,12 @@ impl eframe::App for WCleanerApp {
 
         if let Some((title, src)) = self.source_modal.clone() {
             let mut open = true;
+            let s = strings(self.settings.language);
             egui::Window::new(title)
                 .open(&mut open)
+                .collapsible(false)
+                .resizable(false)
+                .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
                 .default_width(460.0)
                 .show(ctx, |ui| {
                     let mut text = src;
@@ -4741,6 +4719,14 @@ impl eframe::App for WCleanerApp {
                                 .code_editor()
                                 .desired_width(f32::INFINITY),
                         );
+                    });
+                    ui.add_space(10.0);
+                    ui.horizontal(|ui| {
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if compact_pill_button(ui, pal, s.btn_close, false).clicked() {
+                                self.source_modal = None;
+                            }
+                        });
                     });
                 });
             if !open {
