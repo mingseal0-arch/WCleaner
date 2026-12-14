@@ -109,8 +109,8 @@ enum ToastKind {
 
 #[derive(Debug, Clone)]
 enum ConfirmAction {
-    PermanentDeleteDuplicates(Vec<PathBuf>, u64),
-    PermanentDeleteAiCache(Vec<AiCacheItem>, u64),
+    DeleteDuplicates(Vec<PathBuf>, u64),
+    DeleteAiCache(Vec<AiCacheItem>, u64),
     EmptyRecycleBin(RecycleBinInfo),
     CloseLockingApps {
         apps: Vec<LockingApp>,
@@ -2589,12 +2589,12 @@ impl WCleanerApp {
                         self.dup_selected = smart_select_duplicates(&self.dup_groups);
                     }
 
-                    let rec_label = if selected_paths.is_empty() {
-                        if lang == Lang::ZhCn { "回收站" } else { "Recycle" }.to_string()
+                    let del_label = if selected_paths.is_empty() {
+                        if lang == Lang::ZhCn { "删除清理" } else { "Delete" }.to_string()
                     } else {
                         format!(
                             "{} ({})",
-                            if lang == Lang::ZhCn { "回收站" } else { "Recycle" },
+                            if lang == Lang::ZhCn { "删除清理" } else { "Delete" },
                             selected_paths.len()
                         )
                     };
@@ -2602,29 +2602,15 @@ impl WCleanerApp {
                         ui,
                         pal,
                         Some((VecIcon::Trash, pal.accent)),
-                        &rec_label,
+                        &del_label,
                         !selected_paths.is_empty(),
                         false,
                         !self.busy && !selected_paths.is_empty(),
                     )
                     .clicked()
                     {
-                        self.start_delete_duplicates(selected_paths.clone(), DeleteMode::RecycleBin);
-                    }
-
-                    if action_pill_button(
-                        ui,
-                        pal,
-                        Some((VecIcon::Trash, pal.red)),
-                        if lang == Lang::ZhCn { "永删" } else { "Delete" },
-                        false,
-                        true,
-                        !self.busy && !selected_paths.is_empty(),
-                    )
-                    .clicked()
-                    {
-                        self.confirm_modal = Some(ConfirmAction::PermanentDeleteDuplicates(
-                            selected_paths,
+                        self.confirm_modal = Some(ConfirmAction::DeleteDuplicates(
+                            selected_paths.clone(),
                             selected_bytes,
                         ));
                     }
@@ -2901,12 +2887,12 @@ impl WCleanerApp {
                         self.pick_folder_sync(FolderPickTarget::AiProject);
                     }
 
-                    let rec_label = if picked_items.is_empty() {
-                        if lang == Lang::ZhCn { "回收站" } else { "Recycle" }.to_string()
+                    let del_label = if picked_items.is_empty() {
+                        if lang == Lang::ZhCn { "删除清理" } else { "Delete" }.to_string()
                     } else {
                         format!(
                             "{} ({})",
-                            if lang == Lang::ZhCn { "回收站" } else { "Recycle" },
+                            if lang == Lang::ZhCn { "删除清理" } else { "Delete" },
                             picked_items.len()
                         )
                     };
@@ -2914,29 +2900,15 @@ impl WCleanerApp {
                         ui,
                         pal,
                         Some((VecIcon::Trash, pal.accent)),
-                        &rec_label,
+                        &del_label,
                         !picked_items.is_empty(),
                         false,
                         !self.busy && !picked_items.is_empty(),
                     )
                     .clicked()
                     {
-                        self.start_clean_ai_cache(picked_items.clone(), DeleteMode::RecycleBin);
-                    }
-
-                    if action_pill_button(
-                        ui,
-                        pal,
-                        Some((VecIcon::Trash, pal.red)),
-                        if lang == Lang::ZhCn { "永删" } else { "Delete" },
-                        false,
-                        true,
-                        !self.busy && !picked_items.is_empty(),
-                    )
-                    .clicked()
-                    {
-                        self.confirm_modal = Some(ConfirmAction::PermanentDeleteAiCache(
-                            picked_items,
+                        self.confirm_modal = Some(ConfirmAction::DeleteAiCache(
+                            picked_items.clone(),
                             picked_bytes,
                         ));
                     }
@@ -4627,16 +4599,29 @@ impl WCleanerApp {
         }
 
         let (count, bytes) = match &action {
-            ConfirmAction::PermanentDeleteDuplicates(p, b) => (p.len(), *b),
-            ConfirmAction::PermanentDeleteAiCache(i, b) => (i.len(), *b),
+            ConfirmAction::DeleteDuplicates(p, b) => (p.len(), *b),
+            ConfirmAction::DeleteAiCache(i, b) => (i.len(), *b),
             ConfirmAction::EmptyRecycleBin(info) => (info.count, info.size),
             ConfirmAction::CloseLockingApps { .. }
             | ConfirmAction::ElevateForClean(_)
             | ConfirmAction::CleanRegistry(_) => unreachable!(),
         };
 
+        let mode_choice =
+            matches!(action, ConfirmAction::DeleteDuplicates(..) | ConfirmAction::DeleteAiCache(..));
+        let title = match &action {
+            ConfirmAction::DeleteDuplicates(..) | ConfirmAction::DeleteAiCache(..) => {
+                if lang == Lang::ZhCn { "选择删除方式" } else { "Choose Deletion" }
+            }
+            ConfirmAction::EmptyRecycleBin(_) => {
+                if lang == Lang::ZhCn { "清空回收站" } else { "Empty Recycle Bin" }
+            }
+            _ => s.dup_confirm_perm_title,
+        }
+        .to_string();
+
         let mut open = true;
-        egui::Window::new(s.dup_confirm_perm_title)
+        egui::Window::new(title)
             .open(&mut open)
             .collapsible(false)
             .resizable(false)
@@ -4644,6 +4629,21 @@ impl WCleanerApp {
             .show(ctx, |ui| {
                 ui.set_min_width(340.0);
                 let msg = match &action {
+                    ConfirmAction::DeleteDuplicates(..) | ConfirmAction::DeleteAiCache(..) => {
+                        if lang == Lang::ZhCn {
+                            format!(
+                                "即将删除 {} 个项目（共 {}）。移到回收站可恢复，永久删除不可恢复——请选择删除方式。",
+                                count,
+                                format_bytes(bytes)
+                            )
+                        } else {
+                            format!(
+                                "Delete {} items ({})? The recycle bin keeps them recoverable; permanent delete does not.",
+                                count,
+                                format_bytes(bytes)
+                            )
+                        }
+                    }
                     ConfirmAction::EmptyRecycleBin(_) => {
                         if lang == Lang::ZhCn {
                             format!(
@@ -4683,7 +4683,52 @@ impl WCleanerApp {
                     s.dup_confirm_perm_ok
                 };
                 ui.horizontal(|ui| {
-                    if action_pill_button(
+                    if mode_choice {
+                        if action_pill_button(
+                            ui,
+                            pal,
+                            Some((VecIcon::Trash, pal.accent)),
+                            if lang == Lang::ZhCn { "移到回收站" } else { "Recycle Bin" },
+                            false,
+                            false,
+                            true,
+                        )
+                        .clicked()
+                        {
+                            match action {
+                                ConfirmAction::DeleteDuplicates(ref paths, _) => {
+                                    self.start_delete_duplicates(paths.clone(), DeleteMode::RecycleBin);
+                                }
+                                ConfirmAction::DeleteAiCache(ref items, _) => {
+                                    self.start_clean_ai_cache(items.clone(), DeleteMode::RecycleBin);
+                                }
+                                _ => {}
+                            }
+                            self.confirm_modal = None;
+                        }
+                        if action_pill_button(
+                            ui,
+                            pal,
+                            Some((VecIcon::Trash, pal.red)),
+                            if lang == Lang::ZhCn { "永久删除" } else { "Delete Permanently" },
+                            false,
+                            true,
+                            true,
+                        )
+                        .clicked()
+                        {
+                            match action {
+                                ConfirmAction::DeleteDuplicates(ref paths, _) => {
+                                    self.start_delete_duplicates(paths.clone(), DeleteMode::Permanent);
+                                }
+                                ConfirmAction::DeleteAiCache(ref items, _) => {
+                                    self.start_clean_ai_cache(items.clone(), DeleteMode::Permanent);
+                                }
+                                _ => {}
+                            }
+                            self.confirm_modal = None;
+                        }
+                    } else if action_pill_button(
                         ui,
                         pal,
                         Some((VecIcon::Trash, pal.red)),
@@ -4695,16 +4740,12 @@ impl WCleanerApp {
                     .clicked()
                     {
                         match action {
-                            ConfirmAction::PermanentDeleteDuplicates(paths, _) => {
-                                self.start_delete_duplicates(paths, DeleteMode::Permanent);
-                            }
-                            ConfirmAction::PermanentDeleteAiCache(items, _) => {
-                                self.start_clean_ai_cache(items, DeleteMode::Permanent);
-                            }
                             ConfirmAction::EmptyRecycleBin(_) => {
                                 self.start_empty_recycle_bin();
                             }
-                            ConfirmAction::CloseLockingApps { .. }
+                            ConfirmAction::DeleteDuplicates(..)
+                            | ConfirmAction::DeleteAiCache(..)
+                            | ConfirmAction::CloseLockingApps { .. }
                             | ConfirmAction::ElevateForClean(_)
                             | ConfirmAction::CleanRegistry(_) => {}
                         }
