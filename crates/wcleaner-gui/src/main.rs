@@ -2278,16 +2278,7 @@ impl WCleanerApp {
                                     .iter()
                                     .all(|&i| self.selected_entries.contains(&self.entries[i].name));
                             let sel_label = if all_selected { s.select_none } else { s.select_all };
-                            if action_pill_button(
-                                ui,
-                                pal,
-                                Some((VecIcon::Sort, pal.text_secondary)),
-                                sel_label,
-                                false,
-                                false,
-                                !self.busy,
-                            )
-                            .clicked()
+                            if compact_pill_button(ui, pal, sel_label, false).clicked()
                             {
                                 if all_selected {
                                     for &i in &filtered_indices {
@@ -2576,28 +2567,22 @@ impl WCleanerApp {
             .inner_margin(Margin::symmetric(14.0, 8.0))
             .show(ui, |ui| {
                 ui.horizontal_wrapped(|ui| {
-                    if action_pill_button(
+                    if compact_pill_button(
                         ui,
                         pal,
-                        Some((VecIcon::Folder, pal.accent)),
                         if lang == Lang::ZhCn { "+ 目录" } else { "+ Folder" },
                         false,
-                        false,
-                        true,
                     )
                     .clicked()
                     {
                         self.pick_folder_sync(FolderPickTarget::Duplicates);
                     }
 
-                    if action_pill_button(
+                    if compact_pill_button(
                         ui,
                         pal,
-                        Some((VecIcon::Sliders, pal.accent)),
                         if lang == Lang::ZhCn { "智能选" } else { "Auto" },
                         false,
-                        false,
-                        !self.dup_groups.is_empty(),
                     )
                     .clicked()
                     {
@@ -2905,14 +2890,11 @@ impl WCleanerApp {
             .inner_margin(Margin::symmetric(14.0, 8.0))
             .show(ui, |ui| {
                 ui.horizontal_wrapped(|ui| {
-                    if action_pill_button(
+                    if compact_pill_button(
                         ui,
                         pal,
-                        Some((VecIcon::Folder, pal.accent)),
                         if lang == Lang::ZhCn { "+ 项目目录" } else { "+ Project" },
                         false,
-                        false,
-                        true,
                     )
                     .clicked()
                     {
@@ -3261,14 +3243,11 @@ impl WCleanerApp {
                     {
                         self.start_tweak_action(false);
                     }
-                    if action_pill_button(
+                    if compact_pill_button(
                         ui,
                         pal,
-                        Some((VecIcon::Wrench, pal.text_secondary)),
                         if lang == Lang::ZhCn { "重启桌面" } else { "Explorer" },
                         false,
-                        false,
-                        true,
                     )
                     .clicked()
                     {
@@ -3411,14 +3390,11 @@ impl WCleanerApp {
                         }
                     }
 
-                    if action_pill_button(
+                    if compact_pill_button(
                         ui,
                         pal,
-                        Some((VecIcon::Folder, pal.accent)),
                         if lang == Lang::ZhCn { "+ 目录" } else { "+ Folder" },
                         false,
-                        false,
-                        true,
                     )
                     .clicked()
                     {
@@ -3736,10 +3712,9 @@ impl WCleanerApp {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         let all_selected = !filtered.is_empty()
                             && filtered.iter().all(|i| self.reg_selected.contains(&i.id));
-                        if action_pill_button(
+                        if compact_pill_button(
                             ui,
                             pal,
-                            Some((VecIcon::Sort, pal.text_primary)),
                             if all_selected {
                                 if lang == Lang::ZhCn { "取消全选" } else { "Clear" }
                             } else if lang == Lang::ZhCn {
@@ -3748,8 +3723,6 @@ impl WCleanerApp {
                                 "Select All"
                             },
                             false,
-                            false,
-                            !filtered.is_empty() && !self.busy,
                         )
                         .clicked()
                         {
