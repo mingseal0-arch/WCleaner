@@ -8,11 +8,13 @@ pub mod models;
 pub mod parser;
 pub mod path_expander;
 pub mod process_guard;
+pub mod recycle;
 pub mod reg_cleaner;
 pub mod registry;
 pub mod scanner;
 pub mod settings;
 pub mod tweaks;
+pub mod windows_update;
 
 use std::path::{Path, PathBuf};
 
