@@ -474,11 +474,72 @@ fn main() -> Result<()> {
                 }
             }
 
-            launch_uninstaller(app).map_err(|e| anyhow::anyhow!(e))?;
+            let mut child = launch_uninstaller(app).map_err(|e| anyhow::anyhow!(e))?;
             if lang == Lang::ZhCn {
-                println!("已启动卸载程序，请按其向导完成卸载。");
+                println!("已启动卸载程序，等待其退出…");
             } else {
-                println!("Uninstaller launched; follow its prompts to finish.");
+                println!("Uninstaller launched; waiting for it to exit…");
+            }
+            let status = child.wait();
+            match &status {
+                Ok(st) if st.success() => {}
+                _ => {
+                    if lang == Lang::ZhCn {
+                        println!("卸载程序未正常结束（可能被取消）。仍会扫描残留文件。");
+                    } else {
+                        println!("Uninstaller did not exit cleanly (possibly cancelled). Residual scan will still run.");
+                    }
+                }
+            }
+
+            // Residual cleanup: scan install/cache dirs + registry leftovers.
+            let residuals = wcleaner_core::uninstall::scan_residuals(app);
+            if residuals.is_empty() {
+                if lang == Lang::ZhCn {
+                    println!("未发现残留文件。");
+                } else {
+                    println!("No leftovers found.");
+                }
+            } else {
+                if lang == Lang::ZhCn {
+                    println!("发现 {} 处残留：", residuals.len());
+                } else {
+                    println!("Found {} leftover(s):", residuals.len());
+                }
+                for item in &residuals {
+                    match &item.kind {
+                        wcleaner_core::uninstall::ResidualKind::Directory(p) => {
+                            println!("  [dir ] {} ({})", p.display(), item.reason);
+                        }
+                        wcleaner_core::uninstall::ResidualKind::RegistryKey(k) => {
+                            println!("  [reg ] {} ({})", k, item.reason);
+                        }
+                    }
+                }
+                let do_clean = if yes {
+                    true
+                } else {
+                    use std::io::Write;
+                    print!("[y/N] ");
+                    std::io::stdout().flush()?;
+                    let mut input = String::new();
+                    std::io::stdin().read_line(&mut input)?;
+                    let ans = input.trim().to_ascii_lowercase();
+                    ans == "y" || ans == "yes"
+                };
+                if do_clean {
+                    let mut items = residuals;
+                    let summary = wcleaner_core::uninstall::clean_residuals(&mut items);
+                    if lang == Lang::ZhCn {
+                        println!("残留清理完成：成功 {} 项，失败 {} 项。", summary.cleaned, summary.failed);
+                    } else {
+                        println!("Residual cleanup done: {} removed, {} failed.", summary.cleaned, summary.failed);
+                    }
+                } else if lang == Lang::ZhCn {
+                    println!("已跳过残留清理。");
+                } else {
+                    println!("Residual cleanup skipped.");
+                }
             }
         }
     }

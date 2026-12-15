@@ -33,7 +33,10 @@ use wcleaner_core::reg_cleaner::{
     clean_registry_issues, scan_registry_issues, RegCleanSummary, RegIssue, RegIssueKind,
 };
 use wcleaner_core::scanner::CleaningService;
-use wcleaner_core::uninstall::{launch_uninstaller, list_installed_apps, InstalledApp};
+use wcleaner_core::uninstall::{
+    clean_residuals, launch_uninstaller, list_installed_apps, scan_residuals, InstalledApp,
+    ResidualCleanupItem, ResidualKind,
+};
 use wcleaner_core::settings::{AppSettings, ThemeMode};
 use wcleaner_core::tweaks::{localize_tweak_category, TweakDatabase, TweakState};
 use wcleaner_core::{
@@ -76,6 +79,14 @@ enum UninstallFilter {
     All,
     Apps,
     Updates,
+}
+
+/// Leftover items found after uninstalling, awaiting cleanup confirmation.
+#[derive(Debug, Clone)]
+struct ResidualScan {
+    items: Vec<ResidualCleanupItem>,
+    /// Indices into `items` that are checked for cleanup.
+    selected: HashSet<usize>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -143,6 +154,14 @@ enum WorkerEvent {
     },
     AiCacheScanned(Vec<AiCacheItem>),
     AppsLoaded(Vec<InstalledApp>),
+    /// Emitted when the launched uninstallers all exit: `apps` is the refreshed
+    /// installed list (empty when the scan was triggered manually), `residuals`
+    /// are the leftover items found for the uninstalled apps.
+    UninstallWatched {
+        apps: Vec<InstalledApp>,
+        residuals: Vec<ResidualCleanupItem>,
+    },
+    ResidualsCleaned { cleaned: usize, failed: usize },
     AiCacheCleaned {
         summary: DeleteSummary,
         cleaned_ids: Vec<String>,
@@ -204,6 +223,8 @@ struct WCleanerApp {
     uninstall_apps: Vec<InstalledApp>,
     uninstall_selected: HashSet<String>,
     uninstall_loaded: bool,
+    /// Leftovers found after uninstalling, shown in the residual cleanup modal.
+    residual_scan: Option<ResidualScan>,
 
     // Registry Cleaner state
     reg_filter: RegFilter,
@@ -250,6 +271,9 @@ struct WCleanerApp {
     cancel_flag: Arc<AtomicBool>,
     rx: Option<Receiver<WorkerEvent>>,
     folder_rx: Option<(FolderPickTarget, Receiver<Option<PathBuf>>)>,
+    /// Watches launched uninstallers; kept separate from `rx` so waiting for
+    /// the uninstaller to exit never blocks or is clobbered by other tasks.
+    uninstall_watch_rx: Option<Receiver<WorkerEvent>>,
 }
 
 impl WCleanerApp {
@@ -298,6 +322,7 @@ impl WCleanerApp {
             uninstall_apps: Vec::new(),
             uninstall_selected: HashSet::new(),
             uninstall_loaded: false,
+            residual_scan: None,
             reg_filter: RegFilter::All,
             reg_issues: Vec::new(),
             reg_selected: HashSet::new(),
@@ -328,6 +353,7 @@ impl WCleanerApp {
             cancel_flag: Arc::new(AtomicBool::new(false)),
             rx: None,
             folder_rx: None,
+            uninstall_watch_rx: None,
         };
 
         app.start_load_entries();
@@ -704,9 +730,13 @@ impl WCleanerApp {
         let s = strings(self.settings.language);
         let mut launched = 0usize;
         let mut failed: Vec<String> = Vec::new();
+        let mut children: Vec<std::process::Child> = Vec::new();
         for app in apps {
             match launch_uninstaller(app) {
-                Ok(()) => launched += 1,
+                Ok(child) => {
+                    launched += 1;
+                    children.push(child);
+                }
                 Err(e) => failed.push(format!("{}: {}", app.name, e)),
             }
         }
@@ -727,6 +757,94 @@ impl WCleanerApp {
         for app in apps {
             self.uninstall_selected.remove(&app.id);
         }
+
+        // Watch the uninstallers: once they all exit, refresh the installed
+        // apps list and scan the uninstalled apps for leftovers (install dir,
+        // cache folders, registry keys).
+        if !children.is_empty() {
+            let watched: Vec<InstalledApp> = apps.to_vec();
+            let (tx, rx) = mpsc::channel();
+            let ctx = self.egui_ctx.clone();
+            self.uninstall_watch_rx = Some(rx);
+            std::thread::spawn(move || {
+                for mut child in children {
+                    let _ = child.wait();
+                }
+                let refreshed = list_installed_apps();
+                let still_present: HashSet<String> =
+                    refreshed.iter().map(|a| a.id.clone()).collect();
+                let mut residuals: Vec<ResidualCleanupItem> = Vec::new();
+                let mut seen: HashSet<String> = HashSet::new();
+                for app in &watched {
+                    // Still registered => the uninstaller was cancelled or
+                    // failed; leave that app's files alone.
+                    if still_present.contains(&app.id) {
+                        continue;
+                    }
+                    collect_residuals(app, &mut residuals, &mut seen);
+                }
+                let _ = tx.send(WorkerEvent::UninstallWatched {
+                    apps: refreshed,
+                    residuals,
+                });
+                ctx.request_repaint();
+            });
+        }
+    }
+
+    /// Scans the given (user-selected) apps for leftovers on demand, from the
+    /// uninstall toolbar. Uses the same residual modal flow as the automatic
+    /// post-uninstall scan.
+    fn scan_residuals_for(&mut self, apps: Vec<InstalledApp>) {
+        self.busy = true;
+        self.toast = None;
+        let (tx, rx) = mpsc::channel();
+        let ctx = self.egui_ctx.clone();
+        self.uninstall_watch_rx = Some(rx);
+        std::thread::spawn(move || {
+            let mut residuals: Vec<ResidualCleanupItem> = Vec::new();
+            let mut seen: HashSet<String> = HashSet::new();
+            for app in &apps {
+                collect_residuals(app, &mut residuals, &mut seen);
+            }
+            let _ = tx.send(WorkerEvent::UninstallWatched {
+                apps: Vec::new(),
+                residuals,
+            });
+            ctx.request_repaint();
+        });
+    }
+
+    /// Deletes the checked leftovers from the residual modal.
+    fn start_clean_residuals(&mut self) {
+        let scan = match self.residual_scan.take() {
+            Some(s) => s,
+            None => return,
+        };
+        let ResidualScan { items, selected } = scan;
+        let picked: Vec<ResidualCleanupItem> = items
+            .into_iter()
+            .enumerate()
+            .filter(|(i, _)| selected.contains(i))
+            .map(|(_, item)| item)
+            .collect();
+        if picked.is_empty() {
+            return;
+        }
+        self.busy = true;
+        self.toast = None;
+        let (tx, rx) = mpsc::channel();
+        let ctx = self.egui_ctx.clone();
+        self.rx = Some(rx);
+        std::thread::spawn(move || {
+            let mut items = picked;
+            let summary = clean_residuals(&mut items);
+            let _ = tx.send(WorkerEvent::ResidualsCleaned {
+                cleaned: summary.cleaned,
+                failed: summary.failed,
+            });
+            ctx.request_repaint();
+        });
     }
 
     fn start_clean_ai_cache(&mut self, items: Vec<AiCacheItem>, mode: DeleteMode) {
@@ -1001,6 +1119,45 @@ impl WCleanerApp {
             }
         }
 
+        // 1.5. Poll the uninstall watcher: when the launched uninstallers
+        // exit, refresh the list and open the residual cleanup modal.
+        if let Some(rx) = &self.uninstall_watch_rx {
+            match rx.try_recv() {
+                Ok(WorkerEvent::UninstallWatched { apps, residuals }) => {
+                    self.uninstall_watch_rx = None;
+                    self.busy = false;
+                    if !apps.is_empty() {
+                        self.uninstall_apps = apps;
+                        self.uninstall_loaded = true;
+                        let live: HashSet<String> = self
+                            .uninstall_apps
+                            .iter()
+                            .map(|a| a.id.clone())
+                            .collect();
+                        self.uninstall_selected.retain(|id| live.contains(id));
+                    }
+                    let s = strings(self.settings.language);
+                    if residuals.is_empty() {
+                        self.toast = Some((
+                            s.uninstall_residual_none.to_string(),
+                            ToastKind::Success,
+                        ));
+                    } else {
+                        let selected: HashSet<usize> = (0..residuals.len()).collect();
+                        self.residual_scan = Some(ResidualScan {
+                            items: residuals,
+                            selected,
+                        });
+                    }
+                }
+                Ok(_) => {}
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    self.uninstall_watch_rx = None;
+                }
+                Err(mpsc::TryRecvError::Empty) => {}
+            }
+        }
+
         // 2. Poll background scan/clean worker
         let Some(rx) = &self.rx else { return };
         let ev = match rx.try_recv() {
@@ -1238,6 +1395,24 @@ impl WCleanerApp {
                         ),
                         ToastKind::Info,
                     ));
+                }
+                WorkerEvent::ResidualsCleaned { cleaned, failed } => {
+                    let s = strings(self.settings.language);
+                    let kind = if failed > 0 {
+                        ToastKind::Warning
+                    } else {
+                        ToastKind::Success
+                    };
+                    self.toast = Some((
+                        fill(
+                            s.uninstall_residual_done,
+                            &[&cleaned.to_string(), &failed.to_string()],
+                        ),
+                        kind,
+                    ));
+                }
+                WorkerEvent::UninstallWatched { .. } => {
+                    // Routed through the dedicated watch channel; ignore here.
                 }
                 WorkerEvent::AiCacheCleaned {
                     summary,
@@ -2900,6 +3075,26 @@ impl WCleanerApp {
                     if compact_pill_button(ui, pal, label, false).clicked() && !self.busy {
                         self.load_installed_apps();
                     }
+                    if self.uninstall_loaded
+                        && compact_pill_button(ui, pal, s.uninstall_residual_scan, false)
+                            .clicked()
+                        && !self.busy
+                    {
+                        let picked: Vec<InstalledApp> = self
+                            .uninstall_apps
+                            .iter()
+                            .filter(|a| self.uninstall_selected.contains(&a.id))
+                            .cloned()
+                            .collect();
+                        if picked.is_empty() {
+                            self.toast = Some((
+                                s.uninstall_need_selection.to_string(),
+                                ToastKind::Info,
+                            ));
+                        } else {
+                            self.scan_residuals_for(picked);
+                        }
+                    }
                 });
             });
         draw_hairline(ui, pal);
@@ -4110,6 +4305,90 @@ impl WCleanerApp {
         });
     }
 
+    // --- Residual Cleanup Modal (after uninstalling) --------------------------
+
+    fn render_residual_modal(&mut self, ctx: &egui::Context, pal: Palette) {
+        let Some(scan) = self.residual_scan.as_mut() else {
+            return;
+        };
+        let s = strings(self.settings.language);
+
+        let mut open = true;
+        let mut close = false;
+        let mut clean = false;
+
+        egui::Window::new(s.uninstall_residual_title)
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+            .show(ctx, |ui| {
+                ui.set_min_width(480.0);
+                ui.add(
+                    egui::Label::new(
+                        egui::RichText::new(s.uninstall_watch_note).color(pal.text_secondary),
+                    )
+                    .wrap(),
+                );
+                ui.add_space(8.0);
+                egui::ScrollArea::vertical()
+                    .max_height(320.0)
+                    .show(ui, |ui| {
+                        for (i, item) in scan.items.iter().enumerate() {
+                            let mut checked = scan.selected.contains(&i);
+                            let (path_label, reason) = match &item.kind {
+                                ResidualKind::Directory(p) => {
+                                    let reason = match item.reason.as_str() {
+                                        "install" => s.uninstall_reason_dir,
+                                        "cache" => s.uninstall_reason_cache,
+                                        _ => "",
+                                    };
+                                    (truncate_middle(&p.to_string_lossy(), 52), reason)
+                                }
+                                ResidualKind::RegistryKey(k) => {
+                                    (k.clone(), s.uninstall_reason_registry)
+                                }
+                            };
+                            let row = if reason.is_empty() {
+                                path_label
+                            } else {
+                                format!("{}  ·  {}", path_label, reason)
+                            };
+                            if vector_checkbox_row(ui, pal, &mut checked, &row) {
+                                if checked {
+                                    scan.selected.insert(i);
+                                } else {
+                                    scan.selected.remove(&i);
+                                }
+                            }
+                        }
+                    });
+                ui.add_space(12.0);
+                ui.horizontal(|ui| {
+                    if primary_cta_button(
+                        ui,
+                        pal,
+                        Some(VecIcon::Trash),
+                        s.uninstall_residual_clean,
+                        !scan.selected.is_empty(),
+                    )
+                    .clicked()
+                    {
+                        clean = true;
+                    }
+                    if compact_pill_button(ui, pal, s.uninstall_back_to_list, false).clicked() {
+                        close = true;
+                    }
+                });
+            });
+
+        if clean {
+            self.start_clean_residuals();
+        } else if !open || close {
+            self.residual_scan = None;
+        }
+    }
+
     fn render_confirm_modal(&mut self, ctx: &egui::Context, pal: Palette) {
         let Some(action) = self.confirm_modal.clone() else {
             return;
@@ -4303,6 +4582,15 @@ impl WCleanerApp {
                         &[&apps.len().to_string(), &names.join("\n")],
                     );
                     ui.add(egui::Label::new(egui::RichText::new(msg).color(pal.text_secondary)).wrap());
+                    ui.add_space(6.0);
+                    ui.add(
+                        egui::Label::new(
+                            egui::RichText::new(s.uninstall_watch_note)
+                                .small()
+                                .color(pal.text_muted),
+                        )
+                        .wrap(),
+                    );
                     ui.add_space(12.0);
                     ui.horizontal(|ui| {
                         if primary_cta_button(
@@ -4535,6 +4823,7 @@ impl eframe::App for WCleanerApp {
             });
 
         self.render_confirm_modal(ctx, pal);
+        self.render_residual_modal(ctx, pal);
 
         if let Some((title, src)) = self.source_modal.clone() {
             let mut open = true;
@@ -4914,6 +5203,25 @@ fn relaunch_as_admin() -> bool {
     #[cfg(not(windows))]
     {
         false
+    }
+}
+
+/// Scans one app's residuals, appending deduplicated items to `out`.
+fn collect_residuals(
+    app: &InstalledApp,
+    out: &mut Vec<ResidualCleanupItem>,
+    seen: &mut HashSet<String>,
+) {
+    for item in scan_residuals(app) {
+        let key = match &item.kind {
+            ResidualKind::Directory(p) => {
+                format!("dir:{}", p.to_string_lossy().to_ascii_lowercase())
+            }
+            ResidualKind::RegistryKey(k) => format!("reg:{}", k.to_ascii_lowercase()),
+        };
+        if seen.insert(key) {
+            out.push(item);
+        }
     }
 }
 

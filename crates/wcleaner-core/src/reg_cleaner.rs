@@ -629,7 +629,7 @@ fn hex_bytes(bytes: &[u8]) -> String {
 
 /// Maps a hive alias to its (HKEY, .reg root label).
 #[cfg(windows)]
-fn hive_to_reg(hive: &str) -> Option<(winreg::HKEY, &'static str)> {
+pub(crate) fn hive_to_reg(hive: &str) -> Option<(winreg::HKEY, &'static str)> {
     use winreg::enums::*;
     match hive.trim().to_ascii_uppercase().as_str() {
         "HKCU" | "HKEY_CURRENT_USER" => Some((HKEY_CURRENT_USER, "HKEY_CURRENT_USER")),
@@ -682,7 +682,7 @@ fn format_reg_value(name: &str, value: &winreg::RegValue) -> Option<String> {
 
 /// Recursively emit a subkey (its values and nested subkeys) as .reg sections.
 #[cfg(windows)]
-fn export_subkey_tree(label: &str, full_sub_key: &str, root: winreg::HKEY, out: &mut String, depth: usize) {
+pub(crate) fn export_subkey_tree(label: &str, full_sub_key: &str, root: winreg::HKEY, out: &mut String, depth: usize) {
     if depth > 8 {
         return;
     }

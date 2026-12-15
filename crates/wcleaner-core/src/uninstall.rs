@@ -7,6 +7,7 @@
 
 use crate::path_expander::PathExpander;
 use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
 
 /// Where an installed app was registered.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -36,6 +37,11 @@ impl AppScope {
 pub struct InstalledApp {
     /// Stable unique id (scope + registry subkey name).
     pub id: String,
+    /// Registry subkey name under the Uninstall keys (empty when unknown).
+    pub reg_subkey: String,
+    /// The hive the entry was read from (`HKLM` / `HKCU`); used to clean up
+    /// the app's own registry keys after uninstalling.
+    pub scope_hive: String,
     pub name: String,
     pub version: String,
     pub publisher: String,
@@ -142,6 +148,12 @@ pub fn list_installed_apps() -> Vec<InstalledApp> {
 
             apps.push(InstalledApp {
                 id: format!("{}\\{}", scope.badge(), sub_name),
+                reg_subkey: sub_name.to_string(),
+                scope_hive: match scope {
+                    AppScope::User => "HKCU",
+                    _ => "HKLM",
+                }
+                .to_string(),
                 name: name.trim().to_string(),
                 version: version.trim().to_string(),
                 publisher: read_reg_string(&key, "Publisher").trim().to_string(),
@@ -317,9 +329,10 @@ pub fn uninstall_command_for(app: &InstalledApp) -> Option<UninstallCommand> {
     resolve_uninstall_command(app.is_msi, &expanded)
 }
 
-/// Launches the app's uninstaller (returns immediately; the uninstaller runs
-/// in its own process/window). `Err` carries a human-readable reason.
-pub fn launch_uninstaller(app: &InstalledApp) -> Result<(), String> {
+/// Launches the app's uninstaller and returns its child-process handle so
+/// callers can watch for exit; the uninstaller runs in its own window.
+/// `Err` carries a human-readable reason.
+pub fn launch_uninstaller(app: &InstalledApp) -> Result<std::process::Child, String> {
     let raw = app.effective_uninstall_string();
     if raw.is_empty() {
         return Err("no uninstall command".to_string());
@@ -345,7 +358,399 @@ pub fn launch_uninstaller(app: &InstalledApp) -> Result<(), String> {
         }
     }
 
-    command.spawn().map(|_| ()).map_err(|e| e.to_string())
+    command.spawn().map_err(|e| e.to_string())
+}
+
+// --- Residual cleanup after uninstalling --------------------------------------
+
+/// How deep the cache-root candidate scan recurses (e.g. `%LOCALAPPDATA%` ->
+/// `Packages` -> `Family.Name` is two levels).
+const CANDIDATE_SCAN_DEPTH: usize = 2;
+
+/// One directory or registry key left behind after uninstalling, with the
+/// action that will remove it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ResidualKind {
+    /// A leftover directory (install location or a per-app cache folder).
+    Directory(PathBuf),
+    /// A leftover registry key (shown as `HKLM\...` / `HKCU\...`).
+    RegistryKey(String),
+}
+
+/// A scanned leftover plus the outcome of cleaning it.
+#[derive(Debug, Clone)]
+pub struct ResidualCleanupItem {
+    pub kind: ResidualKind,
+    /// Short human-readable reason, e.g. `"install directory"` or `"缓存"`.
+    pub reason: String,
+    /// True when the item was removed successfully.
+    pub ok: bool,
+}
+
+/// Aggregated outcome of a residual cleanup run.
+#[derive(Debug, Clone, Default)]
+pub struct ResidualCleanSummary {
+    pub cleaned: usize,
+    pub failed: usize,
+    /// Restorable `.reg` backup written before registry keys were removed.
+    pub backup_path: Option<PathBuf>,
+    pub items: Vec<ResidualCleanupItem>,
+}
+
+/// Scans for leftovers belonging to an app after its uninstaller finished.
+///
+/// Looks at three places, in order:
+/// 1. the registered install location and the uninstaller's own folder;
+/// 2. per-app cache/config folders under `%LOCALAPPDATA%`, `%APPDATA%`,
+///    `%PROGRAMDATA%` and `%TEMP%` whose names look like the app/publisher;
+/// 3. the registry uninstall key plus a few known app-specific locations.
+///
+/// Purely heuristic: results are shown to the user for confirmation before
+/// anything is deleted, so over-matching only costs a click.
+#[cfg(windows)]
+pub fn scan_residuals(app: &InstalledApp) -> Vec<ResidualCleanupItem> {
+    let mut seen_dirs: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut seen_regs: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut out: Vec<ResidualCleanupItem> = Vec::new();
+
+    let mut push_dir = |p: PathBuf, reason: &str, out: &mut Vec<ResidualCleanupItem>| {
+        let norm = p.to_string_lossy().to_ascii_lowercase();
+        if p.is_dir() && seen_dirs.insert(norm) {
+            out.push(ResidualCleanupItem {
+                kind: ResidualKind::Directory(p),
+                reason: reason.to_string(),
+                ok: false,
+            });
+        }
+    };
+
+    // 1. Directories: install location, then the uninstaller's own folder.
+    let loc = app.install_location.trim();
+    if !loc.is_empty() {
+        push_dir(PathBuf::from(loc), "install", &mut out);
+    }
+    let expander = PathExpander::new();
+    let expanded = expander.expand_variables(app.effective_uninstall_string());
+    if !expanded.trim().is_empty() {
+        let (program, _) = split_program_and_args(&expanded);
+        let program = program.trim_matches('"');
+        if Path::new(program).is_absolute() {
+            if let Some(parent) = Path::new(program).parent() {
+                // Never suggest wiping an OS-wide folder the uninstaller
+                // happens to live in (e.g. C:\Windows\System32).
+                let name = parent
+                    .file_name()
+                    .map(|n| n.to_string_lossy().to_ascii_lowercase())
+                    .unwrap_or_default();
+                if !matches!(
+                    name.as_str(),
+                    "system32" | "syswow64" | "windows" | "winnt"
+                ) {
+                    push_dir(parent.to_path_buf(), "install", &mut out);
+                }
+            }
+        }
+    }
+
+    // 2. Cache/config folders keyed by app or publisher name.
+    let candidates = cache_candidate_names(app);
+    for root in cache_root_dirs() {
+        collect_matching_dirs(&root, &candidates, CANDIDATE_SCAN_DEPTH, &mut out, &mut seen_dirs);
+    }
+
+    // 3. Registry: the app's own uninstall key (plus its 32/64-bit twin).
+    if !app.reg_subkey.is_empty() {
+        let mut reg_paths: Vec<String> = Vec::new();
+        let user_install = app.scope == AppScope::User;
+        if !user_install {
+            // 64-bit native view and the 32-bit WOW6432Node view.
+            reg_paths.push(format!("HKLM\\{}", UNINSTALL_SUBKEY));
+            reg_paths.push(format!("HKLM\\WOW6432Node\\{}", UNINSTALL_SUBKEY));
+        }
+        // Per-user entries live in HKCU; machine entries may also be registered
+        // there (per-user install overrides), so check it too.
+        reg_paths.push(format!("HKCU\\{}", UNINSTALL_SUBKEY));
+        for base in reg_paths {
+            let path = format!("{}\\{}", base, app.reg_subkey);
+            if seen_regs.insert(path.to_ascii_lowercase()) && crate::registry::key_exists(&path) {
+                out.push(ResidualCleanupItem {
+                    kind: ResidualKind::RegistryKey(path),
+                    reason: "registry".to_string(),
+                    ok: false,
+                });
+            }
+        }
+    }
+
+    out
+}
+
+/// Non-Windows stub: no residuals detectable.
+#[cfg(not(windows))]
+pub fn scan_residuals(_app: &InstalledApp) -> Vec<ResidualCleanupItem> {
+    Vec::new()
+}
+
+/// Removes scanned residuals. Directories are deleted recursively; registry
+/// keys are removed with a restorable `.reg` backup written first (the same
+/// safety rule as the registry cleaner). Returns the per-item outcome.
+pub fn clean_residuals(items: &mut [ResidualCleanupItem]) -> ResidualCleanSummary {
+    let mut summary = ResidualCleanSummary::default();
+    if items.is_empty() {
+        return summary;
+    }
+
+    // Write a restorable .reg backup before deleting any registry key. If the
+    // backup cannot be created, registry keys are NOT deleted (same safety
+    // rule as the registry cleaner: never delete what cannot be restored).
+    #[cfg(windows)]
+    let backup_path = {
+        let reg_items: Vec<&String> = items
+            .iter()
+            .filter(|i| matches!(i.kind, ResidualKind::RegistryKey(_)))
+            .map(|i| match &i.kind {
+                ResidualKind::RegistryKey(p) => p,
+                _ => unreachable!(),
+            })
+            .collect();
+        write_residual_reg_backup(&reg_items)
+    };
+
+    for item in items.iter_mut() {
+        let result = match &item.kind {
+            ResidualKind::Directory(path) => {
+                // Safety: never wipe drive roots or anything under Windows.
+                let protected = path.parent().is_none()
+                    || path.components().any(|c| match c {
+                        std::path::Component::Normal(n) => {
+                            n.to_string_lossy().eq_ignore_ascii_case("windows")
+                        }
+                        _ => false,
+                    });
+                if protected {
+                    Err("protected path".to_string())
+                } else {
+                    std::fs::remove_dir_all(path).map(|_| ()).map_err(|e| e.to_string())
+                }
+            }
+            ResidualKind::RegistryKey(path) => {
+                #[cfg(windows)]
+                {
+                    if backup_path.is_none() {
+                        Err("registry backup unavailable".to_string())
+                    } else {
+                        crate::registry::delete_key_tree(path).map(|_| ()).map_err(|e| e.to_string())
+                    }
+                }
+                #[cfg(not(windows))]
+                {
+                    let _ = path;
+                    Ok(())
+                }
+            }
+        };
+        match result {
+            Ok(()) => {
+                item.ok = true;
+                summary.cleaned += 1;
+            }
+            Err(_) => summary.failed += 1,
+        }
+        summary.items.push(item.clone());
+    }
+
+    #[cfg(windows)]
+    {
+        summary.backup_path = backup_path;
+    }
+
+    summary
+}
+
+/// Writes a restorable `.reg` backup of the given keys; returns the file path.
+#[cfg(windows)]
+fn write_residual_reg_backup(paths: &[&String]) -> Option<PathBuf> {
+    use winreg::enums::*;
+
+    if paths.is_empty() {
+        return None;
+    }
+    let backup_dir = crate::app_data_dir().join("reg_backups");
+    if std::fs::create_dir_all(&backup_dir).is_err() {
+        return None;
+    }
+    let ts = chrono::Local::now().format("%Y%m%d_%H%M%S");
+    let reg_file = backup_dir.join(format!("uninstall_residuals_{}.reg", ts));
+
+    let mut content = String::from("Windows Registry Editor Version 5.00\n\n");
+    content.push_str(&format!(
+        "; WCleaner uninstall residual backup\n; Generated: {}\n; Items: {}\n\n",
+        chrono::Local::now().format("%Y-%m-%d %H:%M:%S"),
+        paths.len()
+    ));
+
+    let mut any = false;
+    for path in paths {
+        let Some(hive) = hive_alias(path) else { continue };
+        let Some(sub) = path.strip_prefix(&format!("{}\\", hive)) else {
+            continue;
+        };
+        let Some((root, label)) = crate::reg_cleaner::hive_to_reg(hive) else {
+            continue;
+        };
+        let root_key = winreg::RegKey::predef(root);
+        if root_key.open_subkey_with_flags(sub, KEY_READ).is_err() {
+            continue;
+        }
+        let mut section = String::new();
+        crate::reg_cleaner::export_subkey_tree(label, sub, root, &mut section, 0);
+        if !section.is_empty() {
+            content.push_str(&section);
+            content.push('\n');
+            any = true;
+        }
+    }
+    if !any {
+        return None;
+    }
+    match std::fs::write(&reg_file, content) {
+        Ok(()) => Some(reg_file),
+        Err(_) => None,
+    }
+}
+
+/// `"HKLM\\..."` / `"HKCU\\..."` -> the alias portion.
+fn hive_alias(path: &str) -> Option<&'static str> {
+    let upper = path.to_ascii_uppercase();
+    if upper.starts_with("HKLM\\") || upper.starts_with("HKEY_LOCAL_MACHINE\\") {
+        Some("HKLM")
+    } else if upper.starts_with("HKCU\\") || upper.starts_with("HKEY_CURRENT_USER\\") {
+        Some("HKCU")
+    } else {
+        None
+    }
+}
+
+/// Root folders per-app leftovers live in (cache/config locations).
+#[cfg(windows)]
+fn cache_root_dirs() -> Vec<PathBuf> {
+    let mut roots: Vec<PathBuf> = Vec::new();
+    if let Some(d) = dirs::data_local_dir() {
+        roots.push(d);
+    }
+    if let Some(d) = dirs::config_dir() {
+        roots.push(d);
+    }
+    if let Some(pd) = std::env::var_os("ProgramData") {
+        roots.push(PathBuf::from(pd));
+    }
+    let temp = std::env::temp_dir();
+    if temp.is_dir() {
+        roots.push(temp);
+    }
+    roots
+}
+
+/// Names (lowercased) that identify app-specific cache/config folders:
+/// the product name, its publisher, and a few normalized variants.
+fn cache_candidate_names(app: &InstalledApp) -> Vec<String> {
+    let mut names: Vec<String> = Vec::new();
+    let mut push = |s: &str| {
+        let t = s.trim().to_ascii_lowercase();
+        if t.len() >= 3 && !names.contains(&t) {
+            names.push(t);
+        }
+    };
+    push(&app.name);
+    push(&app.publisher);
+    // Publisher without legal suffixes ("Google, Inc." -> "google")
+    if let Some(comma) = app.publisher.find(',') {
+        push(&app.publisher[..comma]);
+    }
+    // Product name without version-ish or parenthesized suffixes.
+    let base = app
+        .name
+        .split(['(', '['])
+        .next()
+        .unwrap_or(&app.name)
+        .trim();
+    push(base);
+    // Significant words of multi-word names ("Mozilla Firefox" -> "mozilla")
+    // and of the publisher ("Google LLC" -> "google"). Skipped for updates,
+    // whose names share generic words, and for legal/stop words that would
+    // over-match unrelated folders.
+    if !app.is_update {
+        for w in app.name.split_whitespace().chain(app.publisher.split_whitespace()) {
+            let lw = w.to_ascii_lowercase();
+            if w.chars().any(|c| c.is_alphabetic())
+                && lw.len() >= 4
+                && !CANDIDATE_STOPWORDS.contains(&lw.as_str())
+            {
+                push(w);
+            }
+        }
+    }
+    names
+}
+
+/// Words that must never become folder-matching candidates on their own.
+const CANDIDATE_STOPWORDS: &[&str] = &[
+    "inc", "llc", "ltd", "corp", "corporation", "company", "gmbh", "ag",
+    "software", "technologies", "technology", "systems", "system",
+    "international", "update", "security", "version", "the", "and", "for",
+];
+
+/// Recursively (bounded depth) collects directories whose name contains one of
+/// the candidate tokens. Never descends into unrelated deep trees once a match
+/// is found deeper down: matched dirs are recorded but traversal continues so
+/// nested per-user folders (e.g. `%LOCALAPPDATA%\Packages\Vendor\App`) match.
+#[cfg(windows)]
+fn collect_matching_dirs(
+    root: &Path,
+    candidates: &[String],
+    depth: usize,
+    out: &mut Vec<ResidualCleanupItem>,
+    seen: &mut std::collections::HashSet<String>,
+) {
+    let Ok(entries) = std::fs::read_dir(root) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Ok(name) = entry.file_name().into_string() else {
+            continue;
+        };
+        let lower = name.to_ascii_lowercase();
+        // Vendor containers: never report and never descend — a publisher
+        // match here would sweep up every other product of that vendor.
+        if matches!(lower.as_str(), "microsoft" | "publishers") {
+            continue;
+        }
+        // `Temp` and `Packages` are containers, not leftovers: descend into
+        // them, but never report the container directory itself.
+        if matches!(lower.as_str(), "temp" | "packages") {
+            if depth > 0 {
+                collect_matching_dirs(&path, candidates, depth - 1, out, seen);
+            }
+            continue;
+        }
+        let matched = candidates.iter().any(|c| lower.contains(c.as_str()));
+        if matched {
+            let norm = path.to_string_lossy().to_ascii_lowercase();
+            if seen.insert(norm) {
+                out.push(ResidualCleanupItem {
+                    kind: ResidualKind::Directory(path),
+                    reason: "cache".to_string(),
+                    ok: false,
+                });
+            }
+            // A matched folder is reported whole; do not delete-scan inside.
+            continue;
+        }
+        if depth > 0 {
+            collect_matching_dirs(&path, candidates, depth - 1, out, seen);
+        }
+    }
 }
 
 #[cfg(test)]
@@ -426,6 +831,43 @@ mod tests {
         app.uninstall_string = String::new();
         app.quiet_uninstall_string = String::new();
         assert!(!app.has_uninstall_command());
+    }
+
+    #[test]
+    fn cache_candidates_from_name_and_publisher() {
+        let app = InstalledApp {
+            name: "Mozilla Firefox".into(),
+            publisher: "Mozilla Corporation".into(),
+            ..Default::default()
+        };
+        let names = cache_candidate_names(&app);
+        assert!(names.contains(&"mozilla firefox".to_string()));
+        assert!(names.contains(&"mozilla".to_string()));
+        assert!(names.contains(&"mozilla corporation".to_string()));
+        // Legal suffixes never become standalone candidates.
+        assert!(!names.contains(&"corporation".to_string()));
+    }
+
+    #[test]
+    fn cache_candidates_skip_generic_words_for_updates() {
+        let app = InstalledApp {
+            name: "Update for Microsoft .NET".into(),
+            publisher: "Microsoft".into(),
+            is_update: true,
+            ..Default::default()
+        };
+        let names = cache_candidate_names(&app);
+        assert!(!names.contains(&"update".to_string()));
+        // The full, very specific name is still a candidate.
+        assert!(names.contains(&"update for microsoft .net".to_string()));
+    }
+
+    #[test]
+    fn hive_alias_parsing() {
+        assert_eq!(hive_alias("HKLM\\SOFTWARE\\Foo"), Some("HKLM"));
+        assert_eq!(hive_alias("HKCU\\SOFTWARE\\Foo"), Some("HKCU"));
+        assert_eq!(hive_alias("HKCR\\Foo"), None);
+        assert_eq!(hive_alias("not a path"), None);
     }
 
     #[test]
