@@ -40,11 +40,65 @@ jobs:
       - name: Build CLI (wcleaner-cli)
         run: cargo build --release --bin wcleaner-cli
 
-      - name: Prepare standalone EXE and SHA256
+      - name: Prepare standalone EXE
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force -Path "dist" | Out-Null
           Copy-Item "target/release/wcleaner.exe" "dist/WCleaner-win-x64.exe" -Force
+
+      # --- Optional code signing via SignPath (free for open source) -------
+      # Active only for v* tag releases, and only when the repository secrets
+      # SIGNPATH_API_TOKEN / SIGNPATH_ORGANIZATION_ID and the variables
+      # SIGNPATH_PROJECT_SLUG / SIGNPATH_POLICY_SLUG are configured after the
+      # SignPath Foundation application is approved. Until then builds stay
+      # byte-for-byte unsigned exactly as before. See docs/code-signing.md.
+      - name: Check code signing availability
+        id: signing
+        shell: bash
+        env:
+          SIGNPATH_API_TOKEN: ${{ secrets.SIGNPATH_API_TOKEN }}
+          SIGNPATH_ORGANIZATION_ID: ${{ secrets.SIGNPATH_ORGANIZATION_ID }}
+        run: |
+          if [ -z "$SIGNPATH_API_TOKEN" ] || [ -z "$SIGNPATH_ORGANIZATION_ID" ]; then
+            echo "SignPath secrets not configured; building unsigned."
+          elif [[ "$GITHUB_REF" != refs/tags/v* ]]; then
+            echo "Code signing runs for tag releases only; this ref: $GITHUB_REF"
+          else
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Upload unsigned EXE for signing
+        if: steps.signing.outputs.enabled == 'true'
+        id: upload-unsigned
+        uses: actions/upload-artifact@v7
+        with:
+          name: wcleaner-unsigned
+          path: dist/WCleaner-win-x64.exe
+
+      - name: Submit code signing request (SignPath)
+        if: steps.signing.outputs.enabled == 'true'
+        uses: signpath/github-action-submit-signing-request@v3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ secrets.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG }}
+          signing-policy-slug: ${{ vars.SIGNPATH_POLICY_SLUG }}
+          github-artifact-id: ${{ steps.upload-unsigned.outputs.artifact-id }}
+          wait-for-completion: true
+          output-artifact-directory: signed
+
+      - name: Use signed EXE
+        if: steps.signing.outputs.enabled == 'true'
+        shell: pwsh
+        run: |
+          $signed = Get-ChildItem -Recurse signed -Filter *.exe | Select-Object -First 1
+          if (-not $signed) { throw "SignPath returned no signed executable" }
+          Copy-Item $signed.FullName "dist/WCleaner-win-x64.exe" -Force
+          Write-Host "Using signed artifact: $($signed.FullName)"
+
+      - name: Compute SHA256
+        shell: pwsh
+        run: |
           $hash = (Get-FileHash "dist/WCleaner-win-x64.exe" -Algorithm SHA256).Hash
           "$hash  WCleaner-win-x64.exe" | Out-File -Encoding ascii "dist/WCleaner-win-x64.exe.sha256"
           "### WCleaner-win-x64.exe SHA256`n`n``````text`n$hash  WCleaner-win-x64.exe`n``````" >> $env:GITHUB_STEP_SUMMARY
