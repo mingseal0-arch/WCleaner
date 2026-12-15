@@ -1,0 +1,155 @@
+// Shared GUI types: tabs, filters, worker events, scan state.
+
+use super::*;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ActiveTab {
+    Cleaner,
+    Duplicates,
+    Uninstall,
+    Disk,
+    Registry,
+    Tweaks,
+    Custom,
+    Settings,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CleanerFilter {
+    DefaultClean,
+    AiCaches,
+    CustomSelect,
+    ChineseApps,
+    SystemBrowser,
+    ScanResults,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DupFilter {
+    All,
+    SameContent,
+    SameName,
+    Numbered,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum UninstallFilter {
+    All,
+    Apps,
+    Updates,
+}
+
+/// Leftover items found after uninstalling, awaiting cleanup confirmation.
+#[derive(Debug, Clone)]
+pub(crate) struct ResidualScan {
+    pub(crate) items: Vec<ResidualCleanupItem>,
+    /// Indices into `items` that are checked for cleanup.
+    pub(crate) selected: HashSet<usize>,
+}
+
+/// Orphan leftovers from the system-wide scan, awaiting confirmation.
+#[derive(Debug, Clone)]
+pub(crate) struct OrphanScanState {
+    pub(crate) items: Vec<OrphanItem>,
+    /// Indices into `items` that are checked for cleanup.
+    pub(crate) selected: HashSet<usize>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RegFilter {
+    All,
+    Orphaned,
+    StartupUninstall,
+    History,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TweakFilter {
+    All,
+    Open,
+    Applied,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FolderPickTarget {
+    Duplicates,
+    AiProject,
+    DiskAnalyze,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ToastKind {
+    Info,
+    Success,
+    Warning,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) enum ConfirmAction {
+    DeleteDuplicates(Vec<PathBuf>, u64),
+    DeleteAiCache(Vec<AiCacheItem>, u64),
+    CloseLockingApps {
+        apps: Vec<LockingApp>,
+        scans: Vec<ScanResult>,
+    },
+    ElevateForClean(usize),
+    CleanRegistry(Vec<RegIssue>),
+    Uninstall(Vec<InstalledApp>),
+}
+
+pub(crate) enum WorkerEvent {
+    LoadedEntries {
+        detected: Vec<CleanerEntry>,
+        total_parsed: usize,
+    },
+    ScanFinished(Vec<ScanResult>),
+    CleanFinished {
+        freed_bytes: u64,
+        deleted_items: usize,
+        skipped_files: usize,
+        permission_denied_files: usize,
+        skipped_entries: Vec<(String, usize)>,
+        closed_apps: usize,
+        sys_cleaner_ran: bool,
+    },
+    DuplicatesScanned(Vec<DuplicateGroup>),
+    DuplicatesDeleted {
+        summary: DeleteSummary,
+        deleted_paths: Vec<PathBuf>,
+        mode: DeleteMode,
+    },
+    AiCacheScanned(Vec<AiCacheItem>),
+    AppsLoaded(Vec<InstalledApp>),
+    /// Emitted when the launched uninstallers all exit: `apps` is the refreshed
+    /// installed list (empty when the scan was triggered manually), `residuals`
+    /// are the leftover items found for the uninstalled apps.
+    UninstallWatched {
+        apps: Vec<InstalledApp>,
+        residuals: Vec<ResidualCleanupItem>,
+    },
+    ResidualsCleaned { cleaned: usize, failed: usize },
+    OrphansScanned(Vec<OrphanItem>),
+    OrphansCleaned(OrphanCleanSummary),
+    AiCacheCleaned {
+        summary: DeleteSummary,
+        cleaned_ids: Vec<String>,
+        mode: DeleteMode,
+    },
+    TweaksChecked {
+        states: Vec<(String, TweakState)>,
+        silent: bool,
+    },
+    TweaksActionDone {
+        applied: usize,
+        reset: usize,
+        failed: usize,
+        needs_explorer: bool,
+        needs_reboot: bool,
+    },
+    RegistryScanned(Vec<RegIssue>),
+    RegistryCleaned {
+        summary: RegCleanSummary,
+        cleaned_ids: Vec<String>,
+    },
+    DiskAnalyzed(Option<DiskNode>),
+}
