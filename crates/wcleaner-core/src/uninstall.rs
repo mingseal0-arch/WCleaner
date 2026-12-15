@@ -329,6 +329,63 @@ pub fn uninstall_command_for(app: &InstalledApp) -> Option<UninstallCommand> {
     resolve_uninstall_command(app.is_msi, &expanded)
 }
 
+/// Outcome of resolving a command's program token to a spawnable file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ResolvedProgram {
+    /// A concrete existing file.
+    Found(PathBuf),
+    /// Nothing matching the name could be located on disk.
+    Missing(String),
+}
+
+/// Resolves the program portion of an uninstall command to an existing file.
+///
+/// Registry entries often store bare names (`MsiExec.exe /I{GUID}`) or
+/// relative paths; handing those to `CreateProcess` as-is fails with the
+/// cryptic `os error 2`. Bare names are therefore searched in the app's
+/// install location, the standard system directories and PATH; absolute
+/// paths are checked for existence up front so stale entries produce a
+/// clear "uninstaller not found" error instead.
+pub fn resolve_program(program: &str, extra_roots: &[PathBuf]) -> ResolvedProgram {
+    let trimmed = program.trim().trim_matches('"');
+    if trimmed.is_empty() {
+        return ResolvedProgram::Missing(program.to_string());
+    }
+    let p = Path::new(trimmed);
+    if p.is_absolute() {
+        return if p.is_file() {
+            ResolvedProgram::Found(p.to_path_buf())
+        } else {
+            ResolvedProgram::Missing(trimmed.to_string())
+        };
+    }
+
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    for root in extra_roots {
+        candidates.push(root.join(p));
+    }
+    if !trimmed.contains(|c: char| c == '/' || c == '\\') {
+        // Bare executable name: standard system locations, then PATH.
+        if let Some(sysroot) = std::env::var_os("SystemRoot") {
+            let sr = PathBuf::from(sysroot);
+            candidates.push(sr.join("System32").join(p));
+            candidates.push(sr.join(p));
+        }
+        if let Some(path_var) = std::env::var_os("PATH") {
+            for dir in std::env::split_paths(&path_var) {
+                candidates.push(dir.join(p));
+            }
+        }
+    }
+    candidates.push(PathBuf::from(p)); // relative to the current directory
+    for c in candidates {
+        if c.is_file() {
+            return ResolvedProgram::Found(c);
+        }
+    }
+    ResolvedProgram::Missing(trimmed.to_string())
+}
+
 /// Launches the app's uninstaller and returns its child-process handle so
 /// callers can watch for exit; the uninstaller runs in its own window.
 /// `Err` carries a human-readable reason.
@@ -342,19 +399,33 @@ pub fn launch_uninstaller(app: &InstalledApp) -> Result<std::process::Child, Str
     let cmd = resolve_uninstall_command(app.is_msi, &expanded)
         .ok_or_else(|| "unparseable uninstall command".to_string())?;
 
-    let mut command = std::process::Command::new(&cmd.program);
+    // Resolve the program to a concrete file first (see `resolve_program`).
+    let extra_roots: Vec<PathBuf> = {
+        let loc = app.install_location.trim();
+        if loc.is_empty() {
+            Vec::new()
+        } else {
+            vec![PathBuf::from(loc)]
+        }
+    };
+    let program = match resolve_program(&cmd.program, &extra_roots) {
+        ResolvedProgram::Found(p) => p,
+        ResolvedProgram::Missing(name) => {
+            return Err(format!("uninstaller not found: {}", name));
+        }
+    };
+
+    let mut command = std::process::Command::new(&program);
     command.args(&cmd.args);
 
     // Prefer a sensible working directory: the registered install location,
     // else the uninstaller's own folder (helps uninstallers using relative paths).
     let loc = app.install_location.trim();
-    if !loc.is_empty() && std::path::Path::new(loc).is_dir() {
+    if !loc.is_empty() && Path::new(loc).is_dir() {
         command.current_dir(loc);
-    } else if std::path::Path::new(&cmd.program).is_absolute() {
-        if let Some(parent) = std::path::Path::new(&cmd.program).parent() {
-            if parent.is_dir() {
-                command.current_dir(parent);
-            }
+    } else if let Some(parent) = program.parent() {
+        if parent.is_dir() {
+            command.current_dir(parent);
         }
     }
 
@@ -753,6 +824,409 @@ fn collect_matching_dirs(
     }
 }
 
+// --- Orphaned leftover detection (system-wide) --------------------------------
+
+/// Which kind of orphan a detected leftover is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OrphanKind {
+    /// A registry uninstall entry whose program files no longer exist.
+    StaleEntry,
+    /// A program folder on disk that belongs to no installed app.
+    OrphanDir,
+}
+
+/// One orphan leftover found by the system-wide scan.
+#[derive(Debug, Clone)]
+pub struct OrphanItem {
+    pub kind: OrphanKind,
+    /// Display name: the app name (stale entry) or the folder name.
+    pub label: String,
+    /// Detail: the missing path (stale entry) or the full folder path.
+    pub detail: String,
+    /// `"HKLM\..."` / `"HKCU\..."` registry path of a stale entry.
+    pub reg_path: Option<String>,
+    /// Filesystem path of an orphan directory.
+    pub dir_path: Option<PathBuf>,
+}
+
+/// Aggregated outcome of an orphan cleanup run.
+#[derive(Debug, Clone, Default)]
+pub struct OrphanCleanSummary {
+    pub dirs_cleaned: usize,
+    pub dirs_failed: usize,
+    pub reg_cleaned: usize,
+    pub reg_failed: usize,
+    /// Restorable `.reg` backup written before registry keys were removed.
+    pub backup_path: Option<PathBuf>,
+}
+
+/// True when `path` is `parent` itself or sits inside it (string-wise,
+/// separator-aware, so `App` does not match `Apple`).
+fn path_within(path: &str, parent: &str) -> bool {
+    if path == parent {
+        return true;
+    }
+    if let Some(rest) = path.strip_prefix(parent) {
+        return rest.starts_with('\\') || rest.starts_with('/');
+    }
+    false
+}
+
+#[cfg(windows)]
+mod orphan {
+    use super::*;
+
+    /// Builds the `"HKLM\..."` / `"HKCU\..."` path of an app's uninstall key.
+    pub fn reg_path(app: &InstalledApp) -> Option<String> {
+        if app.reg_subkey.is_empty() {
+            return None;
+        }
+        let base = match app.scope {
+            AppScope::Machine32 => format!("HKLM\\WOW6432Node\\{}", UNINSTALL_SUBKEY),
+            AppScope::Machine64 => format!("HKLM\\{}", UNINSTALL_SUBKEY),
+            AppScope::User => format!("HKCU\\{}", UNINSTALL_SUBKEY),
+        };
+        Some(format!("{}\\{}", base, app.reg_subkey))
+    }
+
+    /// True when an entry's registered files are all missing: it has at
+    /// least one absolute path to check (install location or uninstaller)
+    /// and none of them exists any more.
+    pub fn entry_is_stale(app: &InstalledApp, exists: &dyn Fn(&Path) -> bool) -> bool {
+        let mut checked = false;
+        let loc = app.install_location.trim();
+        if !loc.is_empty() && Path::new(loc).is_absolute() {
+            checked = true;
+            if exists(Path::new(loc)) {
+                return false;
+            }
+        }
+        if let Some(cmd) = uninstall_command_for(app) {
+            let prog = cmd.program.trim_matches('"');
+            if Path::new(prog).is_absolute() {
+                checked = true;
+                if exists(Path::new(prog)) {
+                    return false;
+                }
+            }
+        }
+        checked
+    }
+
+    /// Folders that are never orphans: shared components and vendor
+    /// containers whose contents belong to many products.
+    pub const CONTAINER_DIRS: &[&str] = &[
+        "common files",
+        "internet explorer",
+        "modifiablewindowsapps",
+        "windowspowershell",
+        "windows mail",
+        "windows media player",
+        "windows nt",
+        "windowsapps",
+        "uninstall information",
+        "msbuild",
+        "reference assemblies",
+        "package cache",
+        "dotnet",
+        "microsoft",
+    ];
+
+    /// Lowercased alphanumeric-only form used for fuzzy folder/app matching.
+    fn normalize_name(s: &str) -> String {
+        s.chars()
+            .filter(|c| c.is_alphanumeric())
+            .collect::<String>()
+            .to_ascii_lowercase()
+    }
+
+    /// True when a top-level program folder plausibly belongs to one of the
+    /// installed apps (path containment in either direction, or a fuzzy name
+    /// match). Any ambiguity counts as "installed" — over-reporting an
+    /// orphan folder would risk deleting live data.
+    pub fn folder_matches_apps(dir: &Path, apps: &[InstalledApp]) -> bool {
+        let dir_norm = dir.to_string_lossy().to_ascii_lowercase();
+        let name_norm = normalize_name(
+            dir.file_name()
+                .map(|n| n.to_string_lossy())
+                .unwrap_or_default()
+                .as_ref(),
+        );
+        for app in apps {
+            let loc = app.install_location.trim();
+            if !loc.is_empty() {
+                let loc_norm = Path::new(loc).to_string_lossy().to_ascii_lowercase();
+                if path_within(&loc_norm, &dir_norm) || path_within(&dir_norm, &loc_norm) {
+                    return true;
+                }
+            }
+            let app_norm = normalize_name(&app.name);
+            if name_norm.len() >= 4
+                && app_norm.len() >= 4
+                && (app_norm == name_norm
+                    || app_norm.contains(&name_norm)
+                    || name_norm.contains(&app_norm))
+            {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// True when the folder looks like a program location: it contains (or
+    /// has a subfolder containing) at least one executable. Bounded depth.
+    pub fn folder_looks_like_program(dir: &Path) -> bool {
+        has_exe_within(dir, 2)
+    }
+
+    fn has_exe_within(dir: &Path, depth: usize) -> bool {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return false;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let Ok(ft) = entry.metadata() else { continue };
+            if ft.is_file() {
+                if path
+                    .extension()
+                    .map(|e| e.eq_ignore_ascii_case("exe"))
+                    .unwrap_or(false)
+                {
+                    return true;
+                }
+            } else if ft.is_dir() && depth > 0 {
+                // Never follow reparse points (junctions/symlinks).
+                let Ok(meta) = std::fs::symlink_metadata(&path) else {
+                    continue;
+                };
+                if meta.file_type().is_symlink() {
+                    continue;
+                }
+                if has_exe_within(&path, depth - 1) {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    /// Top-level program folders scanned for orphan directories.
+    pub fn scan_roots() -> Vec<PathBuf> {
+        let mut roots = Vec::new();
+        for var in ["ProgramFiles", "ProgramFiles(x86)"] {
+            if let Some(d) = std::env::var_os(var) {
+                let p = PathBuf::from(d);
+                if p.is_dir() {
+                    roots.push(p);
+                }
+            }
+        }
+        if let Some(local) = dirs::data_local_dir() {
+            let p = local.join("Programs");
+            if p.is_dir() {
+                roots.push(p);
+            }
+        }
+        roots
+    }
+}
+
+/// Scans the whole system for orphaned leftovers:
+///
+/// 1. **Stale uninstall entries** — registry entries whose registered files
+///    (install location / uninstaller) are all gone;
+/// 2. **Orphan program folders** — top-level folders under Program Files
+///    (both views) and `%LOCALAPPDATA%\Programs` that match no installed
+///    app, are not shared-component containers, and look like program
+///    locations (contain an executable).
+///
+/// Both results are heuristic and shown to the user for confirmation before
+/// anything is deleted.
+#[cfg(windows)]
+pub fn scan_orphans() -> Vec<OrphanItem> {
+    let apps = list_installed_apps();
+    let mut out: Vec<OrphanItem> = Vec::new();
+
+    // 1. Stale uninstall entries.
+    for app in &apps {
+        if !orphan::entry_is_stale(app, &|p: &Path| p.exists()) {
+            continue;
+        }
+        let Some(reg) = orphan::reg_path(app) else {
+            continue;
+        };
+        let detail = {
+            let loc = app.install_location.trim();
+            if !loc.is_empty() {
+                loc.to_string()
+            } else if let Some(cmd) = uninstall_command_for(app) {
+                cmd.program.clone()
+            } else {
+                String::new()
+            }
+        };
+        let label = if app.version.trim().is_empty() {
+            app.name.clone()
+        } else {
+            format!("{} {}", app.name, app.version)
+        };
+        out.push(OrphanItem {
+            kind: OrphanKind::StaleEntry,
+            label,
+            detail,
+            reg_path: Some(reg),
+            dir_path: None,
+        });
+    }
+
+    // 2. Orphan program folders.
+    for root in orphan::scan_roots() {
+        let Ok(entries) = std::fs::read_dir(&root) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let Ok(meta) = std::fs::symlink_metadata(&path) else {
+                continue;
+            };
+            if !meta.is_dir() || meta.file_type().is_symlink() {
+                continue;
+            }
+            let name = entry.file_name().to_string_lossy().to_string();
+            if orphan::CONTAINER_DIRS.contains(&name.to_ascii_lowercase().as_str()) {
+                continue;
+            }
+            if orphan::folder_matches_apps(&path, &apps) {
+                continue;
+            }
+            if !orphan::folder_looks_like_program(&path) {
+                continue;
+            }
+            out.push(OrphanItem {
+                kind: OrphanKind::OrphanDir,
+                label: name,
+                detail: path.to_string_lossy().to_string(),
+                reg_path: None,
+                dir_path: Some(path),
+            });
+        }
+    }
+
+    out.sort_by(|a, b| {
+        let ka = if a.kind == OrphanKind::StaleEntry { 0 } else { 1 };
+        let kb = if b.kind == OrphanKind::StaleEntry { 0 } else { 1 };
+        ka.cmp(&kb)
+            .then_with(|| a.label.to_ascii_lowercase().cmp(&b.label.to_ascii_lowercase()))
+    });
+    out
+}
+
+/// Non-Windows stub: no orphan detection possible.
+#[cfg(not(windows))]
+pub fn scan_orphans() -> Vec<OrphanItem> {
+    Vec::new()
+}
+
+/// Removes the selected orphan leftovers. Directories are deleted
+/// recursively — re-verifying they sit under a scanned root and are not
+/// protected — and stale registry entries are deleted only after a
+/// restorable `.reg` backup is written (same safety rule as the residual
+/// cleaner: never delete what cannot be restored).
+pub fn clean_orphans(items: &[OrphanItem]) -> OrphanCleanSummary {
+    let mut summary = OrphanCleanSummary::default();
+    if items.is_empty() {
+        return summary;
+    }
+
+    let roots = orphan_scan_roots();
+
+    // Registry keys first: one restorable backup covering all of them.
+    #[cfg(windows)]
+    let reg_paths: Vec<String> = items.iter().filter_map(|i| i.reg_path.clone()).collect();
+    #[cfg(windows)]
+    let backup_path = {
+        let refs: Vec<&String> = reg_paths.iter().collect();
+        write_residual_reg_backup(&refs)
+    };
+
+    for item in items {
+        let is_dir = item.dir_path.is_some();
+        let result = match (&item.dir_path, &item.reg_path) {
+            (Some(dir), None) => {
+                let dir_norm = dir.to_string_lossy().to_ascii_lowercase();
+                let protected = dir.parent().is_none()
+                    || dir.components().any(|c| match c {
+                        std::path::Component::Normal(n) => {
+                            n.to_string_lossy().eq_ignore_ascii_case("windows")
+                        }
+                        _ => false,
+                    })
+                    || !roots.iter().any(|r| {
+                        path_within(&dir_norm, &r.to_string_lossy().to_ascii_lowercase())
+                    });
+                if protected {
+                    Err("protected path".to_string())
+                } else {
+                    std::fs::remove_dir_all(dir).map(|_| ()).map_err(|e| e.to_string())
+                }
+            }
+            (None, Some(reg)) => {
+                #[cfg(windows)]
+                {
+                    if backup_path.is_none() {
+                        Err("registry backup unavailable".to_string())
+                    } else {
+                        crate::registry::delete_key_tree(reg)
+                            .map(|_| ())
+                            .map_err(|e| e.to_string())
+                    }
+                }
+                #[cfg(not(windows))]
+                {
+                    let _ = reg;
+                    Ok(())
+                }
+            }
+            _ => Err("unsupported item".to_string()),
+        };
+        match result {
+            Ok(()) => {
+                if is_dir {
+                    summary.dirs_cleaned += 1;
+                } else {
+                    summary.reg_cleaned += 1;
+                }
+            }
+            Err(_) => {
+                if is_dir {
+                    summary.dirs_failed += 1;
+                } else {
+                    summary.reg_failed += 1;
+                }
+            }
+        }
+    }
+
+    #[cfg(windows)]
+    {
+        summary.backup_path = backup_path;
+    }
+
+    summary
+}
+
+/// Scan roots for orphan directories (shared by scan and clean so cleanup
+/// can re-verify locations).
+#[cfg(windows)]
+fn orphan_scan_roots() -> Vec<PathBuf> {
+    orphan::scan_roots()
+}
+
+#[cfg(not(windows))]
+fn orphan_scan_roots() -> Vec<PathBuf> {
+    Vec::new()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -879,5 +1353,110 @@ mod tests {
         let cmd = uninstall_command_for(&app).unwrap();
         assert_eq!(cmd.program, r"C:\Apps\Foo\unins000.exe");
         assert_eq!(cmd.args, vec!["/VERYSILENT"]);
+    }
+
+    #[test]
+    fn resolves_program_in_extra_roots() {
+        let dir = std::env::temp_dir().join("wcleaner_test_resolve_roots");
+        std::fs::create_dir_all(&dir).unwrap();
+        let fake = dir.join("fakeunins.exe");
+        std::fs::write(&fake, b"").unwrap();
+        assert_eq!(
+            resolve_program("fakeunins.exe", &[dir.clone()]),
+            ResolvedProgram::Found(fake.clone())
+        );
+        // Padded/quoted forms resolve the same way.
+        assert_eq!(
+            resolve_program("  fakeunins.exe  ", &[dir.clone()]),
+            ResolvedProgram::Found(fake)
+        );
+        std::fs::remove_file(&dir.join("fakeunins.exe")).ok();
+        std::fs::remove_dir(&dir).ok();
+    }
+
+    #[test]
+    fn missing_program_is_reported_not_os_error() {
+        let r = resolve_program("definitely_missing_wcleaner.exe", &[]);
+        assert_eq!(
+            r,
+            ResolvedProgram::Missing("definitely_missing_wcleaner.exe".to_string())
+        );
+        let r = resolve_program(r"C:\Absolutely\Missing\unins000.exe", &[]);
+        assert!(matches!(r, ResolvedProgram::Missing(_)));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn orphan_reg_path_includes_wow_view() {
+        let mut app = InstalledApp::default();
+        app.reg_subkey = "Foo".to_string();
+        app.scope = AppScope::Machine64;
+        assert_eq!(
+            orphan::reg_path(&app).unwrap(),
+            format!("HKLM\\{}\\Foo", UNINSTALL_SUBKEY)
+        );
+        app.scope = AppScope::Machine32;
+        assert_eq!(
+            orphan::reg_path(&app).unwrap(),
+            format!("HKLM\\WOW6432Node\\{}\\Foo", UNINSTALL_SUBKEY)
+        );
+        app.scope = AppScope::User;
+        assert_eq!(
+            orphan::reg_path(&app).unwrap(),
+            format!("HKCU\\{}\\Foo", UNINSTALL_SUBKEY)
+        );
+        app.reg_subkey = String::new();
+        assert_eq!(orphan::reg_path(&app), None);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn stale_entry_needs_all_registered_paths_missing() {
+        let mut app = InstalledApp::default();
+        app.install_location = r"C:\nope\app".to_string();
+        app.uninstall_string = r#""C:\nope\app\unins.exe" /S"#.to_string();
+        assert!(orphan::entry_is_stale(&app, &|_| false));
+        // Uninstaller still present => not stale.
+        assert!(!orphan::entry_is_stale(&app, &|p| p.to_string_lossy().contains("unins")));
+        // Nothing absolute to check => never flagged.
+        let bare = InstalledApp {
+            uninstall_string: "unins.exe".to_string(),
+            ..Default::default()
+        };
+        assert!(!orphan::entry_is_stale(&bare, &|_| false));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn folder_matching_skips_installed_apps() {
+        let apps = vec![InstalledApp {
+            name: "Google Chrome".to_string(),
+            install_location: r"C:\Program Files\Google\Chrome".to_string(),
+            ..Default::default()
+        }];
+        // Vendor folder containing the app, and the app folder by name.
+        assert!(orphan::folder_matches_apps(
+            Path::new(r"C:\Program Files\Google"),
+            &apps
+        ));
+        assert!(orphan::folder_matches_apps(
+            Path::new(r"C:\Program Files\Chrome"),
+            &apps
+        ));
+        // Unrelated folder stays a candidate.
+        assert!(!orphan::folder_matches_apps(
+            Path::new(r"C:\Program Files\SomeOldApp"),
+            &apps
+        ));
+        // Prefix look-alikes do not count as containment.
+        let apps2 = vec![InstalledApp {
+            name: "App".to_string(),
+            install_location: r"C:\Program Files\Apple".to_string(),
+            ..Default::default()
+        }];
+        assert!(!orphan::folder_matches_apps(
+            Path::new(r"C:\Program Files\App"),
+            &apps2
+        ));
     }
 }

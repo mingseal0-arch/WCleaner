@@ -34,8 +34,9 @@ use wcleaner_core::reg_cleaner::{
 };
 use wcleaner_core::scanner::CleaningService;
 use wcleaner_core::uninstall::{
-    clean_residuals, launch_uninstaller, list_installed_apps, scan_residuals, InstalledApp,
-    ResidualCleanupItem, ResidualKind,
+    clean_orphans, clean_residuals, launch_uninstaller, list_installed_apps, scan_orphans,
+    scan_residuals, InstalledApp, OrphanCleanSummary, OrphanItem, OrphanKind, ResidualCleanupItem,
+    ResidualKind,
 };
 use wcleaner_core::settings::{AppSettings, ThemeMode};
 use wcleaner_core::tweaks::{localize_tweak_category, TweakDatabase, TweakState};
@@ -85,6 +86,14 @@ enum UninstallFilter {
 #[derive(Debug, Clone)]
 struct ResidualScan {
     items: Vec<ResidualCleanupItem>,
+    /// Indices into `items` that are checked for cleanup.
+    selected: HashSet<usize>,
+}
+
+/// Orphan leftovers from the system-wide scan, awaiting confirmation.
+#[derive(Debug, Clone)]
+struct OrphanScanState {
+    items: Vec<OrphanItem>,
     /// Indices into `items` that are checked for cleanup.
     selected: HashSet<usize>,
 }
@@ -162,6 +171,8 @@ enum WorkerEvent {
         residuals: Vec<ResidualCleanupItem>,
     },
     ResidualsCleaned { cleaned: usize, failed: usize },
+    OrphansScanned(Vec<OrphanItem>),
+    OrphansCleaned(OrphanCleanSummary),
     AiCacheCleaned {
         summary: DeleteSummary,
         cleaned_ids: Vec<String>,
@@ -225,6 +236,8 @@ struct WCleanerApp {
     uninstall_loaded: bool,
     /// Leftovers found after uninstalling, shown in the residual cleanup modal.
     residual_scan: Option<ResidualScan>,
+    /// Orphan leftovers from the system-wide scan, shown in their own modal.
+    orphan_scan: Option<OrphanScanState>,
 
     // Registry Cleaner state
     reg_filter: RegFilter,
@@ -323,6 +336,7 @@ impl WCleanerApp {
             uninstall_selected: HashSet::new(),
             uninstall_loaded: false,
             residual_scan: None,
+            orphan_scan: None,
             reg_filter: RegFilter::All,
             reg_issues: Vec::new(),
             reg_selected: HashSet::new(),
@@ -843,6 +857,49 @@ impl WCleanerApp {
                 cleaned: summary.cleaned,
                 failed: summary.failed,
             });
+            ctx.request_repaint();
+        });
+    }
+
+    /// Runs the system-wide orphan scan (stale uninstall entries + orphan
+    /// program folders) on a worker thread.
+    fn start_orphan_scan(&mut self) {
+        self.busy = true;
+        self.toast = None;
+        let (tx, rx) = mpsc::channel();
+        let ctx = self.egui_ctx.clone();
+        self.rx = Some(rx);
+        std::thread::spawn(move || {
+            let items = scan_orphans();
+            let _ = tx.send(WorkerEvent::OrphansScanned(items));
+            ctx.request_repaint();
+        });
+    }
+
+    /// Deletes the checked orphan leftovers from the orphan modal.
+    fn start_clean_orphans(&mut self) {
+        let scan = match self.orphan_scan.take() {
+            Some(s) => s,
+            None => return,
+        };
+        let OrphanScanState { items, selected } = scan;
+        let picked: Vec<OrphanItem> = items
+            .into_iter()
+            .enumerate()
+            .filter(|(i, _)| selected.contains(i))
+            .map(|(_, item)| item)
+            .collect();
+        if picked.is_empty() {
+            return;
+        }
+        self.busy = true;
+        self.toast = None;
+        let (tx, rx) = mpsc::channel();
+        let ctx = self.egui_ctx.clone();
+        self.rx = Some(rx);
+        std::thread::spawn(move || {
+            let summary = clean_orphans(&picked);
+            let _ = tx.send(WorkerEvent::OrphansCleaned(summary));
             ctx.request_repaint();
         });
     }
@@ -1413,6 +1470,52 @@ impl WCleanerApp {
                 }
                 WorkerEvent::UninstallWatched { .. } => {
                     // Routed through the dedicated watch channel; ignore here.
+                }
+                WorkerEvent::OrphansScanned(items) => {
+                    self.busy = false;
+                    let s = strings(self.settings.language);
+                    if items.is_empty() {
+                        self.toast = Some((s.orphan_none.to_string(), ToastKind::Success));
+                    } else {
+                        let stale = items
+                            .iter()
+                            .filter(|i| i.kind == OrphanKind::StaleEntry)
+                            .count();
+                        let dirs = items.len() - stale;
+                        self.toast = Some((
+                            fill(
+                                s.orphan_loaded,
+                                &[&stale.to_string(), &dirs.to_string()],
+                            ),
+                            ToastKind::Info,
+                        ));
+                        // Stale entries are definitely gone -> pre-checked;
+                        // heuristic folder matches stay unchecked by default.
+                        let selected: HashSet<usize> = items
+                            .iter()
+                            .enumerate()
+                            .filter(|(_, i)| i.kind == OrphanKind::StaleEntry)
+                            .map(|(idx, _)| idx)
+                            .collect();
+                        self.orphan_scan = Some(OrphanScanState { items, selected });
+                    }
+                }
+                WorkerEvent::OrphansCleaned(summary) => {
+                    self.busy = false;
+                    let s = strings(self.settings.language);
+                    let bad = summary.dirs_failed + summary.reg_failed;
+                    self.toast = Some((
+                        fill(
+                            s.orphan_clean_done,
+                            &[
+                                &summary.dirs_cleaned.to_string(),
+                                &summary.dirs_failed.to_string(),
+                                &summary.reg_cleaned.to_string(),
+                                &summary.reg_failed.to_string(),
+                            ],
+                        ),
+                        if bad > 0 { ToastKind::Warning } else { ToastKind::Success },
+                    ));
                 }
                 WorkerEvent::AiCacheCleaned {
                     summary,
@@ -3095,6 +3198,11 @@ impl WCleanerApp {
                             self.scan_residuals_for(picked);
                         }
                     }
+                    if compact_pill_button(ui, pal, s.orphan_scan_btn, false).clicked()
+                        && !self.busy
+                    {
+                        self.start_orphan_scan();
+                    }
                 });
             });
         draw_hairline(ui, pal);
@@ -4389,6 +4497,125 @@ impl WCleanerApp {
         }
     }
 
+    // --- Orphan Scan Modal (system-wide leftover detection) -------------------
+
+    fn render_orphan_modal(&mut self, ctx: &egui::Context, pal: Palette) {
+        let Some(scan) = self.orphan_scan.as_mut() else {
+            return;
+        };
+        let s = strings(self.settings.language);
+
+        let mut open = true;
+        let mut close = false;
+        let mut clean = false;
+
+        egui::Window::new(s.orphan_modal_title)
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+            .show(ctx, |ui| {
+                ui.set_min_width(520.0);
+                ui.add(
+                    egui::Label::new(
+                        egui::RichText::new(s.orphan_modal_note).color(pal.text_secondary),
+                    )
+                    .wrap(),
+                );
+                ui.add_space(8.0);
+                egui::ScrollArea::vertical()
+                    .max_height(340.0)
+                    .show(ui, |ui| {
+                        let stale_count = scan
+                            .items
+                            .iter()
+                            .filter(|i| i.kind == OrphanKind::StaleEntry)
+                            .count();
+                        let dir_count = scan.items.len() - stale_count;
+
+                        if stale_count > 0 {
+                            ui.add_space(2.0);
+                            ui.label(
+                                egui::RichText::new(fill(
+                                    s.orphan_section_stale,
+                                    &[&stale_count.to_string()],
+                                ))
+                                .size(13.0)
+                                .strong(),
+                            );
+                        }
+                        for (i, item) in scan.items.iter().enumerate() {
+                            if item.kind != OrphanKind::StaleEntry {
+                                continue;
+                            }
+                            let mut checked = scan.selected.contains(&i);
+                            let row = format!(
+                                "{}  ·  {} ({})",
+                                item.label,
+                                truncate_middle(&item.detail, 56),
+                                s.orphan_missing_note
+                            );
+                            if vector_checkbox_row(ui, pal, &mut checked, &row) {
+                                if checked {
+                                    scan.selected.insert(i);
+                                } else {
+                                    scan.selected.remove(&i);
+                                }
+                            }
+                        }
+
+                        if dir_count > 0 {
+                            ui.add_space(8.0);
+                            ui.label(
+                                egui::RichText::new(fill(
+                                    s.orphan_section_dirs,
+                                    &[&dir_count.to_string()],
+                                ))
+                                .size(13.0)
+                                .strong(),
+                            );
+                        }
+                        for (i, item) in scan.items.iter().enumerate() {
+                            if item.kind != OrphanKind::OrphanDir {
+                                continue;
+                            }
+                            let mut checked = scan.selected.contains(&i);
+                            let row = truncate_middle(&item.detail, 64);
+                            if vector_checkbox_row(ui, pal, &mut checked, &row) {
+                                if checked {
+                                    scan.selected.insert(i);
+                                } else {
+                                    scan.selected.remove(&i);
+                                }
+                            }
+                        }
+                    });
+                ui.add_space(12.0);
+                ui.horizontal(|ui| {
+                    if primary_cta_button(
+                        ui,
+                        pal,
+                        Some(VecIcon::Trash),
+                        s.orphan_clean_btn,
+                        !scan.selected.is_empty(),
+                    )
+                    .clicked()
+                    {
+                        clean = true;
+                    }
+                    if compact_pill_button(ui, pal, s.orphan_close_btn, false).clicked() {
+                        close = true;
+                    }
+                });
+            });
+
+        if clean {
+            self.start_clean_orphans();
+        } else if !open || close {
+            self.orphan_scan = None;
+        }
+    }
+
     fn render_confirm_modal(&mut self, ctx: &egui::Context, pal: Palette) {
         let Some(action) = self.confirm_modal.clone() else {
             return;
@@ -4824,6 +5051,7 @@ impl eframe::App for WCleanerApp {
 
         self.render_confirm_modal(ctx, pal);
         self.render_residual_modal(ctx, pal);
+        self.render_orphan_modal(ctx, pal);
 
         if let Some((title, src)) = self.source_modal.clone() {
             let mut open = true;
