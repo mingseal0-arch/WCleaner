@@ -10,6 +10,7 @@ use wcleaner_core::parser::Winapp2Parser;
 use wcleaner_core::scanner::CleaningService;
 use wcleaner_core::settings::AppSettings;
 use wcleaner_core::tweaks::{localize_tweak_category, TweakDatabase, TweakState};
+use wcleaner_core::uninstall::{launch_uninstaller, list_installed_apps};
 use wcleaner_core::{
     custom_rules_dir, resolve_data_file, EMBEDDED_WINAPP2_INI, EMBEDDED_WINAPP_CN_INI,
 };
@@ -63,6 +64,26 @@ enum Commands {
         apply: Option<String>,
         #[arg(long)]
         reset: Option<String>,
+    },
+    /// 列出本机已安装的软件
+    Apps {
+        /// 按名称/发布者/版本模糊匹配
+        #[arg(short, long)]
+        filter: Option<String>,
+        /// 仅显示系统更新条目
+        #[arg(long)]
+        updates: bool,
+        /// 以 JSON 格式输出结果
+        #[arg(long)]
+        json: bool,
+    },
+    /// 启动指定软件的卸载向导
+    Uninstall {
+        /// 软件名称（模糊匹配）
+        name: String,
+        /// 跳过确认询问
+        #[arg(long)]
+        yes: bool,
     },
 }
 
@@ -340,6 +361,124 @@ fn main() -> Result<()> {
                     let cat = localize_tweak_category(&rule.category, lang);
                     println!("[{}] [{}] {}", state, cat, db.display_name(rule, lang));
                 }
+            }
+        }
+        Commands::Apps { filter, updates, json } => {
+            let q = filter.map(|s| s.to_lowercase());
+            let mut apps = list_installed_apps();
+            apps.retain(|a| {
+                if updates != a.is_update {
+                    return false;
+                }
+                match &q {
+                    Some(q) => {
+                        a.name.to_lowercase().contains(q)
+                            || a.publisher.to_lowercase().contains(q)
+                            || a.version.to_lowercase().contains(q)
+                    }
+                    None => true,
+                }
+            });
+            apps.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+
+            if json {
+                println!("{}", serde_json::to_string_pretty(&apps)?);
+                return Ok(());
+            }
+
+            for a in &apps {
+                let size = match a.reported_size() {
+                    Some(b) => format_bytes(b),
+                    None => "—".to_string(),
+                };
+                let uninstallable = if a.has_uninstall_command() { "" } else { " (no uninstaller)" };
+                println!(
+                    "[{}] {} {} — {}{}  ({})",
+                    a.scope.badge(),
+                    a.name,
+                    a.version,
+                    size,
+                    uninstallable,
+                    if a.publisher.is_empty() { "unknown".to_string() } else { a.publisher.clone() }
+                );
+            }
+            if lang == Lang::ZhCn {
+                println!("共 {} 个已安装软件。", apps.len());
+            } else {
+                println!("{} installed apps.", apps.len());
+            }
+        }
+        Commands::Uninstall { name, yes } => {
+            let q = name.to_lowercase();
+            let apps = list_installed_apps();
+            let matches: Vec<_> = apps
+                .iter()
+                .filter(|a| a.name.to_lowercase().contains(&q))
+                .collect();
+
+            if matches.is_empty() {
+                if lang == Lang::ZhCn {
+                    println!("未找到名称匹配「{}」的已安装软件。", name);
+                } else {
+                    println!("No installed app matches '{}'.", name);
+                }
+                return Ok(());
+            }
+            if matches.len() > 1 {
+                if lang == Lang::ZhCn {
+                    println!("匹配到多个软件，请使用更精确的名称：");
+                } else {
+                    println!("Multiple matches, please use a more specific name:");
+                }
+                for a in &matches {
+                    println!("  - {} {} ({})", a.name, a.version, a.scope.badge());
+                }
+                return Ok(());
+            }
+
+            let app = matches[0];
+            if !app.has_uninstall_command() {
+                if lang == Lang::ZhCn {
+                    println!("「{}」没有可用的卸载命令。", app.name);
+                } else {
+                    println!("'{}' has no uninstall command.", app.name);
+                }
+                return Ok(());
+            }
+
+            if lang == Lang::ZhCn {
+                println!("即将启动卸载向导：{} {} ({})", app.name, app.version, app.scope.badge());
+            } else {
+                println!("About to launch uninstaller: {} {} ({})", app.name, app.version, app.scope.badge());
+            }
+            if lang == Lang::ZhCn {
+                println!("命令：{}", app.effective_uninstall_string());
+            } else {
+                println!("Command: {}", app.effective_uninstall_string());
+            }
+
+            if !yes {
+                use std::io::Write;
+                print!("[y/N] ");
+                std::io::stdout().flush()?;
+                let mut input = String::new();
+                std::io::stdin().read_line(&mut input)?;
+                let ans = input.trim().to_ascii_lowercase();
+                if ans != "y" && ans != "yes" {
+                    if lang == Lang::ZhCn {
+                        println!("已取消。");
+                    } else {
+                        println!("Cancelled.");
+                    }
+                    return Ok(());
+                }
+            }
+
+            launch_uninstaller(app).map_err(|e| anyhow::anyhow!(e))?;
+            if lang == Lang::ZhCn {
+                println!("已启动卸载程序，请按其向导完成卸载。");
+            } else {
+                println!("Uninstaller launched; follow its prompts to finish.");
             }
         }
     }

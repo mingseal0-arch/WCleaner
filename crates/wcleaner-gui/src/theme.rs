@@ -240,11 +240,11 @@ pub enum VecIcon {
     Sort,
     Shield,
     Layers,
-    Spark,
     Wrench,
     Moon,
     Sun,
     Trash,
+    AppRemove,
     Folder,
     Back,
     Ban,
@@ -348,19 +348,6 @@ pub fn draw_vec_icon(painter: &egui::Painter, rect: Rect, icon: VecIcon, color: 
                 st,
             );
         }
-        VecIcon::Spark => {
-            let pts = vec![
-                c + Vec2::new(0.0, -r * 0.98),
-                c + Vec2::new(r * 0.26, -r * 0.26),
-                c + Vec2::new(r * 0.98, 0.0),
-                c + Vec2::new(r * 0.26, r * 0.26),
-                c + Vec2::new(0.0, r * 0.98),
-                c + Vec2::new(-r * 0.26, r * 0.26),
-                c + Vec2::new(-r * 0.98, 0.0),
-                c + Vec2::new(-r * 0.26, -r * 0.26),
-            ];
-            painter.add(egui::Shape::closed_line(pts, st));
-        }
         VecIcon::Wrench => {
             painter.line_segment(
                 [c + Vec2::new(-r * 0.72, r * 0.72), c + Vec2::new(r * 0.38, -r * 0.38)],
@@ -392,6 +379,17 @@ pub fn draw_vec_icon(painter: &egui::Painter, rect: Rect, icon: VecIcon, color: 
             painter.rect_stroke(
                 Rect::from_center_size(c + Vec2::new(0.0, r * 0.16), Vec2::new(r * 1.15, r * 1.28)),
                 Rounding::same(2.0),
+                st,
+            );
+        }
+        VecIcon::AppRemove => {
+            painter.rect_stroke(
+                Rect::from_center_size(c, Vec2::new(r * 1.6, r * 1.45)),
+                Rounding::same(2.5),
+                st,
+            );
+            painter.line_segment(
+                [c + Vec2::new(-r * 0.42, 0.0), c + Vec2::new(r * 0.42, 0.0)],
                 st,
             );
         }

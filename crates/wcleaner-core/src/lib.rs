@@ -13,6 +13,7 @@ pub mod registry;
 pub mod scanner;
 pub mod settings;
 pub mod tweaks;
+pub mod uninstall;
 
 use std::path::{Path, PathBuf};
 

@@ -1,0 +1,441 @@
+//! Installed-software enumeration & uninstaller launching.
+//!
+//! Reads the standard Windows "Add/Remove Programs" registry locations and
+//! resolves/launches each app's uninstall command. Registry access is
+//! Windows-only; on other platforms the enumeration simply returns an empty
+//! list so the crate stays buildable everywhere.
+
+use crate::path_expander::PathExpander;
+use serde::{Deserialize, Serialize};
+
+/// Where an installed app was registered.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum AppScope {
+    /// 64-bit machine-wide install (HKLM native view)
+    #[default]
+    Machine64,
+    /// 32-bit machine-wide install (HKLM WOW6432Node view)
+    Machine32,
+    /// Per-user install (HKCU)
+    User,
+}
+
+impl AppScope {
+    /// Short neutral badge shown in the UI (`x64` / `x86` need no translation).
+    pub fn badge(self) -> &'static str {
+        match self {
+            Self::Machine64 => "x64",
+            Self::Machine32 => "x86",
+            Self::User => "CU",
+        }
+    }
+}
+
+/// One entry of the installed-programs list.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InstalledApp {
+    /// Stable unique id (scope + registry subkey name).
+    pub id: String,
+    pub name: String,
+    pub version: String,
+    pub publisher: String,
+    /// Normalized `yyyy-MM-dd` when the registry carried a valid date, else raw/empty.
+    pub install_date: String,
+    pub install_location: String,
+    pub uninstall_string: String,
+    pub quiet_uninstall_string: String,
+    /// Reported size in bytes (0 when the registry does not report one).
+    pub size_bytes: u64,
+    /// Installed via Windows Installer (MSI).
+    pub is_msi: bool,
+    /// Windows update / hotfix rather than a regular application.
+    pub is_update: bool,
+    pub scope: AppScope,
+}
+
+impl InstalledApp {
+    /// True when any uninstall command is available.
+    pub fn has_uninstall_command(&self) -> bool {
+        !self.effective_uninstall_string().is_empty()
+    }
+
+    /// Prefers the interactive `UninstallString`; falls back to the quiet one
+    /// (the GUI always confirms before launching).
+    pub fn effective_uninstall_string(&self) -> &str {
+        let interactive = self.uninstall_string.trim();
+        if !interactive.is_empty() {
+            return interactive;
+        }
+        self.quiet_uninstall_string.trim()
+    }
+
+    pub fn reported_size(&self) -> Option<u64> {
+        if self.size_bytes > 0 {
+            Some(self.size_bytes)
+        } else {
+            None
+        }
+    }
+}
+
+/// A resolved, ready-to-spawn uninstall command.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UninstallCommand {
+    pub program: String,
+    pub args: Vec<String>,
+    /// The original (variable-expanded) command line, for display/confirmation.
+    pub display: String,
+}
+
+const UNINSTALL_SUBKEY: &str = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall";
+
+/// Lists installed applications from the registry uninstall keys.
+///
+/// Scans the 64-bit and 32-bit machine stores plus the current-user store,
+/// skips hidden system components and de-duplicates entries that share the
+/// same name + version (common for apps registered in both HKLM views).
+#[cfg(windows)]
+pub fn list_installed_apps() -> Vec<InstalledApp> {
+    use winreg::enums::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, KEY_WOW64_32KEY, KEY_WOW64_64KEY};
+    use winreg::RegKey;
+
+    let mut apps: Vec<InstalledApp> = Vec::new();
+    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+
+    let kf64 = KEY_READ | KEY_WOW64_64KEY;
+    let kf32 = KEY_READ | KEY_WOW64_32KEY;
+    let sources = vec![
+        (HKEY_LOCAL_MACHINE, kf64, AppScope::Machine64),
+        (HKEY_LOCAL_MACHINE, kf32, AppScope::Machine32),
+        (HKEY_CURRENT_USER, KEY_READ, AppScope::User),
+    ];
+
+    for (root, flags, scope) in sources {
+        let root_key = RegKey::predef(root);
+        let Ok(base) = root_key.open_subkey_with_flags(UNINSTALL_SUBKEY, flags) else {
+            continue;
+        };
+        for sub_name in base.enum_keys().flatten() {
+            let Ok(key) = base.open_subkey_with_flags(&sub_name, flags) else {
+                continue;
+            };
+
+            let name = read_reg_string(&key, "DisplayName");
+            if name.trim().is_empty() {
+                continue;
+            }
+            // SystemComponent = 1 hides the entry from Programs & Features.
+            if read_reg_dword(&key, "SystemComponent").unwrap_or(0) == 1 {
+                continue;
+            }
+
+            let version = read_reg_string(&key, "DisplayVersion");
+            let dedup_key = format!("{}|{}", name.trim().to_ascii_lowercase(), version.to_ascii_lowercase());
+            if !seen.insert(dedup_key) {
+                continue;
+            }
+
+            let estimated_kb = read_reg_dword(&key, "EstimatedSize").unwrap_or(0);
+            let is_msi = read_reg_dword(&key, "WindowsInstaller").unwrap_or(0) == 1;
+            let release_type = read_reg_string(&key, "ReleaseType");
+            let raw_date = read_reg_string(&key, "InstallDate");
+
+            apps.push(InstalledApp {
+                id: format!("{}\\{}", scope.badge(), sub_name),
+                name: name.trim().to_string(),
+                version: version.trim().to_string(),
+                publisher: read_reg_string(&key, "Publisher").trim().to_string(),
+                install_date: normalize_install_date(&raw_date),
+                install_location: read_reg_string(&key, "InstallLocation").trim().to_string(),
+                uninstall_string: read_reg_string(&key, "UninstallString"),
+                quiet_uninstall_string: read_reg_string(&key, "QuietUninstallString"),
+                size_bytes: u64::from(estimated_kb).saturating_mul(1024),
+                is_msi,
+                is_update: is_update_entry(&name, &release_type),
+                scope,
+            });
+        }
+    }
+
+    apps.sort_by(|a, b| {
+        a.name
+            .to_ascii_lowercase()
+            .cmp(&b.name.to_ascii_lowercase())
+            .then_with(|| a.version.cmp(&b.version))
+    });
+    apps
+}
+
+/// Non-Windows stub: no installed-software information available.
+#[cfg(not(windows))]
+pub fn list_installed_apps() -> Vec<InstalledApp> {
+    Vec::new()
+}
+
+#[cfg(windows)]
+fn read_reg_string(key: &winreg::RegKey, name: &str) -> String {
+    use winreg::enums::RegType;
+    match key.get_raw_value(name) {
+        Ok(val) if matches!(val.vtype, RegType::REG_SZ | RegType::REG_EXPAND_SZ) => {
+            decode_utf16(&val.bytes)
+        }
+        _ => String::new(),
+    }
+}
+
+#[cfg(windows)]
+fn read_reg_dword(key: &winreg::RegKey, name: &str) -> Option<u32> {
+    key.get_value::<u32, _>(name).ok()
+}
+
+#[cfg(windows)]
+fn decode_utf16(bytes: &[u8]) -> String {
+    let units: Vec<u16> = bytes
+        .chunks_exact(2)
+        .map(|c| u16::from_le_bytes([c[0], c[1]]))
+        .collect();
+    String::from_utf16_lossy(&units)
+        .trim_end_matches('\0')
+        .to_string()
+}
+
+// --- Pure helpers (unit-tested, platform independent) ------------------------
+
+/// `20240115` -> `2024-01-15`; anything else is returned unchanged.
+pub fn normalize_install_date(raw: &str) -> String {
+    let raw = raw.trim();
+    let bytes = raw.as_bytes();
+    if bytes.len() == 8 && bytes.iter().all(|b| b.is_ascii_digit()) {
+        format!("{}-{}-{}", &raw[0..4], &raw[4..6], &raw[6..8])
+    } else {
+        raw.to_string()
+    }
+}
+
+/// Heuristic: registry `ReleaseType` (Update/Hotfix/...) or update-style names.
+pub fn is_update_entry(name: &str, release_type: &str) -> bool {
+    let rt = release_type.trim().to_ascii_lowercase();
+    if rt.starts_with("update") || rt.starts_with("hotfix") || rt == "security update" {
+        return true;
+    }
+    let n = name.trim().to_ascii_lowercase();
+    n.starts_with("update for ") || n.starts_with("security update") || n.starts_with("kb")
+}
+
+/// Splits a Windows command line into (program, remainder) with quote support.
+fn split_program_and_args(cmd: &str) -> (String, String) {
+    let c = cmd.trim();
+    if let Some(rest) = c.strip_prefix('"') {
+        if let Some(end) = rest.find('"') {
+            return (c[1..1 + end].to_string(), rest[end + 1..].trim().to_string());
+        }
+        return (c[1..].to_string(), String::new());
+    }
+    match c.find(char::is_whitespace) {
+        Some(i) => (c[..i].to_string(), c[i..].trim().to_string()),
+        None => (c.to_string(), String::new()),
+    }
+}
+
+/// Extracts the first `{GUID}` product code from an msiexec command line.
+fn extract_product_code(cmd: &str) -> Option<String> {
+    let start = cmd.find('{')?;
+    let end = cmd[start..].find('}')? + start;
+    let code = &cmd[start..=end];
+    if code.len() >= 38 {
+        Some(code.to_string())
+    } else {
+        None
+    }
+}
+
+/// Resolves a (variable-expanded) uninstall command line into a spawnable
+/// command. Handles MSI `/I{GUID}` -> `/X{GUID}` normalization and batch
+/// wrappers that need `cmd /C`.
+pub fn resolve_uninstall_command(is_msi: bool, expanded_cmd: &str) -> Option<UninstallCommand> {
+    let cmd = expanded_cmd.trim();
+    if cmd.is_empty() {
+        return None;
+    }
+
+    // MSI products: always launch `msiexec /X{GUID}` (uninstall mode), even if
+    // the registry stored the install-mode `/I{GUID}` form.
+    if is_msi || cmd.to_ascii_lowercase().contains("msiexec") {
+        if let Some(code) = extract_product_code(cmd) {
+            return Some(UninstallCommand {
+                program: "msiexec.exe".to_string(),
+                args: vec![format!("/X{}", code)],
+                display: cmd.to_string(),
+            });
+        }
+    }
+
+    let (program, rest) = split_program_and_args(cmd);
+    if program.is_empty() {
+        return None;
+    }
+
+    let lower = program.to_ascii_lowercase();
+    if lower.ends_with(".bat") || lower.ends_with(".cmd") {
+        return Some(UninstallCommand {
+            program: "cmd.exe".to_string(),
+            args: vec!["/C".to_string(), cmd.to_string()],
+            display: cmd.to_string(),
+        });
+    }
+
+    let mut args: Vec<String> = if rest.is_empty() {
+        Vec::new()
+    } else {
+        rest.split_whitespace().map(|s| s.to_string()).collect()
+    };
+    // Normalize a bare msiexec `/I{GUID}` argument even without the flag.
+    for a in args.iter_mut() {
+        let al = a.to_ascii_lowercase();
+        if al.starts_with("/i{") || al.starts_with("-i{") {
+            let mut replaced = a.clone();
+            replaced.replace_range(1..2, "X");
+            *a = replaced;
+        }
+    }
+
+    Some(UninstallCommand {
+        program,
+        args,
+        display: cmd.to_string(),
+    })
+}
+
+/// Resolves the uninstall command for an app, expanding `%VAR%` tokens first.
+pub fn uninstall_command_for(app: &InstalledApp) -> Option<UninstallCommand> {
+    let raw = app.effective_uninstall_string();
+    if raw.is_empty() {
+        return None;
+    }
+    let expander = PathExpander::new();
+    let expanded = expander.expand_variables(raw);
+    resolve_uninstall_command(app.is_msi, &expanded)
+}
+
+/// Launches the app's uninstaller (returns immediately; the uninstaller runs
+/// in its own process/window). `Err` carries a human-readable reason.
+pub fn launch_uninstaller(app: &InstalledApp) -> Result<(), String> {
+    let raw = app.effective_uninstall_string();
+    if raw.is_empty() {
+        return Err("no uninstall command".to_string());
+    }
+    let expander = PathExpander::new();
+    let expanded = expander.expand_variables(raw);
+    let cmd = resolve_uninstall_command(app.is_msi, &expanded)
+        .ok_or_else(|| "unparseable uninstall command".to_string())?;
+
+    let mut command = std::process::Command::new(&cmd.program);
+    command.args(&cmd.args);
+
+    // Prefer a sensible working directory: the registered install location,
+    // else the uninstaller's own folder (helps uninstallers using relative paths).
+    let loc = app.install_location.trim();
+    if !loc.is_empty() && std::path::Path::new(loc).is_dir() {
+        command.current_dir(loc);
+    } else if std::path::Path::new(&cmd.program).is_absolute() {
+        if let Some(parent) = std::path::Path::new(&cmd.program).parent() {
+            if parent.is_dir() {
+                command.current_dir(parent);
+            }
+        }
+    }
+
+    command.spawn().map(|_| ()).map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn normalizes_install_date() {
+        assert_eq!(normalize_install_date("20240115"), "2024-01-15");
+        assert_eq!(normalize_install_date(" 20241231 "), "2024-12-31");
+        assert_eq!(normalize_install_date("unknown"), "unknown");
+        assert_eq!(normalize_install_date(""), "");
+    }
+
+    #[test]
+    fn detects_update_entries() {
+        assert!(is_update_entry("Anything", "Update"));
+        assert!(is_update_entry("Anything", "Hotfix"));
+        assert!(is_update_entry("Update for Microsoft .NET", ""));
+        assert!(is_update_entry("Security Update for Windows", ""));
+        assert!(!is_update_entry("Google Chrome", ""));
+        assert!(!is_update_entry("Visual Studio Code", "System"));
+    }
+
+    #[test]
+    fn splits_quoted_program() {
+        let (p, a) = split_program_and_args(r#""C:\Program Files\App\unins.exe" /S"#);
+        assert_eq!(p, r"C:\Program Files\App\unins.exe");
+        assert_eq!(a, "/S");
+    }
+
+    #[test]
+    fn splits_bare_program() {
+        let (p, a) = split_program_and_args("MsiExec.exe /I{GUID}");
+        assert_eq!(p, "MsiExec.exe");
+        assert_eq!(a, "/I{GUID}");
+    }
+
+    #[test]
+    fn extracts_product_code() {
+        let code = extract_product_code("MsiExec.exe /I{12345678-1234-1234-1234-123456789ABC}");
+        assert_eq!(code.unwrap(), "{12345678-1234-1234-1234-123456789ABC}");
+        assert_eq!(extract_product_code("unins.exe"), None);
+    }
+
+    #[test]
+    fn msi_install_mode_becomes_uninstall() {
+        let cmd = resolve_uninstall_command(true, "MsiExec.exe /I{12345678-1234-1234-1234-123456789ABC} /QB").unwrap();
+        assert_eq!(cmd.program, "msiexec.exe");
+        assert_eq!(cmd.args, vec!["/X{12345678-1234-1234-1234-123456789ABC}"]);
+    }
+
+    #[test]
+    fn bare_msiexec_i_argument_is_normalized() {
+        let cmd =
+            resolve_uninstall_command(false, "MsiExec.exe /I{12345678-1234-1234-1234-123456789ABC}")
+                .unwrap();
+        assert_eq!(cmd.program, "msiexec.exe");
+        assert_eq!(cmd.args, vec!["/X{12345678-1234-1234-1234-123456789ABC}"]);
+    }
+
+    #[test]
+    fn batch_wrappers_use_cmd_c() {
+        let cmd = resolve_uninstall_command(false, r#""C:\tools\remove.bat" --force"#).unwrap();
+        assert_eq!(cmd.program, "cmd.exe");
+        assert_eq!(cmd.args[0], "/C");
+        assert!(cmd.args[1].contains("remove.bat"));
+    }
+
+    #[test]
+    fn effective_string_prefers_interactive() {
+        let mut app = InstalledApp::default();
+        app.uninstall_string = "  ".into();
+        app.quiet_uninstall_string = "app.exe /S".into();
+        assert_eq!(app.effective_uninstall_string(), "app.exe /S");
+        app.uninstall_string = "app.exe".into();
+        assert_eq!(app.effective_uninstall_string(), "app.exe");
+        app.uninstall_string = String::new();
+        app.quiet_uninstall_string = String::new();
+        assert!(!app.has_uninstall_command());
+    }
+
+    #[test]
+    fn resolves_without_expansion_needed() {
+        let app = InstalledApp {
+            uninstall_string: r#""C:\Apps\Foo\unins000.exe" /VERYSILENT"#.into(),
+            ..Default::default()
+        };
+        let cmd = uninstall_command_for(&app).unwrap();
+        assert_eq!(cmd.program, r"C:\Apps\Foo\unins000.exe");
+        assert_eq!(cmd.args, vec!["/VERYSILENT"]);
+    }
+}

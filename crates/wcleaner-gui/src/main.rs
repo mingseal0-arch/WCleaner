@@ -33,6 +33,7 @@ use wcleaner_core::reg_cleaner::{
     clean_registry_issues, scan_registry_issues, RegCleanSummary, RegIssue, RegIssueKind,
 };
 use wcleaner_core::scanner::CleaningService;
+use wcleaner_core::uninstall::{launch_uninstaller, list_installed_apps, InstalledApp};
 use wcleaner_core::settings::{AppSettings, ThemeMode};
 use wcleaner_core::tweaks::{localize_tweak_category, TweakDatabase, TweakState};
 use wcleaner_core::{
@@ -44,7 +45,7 @@ use wcleaner_core::{
 enum ActiveTab {
     Cleaner,
     Duplicates,
-    AiCache,
+    Uninstall,
     Disk,
     Registry,
     Tweaks,
@@ -55,6 +56,7 @@ enum ActiveTab {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum CleanerFilter {
     DefaultClean,
+    AiCaches,
     CustomSelect,
     ChineseApps,
     SystemBrowser,
@@ -70,11 +72,10 @@ enum DupFilter {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum AiFilter {
+enum UninstallFilter {
     All,
-    Tools,
-    ModelsGpu,
-    BuildTemp,
+    Apps,
+    Updates,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -116,6 +117,7 @@ enum ConfirmAction {
     },
     ElevateForClean(usize),
     CleanRegistry(Vec<RegIssue>),
+    Uninstall(Vec<InstalledApp>),
 }
 
 enum WorkerEvent {
@@ -140,6 +142,7 @@ enum WorkerEvent {
         mode: DeleteMode,
     },
     AiCacheScanned(Vec<AiCacheItem>),
+    AppsLoaded(Vec<InstalledApp>),
     AiCacheCleaned {
         summary: DeleteSummary,
         cleaned_ids: Vec<String>,
@@ -189,14 +192,18 @@ struct WCleanerApp {
     expanded_dup_group: Option<String>,
     dup_path_input: String,
 
-    // AI & Build Cache state
-    ai_filter: AiFilter,
+    // AI & Build Cache state (merged into the Cleaner tab as a filter view)
     ai_project_roots: Vec<PathBuf>,
     ai_items: Vec<AiCacheItem>,
     ai_selected: HashSet<String>,
-    ai_scanned_once: bool,
     expanded_ai_group: Option<String>,
     ai_path_input: String,
+
+    // Software uninstaller state
+    uninstall_filter: UninstallFilter,
+    uninstall_apps: Vec<InstalledApp>,
+    uninstall_selected: HashSet<String>,
+    uninstall_loaded: bool,
 
     // Registry Cleaner state
     reg_filter: RegFilter,
@@ -282,13 +289,15 @@ impl WCleanerApp {
             dup_selected: HashSet::new(),
             expanded_dup_group: None,
             dup_path_input: String::new(),
-            ai_filter: AiFilter::All,
             ai_project_roots: Vec::new(),
             ai_items: Vec::new(),
             ai_selected: HashSet::new(),
-            ai_scanned_once: false,
             expanded_ai_group: None,
             ai_path_input: String::new(),
+            uninstall_filter: UninstallFilter::All,
+            uninstall_apps: Vec::new(),
+            uninstall_selected: HashSet::new(),
+            uninstall_loaded: false,
             reg_filter: RegFilter::All,
             reg_issues: Vec::new(),
             reg_selected: HashSet::new(),
@@ -658,7 +667,6 @@ impl WCleanerApp {
 
     fn start_scan_ai_cache(&mut self) {
         self.busy = true;
-        self.ai_scanned_once = true;
         self.toast = None;
         self.ai_items.clear();
         self.ai_selected.clear();
@@ -677,6 +685,48 @@ impl WCleanerApp {
             let _ = tx.send(WorkerEvent::AiCacheScanned(items));
             ctx.request_repaint();
         });
+    }
+
+    fn load_installed_apps(&mut self) {
+        self.busy = true;
+        self.toast = None;
+        let (tx, rx) = mpsc::channel();
+        let ctx = self.egui_ctx.clone();
+        self.rx = Some(rx);
+        std::thread::spawn(move || {
+            let apps = list_installed_apps();
+            let _ = tx.send(WorkerEvent::AppsLoaded(apps));
+            ctx.request_repaint();
+        });
+    }
+
+    fn launch_uninstallers(&mut self, apps: &[InstalledApp]) {
+        let s = strings(self.settings.language);
+        let mut launched = 0usize;
+        let mut failed: Vec<String> = Vec::new();
+        for app in apps {
+            match launch_uninstaller(app) {
+                Ok(()) => launched += 1,
+                Err(e) => failed.push(format!("{}: {}", app.name, e)),
+            }
+        }
+        if failed.is_empty() {
+            self.toast = Some((
+                fill(s.uninstall_launched, &[&launched.to_string()]),
+                ToastKind::Success,
+            ));
+        } else {
+            self.toast = Some((
+                fill(
+                    s.uninstall_launch_failed,
+                    &[&failed.len().to_string(), &failed.join("; ")],
+                ),
+                ToastKind::Warning,
+            ));
+        }
+        for app in apps {
+            self.uninstall_selected.remove(&app.id);
+        }
     }
 
     fn start_clean_ai_cache(&mut self, items: Vec<AiCacheItem>, mode: DeleteMode) {
@@ -1176,6 +1226,19 @@ impl WCleanerApp {
                     };
                     self.toast = Some((msg, ToastKind::Info));
                 }
+                WorkerEvent::AppsLoaded(apps) => {
+                    self.busy = false;
+                    self.uninstall_apps = apps;
+                    self.uninstall_loaded = true;
+                    let s = strings(self.settings.language);
+                    self.toast = Some((
+                        fill(
+                            s.uninstall_loaded,
+                            &[&self.uninstall_apps.len().to_string()],
+                        ),
+                        ToastKind::Info,
+                    ));
+                }
                 WorkerEvent::AiCacheCleaned {
                     summary,
                     cleaned_ids,
@@ -1528,6 +1591,43 @@ impl WCleanerApp {
 
         let (headline, sub_left, sub_right, cta_icon, cta_label, cta_action) = match self.tab {
             ActiveTab::Cleaner => {
+                if self.cleaner_filter == CleanerFilter::AiCaches {
+                    let total: u64 = self.ai_items.iter().map(|i| i.size).sum();
+                    let sel_bytes: u64 = self
+                        .ai_items
+                        .iter()
+                        .filter(|i| self.ai_selected.contains(&i.id))
+                        .map(|i| i.size)
+                        .sum();
+                    if self.busy {
+                        (
+                            s.hdr_ai_busy.to_string(),
+                            fill(s.hdr_ai_dirs, &[&self.ai_project_roots.len().to_string()]),
+                            String::new(),
+                            Some(VecIcon::Ban),
+                            s.btn_cancel.to_string(),
+                            0u8,
+                        )
+                    } else if !self.ai_selected.is_empty() {
+                        (
+                            format!("{} {}", s.hdr_ai_label, format_bytes(total)),
+                            fill(s.hdr_ai_detected, &[&self.ai_items.len().to_string()]),
+                            fill(s.hdr_ai_selected, &[&format_bytes(sel_bytes)]),
+                            Some(VecIcon::Trash),
+                            fill(s.cta_delete_count, &[&self.ai_selected.len().to_string()]),
+                            11u8,
+                        )
+                    } else {
+                        (
+                            format!("{} {}", s.hdr_ai_label, format_bytes(total)),
+                            fill(s.hdr_ai_detected, &[&self.ai_items.len().to_string()]),
+                            fill(s.hdr_ai_selected, &[&format_bytes(sel_bytes)]),
+                            None,
+                            s.ai_btn_rescan.to_string(),
+                            4u8,
+                        )
+                    }
+                } else {
                 let reclaim: u64 = self
                     .scan_results
                     .iter()
@@ -1574,6 +1674,7 @@ impl WCleanerApp {
                         s.btn_scan_now.to_string(),
                         2u8,
                     )
+                }
                 }
             }
             ActiveTab::Duplicates => {
@@ -1622,39 +1723,53 @@ impl WCleanerApp {
                     )
                 }
             }
-            ActiveTab::AiCache => {
-                let total: u64 = self.ai_items.iter().map(|i| i.size).sum();
-                let sel_bytes: u64 = self
-                    .ai_items
-                    .iter()
-                    .filter(|i| self.ai_selected.contains(&i.id))
-                    .map(|i| i.size)
-                    .sum();
+            ActiveTab::Uninstall => {
                 if self.busy {
                     (
-                        s.hdr_ai_busy.to_string(),
-                        fill(s.hdr_ai_dirs, &[&self.ai_project_roots.len().to_string()]),
+                        s.hdr_uninstall_busy.to_string(),
+                        String::new(),
                         String::new(),
                         Some(VecIcon::Ban),
                         s.btn_cancel.to_string(),
                         0u8,
                     )
-                } else if !self.ai_selected.is_empty() {
+                } else if !self.uninstall_selected.is_empty() {
                     (
-                        format!("{} {}", s.hdr_ai_label, format_bytes(total)),
-                        fill(s.hdr_ai_detected, &[&self.ai_items.len().to_string()]),
-                        fill(s.hdr_ai_selected, &[&format_bytes(sel_bytes)]),
-                        Some(VecIcon::Trash),
-                        fill(s.cta_delete_count, &[&self.ai_selected.len().to_string()]),
-                        11u8,
+                        fill(
+                            s.hdr_uninstall_count,
+                            &[&self.uninstall_apps.len().to_string()],
+                        ),
+                        fill(
+                            s.hdr_uninstall_selected,
+                            &[&self.uninstall_selected.len().to_string()],
+                        ),
+                        s.hdr_uninstall_scope.to_string(),
+                        Some(VecIcon::AppRemove),
+                        fill(
+                            s.cta_uninstall_count,
+                            &[&self.uninstall_selected.len().to_string()],
+                        ),
+                        12u8,
+                    )
+                } else if self.uninstall_loaded {
+                    (
+                        fill(
+                            s.hdr_uninstall_count,
+                            &[&self.uninstall_apps.len().to_string()],
+                        ),
+                        s.uninstall_need_selection.to_string(),
+                        s.hdr_uninstall_scope.to_string(),
+                        None,
+                        s.btn_uninstall_refresh.to_string(),
+                        4u8,
                     )
                 } else {
                     (
-                        format!("{} {}", s.hdr_ai_label, format_bytes(total)),
-                        fill(s.hdr_ai_detected, &[&self.ai_items.len().to_string()]),
-                        fill(s.hdr_ai_selected, &[&format_bytes(sel_bytes)]),
+                        s.hdr_uninstall_title.to_string(),
+                        s.hdr_uninstall_scope.to_string(),
+                        String::new(),
                         None,
-                        s.ai_btn_rescan.to_string(),
+                        s.btn_uninstall_scan.to_string(),
                         4u8,
                     )
                 }
@@ -1853,6 +1968,15 @@ impl WCleanerApp {
                                     self.confirm_modal =
                                         Some(ConfirmAction::DeleteAiCache(items, bytes));
                                 }
+                                12 => {
+                                    let apps: Vec<InstalledApp> = self
+                                        .uninstall_apps
+                                        .iter()
+                                        .filter(|a| self.uninstall_selected.contains(&a.id))
+                                        .cloned()
+                                        .collect();
+                                    self.confirm_modal = Some(ConfirmAction::Uninstall(apps));
+                                }
                                 _ => {}
                             }
                         }
@@ -1883,7 +2007,7 @@ impl WCleanerApp {
                 let tabs = [
                     (ActiveTab::Cleaner, VecIcon::Shield, s.nav_clean),
                     (ActiveTab::Duplicates, VecIcon::Layers, s.nav_dups),
-                    (ActiveTab::AiCache, VecIcon::Spark, s.nav_ai),
+                    (ActiveTab::Uninstall, VecIcon::AppRemove, s.nav_uninstall),
                     (ActiveTab::Disk, VecIcon::Folder, s.nav_disk),
                     (ActiveTab::Registry, VecIcon::FileDoc, s.nav_registry),
                     (ActiveTab::Tweaks, VecIcon::Wrench, s.nav_tweaks),
@@ -1955,8 +2079,8 @@ impl WCleanerApp {
                                     if t == ActiveTab::Tweaks && self.tweak_states.is_empty() && !self.busy {
                                         self.start_check_tweaks(false);
                                     }
-                                    if t == ActiveTab::AiCache && !self.ai_scanned_once && !self.busy {
-                                        self.start_scan_ai_cache();
+                                    if t == ActiveTab::Uninstall && !self.uninstall_loaded && !self.busy {
+                                        self.load_installed_apps();
                                     }
                                 }
                             }
@@ -1995,9 +2119,10 @@ impl WCleanerApp {
             .fill(pal.bg_page)
             .inner_margin(Margin::symmetric(14.0, 8.0))
             .show(ui, |ui| {
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     let opts = [
                         (CleanerFilter::DefaultClean, s.clean_filter_default),
+                        (CleanerFilter::AiCaches, s.clean_filter_ai),
                         (CleanerFilter::CustomSelect, s.clean_filter_select),
                         (CleanerFilter::ChineseApps, s.clean_filter_cn),
                         (CleanerFilter::SystemBrowser, s.clean_filter_system),
@@ -2008,6 +2133,13 @@ impl WCleanerApp {
             });
         draw_hairline(ui, pal);
 
+        // The AI & Dev cache filter shows a dedicated view (merged from the old
+        // standalone AI Cache tab); the regular entry list is not used there.
+        if self.cleaner_filter == CleanerFilter::AiCaches {
+            self.render_ai_cache_view(ui, pal);
+            return;
+        }
+
         let query = self.search_query.to_lowercase();
         let filtered_indices: Vec<usize> = self
             .entries
@@ -2017,6 +2149,7 @@ impl WCleanerApp {
                 let cat = resolve_category(e);
                 let mode_ok = match self.cleaner_filter {
                     CleanerFilter::DefaultClean => e.warning.is_none(),
+                    CleanerFilter::AiCaches => false,
                     CleanerFilter::CustomSelect => true,
                     CleanerFilter::ChineseApps => cat.key == "国产常用软件",
                     CleanerFilter::SystemBrowser => matches!(
@@ -2529,23 +2662,9 @@ impl WCleanerApp {
 
     // --- Tab 3: AI & Build Cache Body ----------------------------------------
 
-    fn render_ai_cache_body(&mut self, ui: &mut egui::Ui, pal: Palette) {
+    fn render_ai_cache_view(&mut self, ui: &mut egui::Ui, pal: Palette) {
         let lang = self.settings.language;
         let s = strings(lang);
-
-        egui::Frame::none()
-            .fill(pal.bg_page)
-            .inner_margin(Margin::symmetric(14.0, 8.0))
-            .show(ui, |ui| {
-                let opts = [
-                    (AiFilter::All, s.ai_filter_all),
-                    (AiFilter::Tools, s.ai_filter_tools),
-                    (AiFilter::ModelsGpu, s.ai_filter_models),
-                    (AiFilter::BuildTemp, s.ai_filter_build),
-                ];
-                segmented_pills(ui, pal, &mut self.ai_filter, &opts);
-            });
-        draw_hairline(ui, pal);
 
         egui::Frame::none()
             .fill(pal.bg_page)
@@ -2621,34 +2740,14 @@ impl WCleanerApp {
                 .ai_items
                 .iter()
                 .filter(|i| {
-                    let kind_ok = match self.ai_filter {
-                        AiFilter::All => true,
-                        AiFilter::Tools => i.kind == AiCacheKind::AiTools,
-                        AiFilter::ModelsGpu => i.kind == AiCacheKind::AiModelsAndGpu,
-                        AiFilter::BuildTemp => matches!(
-                            i.kind,
-                            AiCacheKind::PackageManagers
-                                | AiCacheKind::BuildArtifacts
-                                | AiCacheKind::AiTempFiles
-                        ),
-                    };
-                    kind_ok
-                        && (query.is_empty()
-                            || i.display_name(lang).to_lowercase().contains(&query)
-                            || i.display_desc(lang).to_lowercase().contains(&query))
+                    query.is_empty()
+                        || i.display_name(lang).to_lowercase().contains(&query)
+                        || i.display_desc(lang).to_lowercase().contains(&query)
                 })
                 .collect();
 
             if visible.is_empty() {
-                if !self.ai_items.is_empty() && self.ai_filter != AiFilter::All {
-                    render_empty_state(
-                        ui,
-                        pal,
-                        &fill(s.ai_empty_category, &[&self.ai_items.len().to_string()]),
-                    );
-                } else {
-                    render_empty_state(ui, pal, s.ai_empty_hint);
-                }
+                render_empty_state(ui, pal, s.ai_empty_hint);
                 return;
             }
 
@@ -2771,6 +2870,171 @@ impl WCleanerApp {
                 }
             }
         });
+    }
+
+    // --- Software Uninstaller Body -------------------------------------------
+
+    fn render_uninstall_body(&mut self, ui: &mut egui::Ui, pal: Palette) {
+        let s = strings(self.settings.language);
+
+        egui::Frame::none()
+            .fill(pal.bg_page)
+            .inner_margin(Margin::symmetric(14.0, 8.0))
+            .show(ui, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    let opts = [
+                        (UninstallFilter::All, s.uninstall_filter_all),
+                        (UninstallFilter::Apps, s.uninstall_filter_apps),
+                        (UninstallFilter::Updates, s.uninstall_filter_updates),
+                    ];
+                    segmented_pills(ui, pal, &mut self.uninstall_filter, &opts);
+                });
+
+                ui.add_space(5.0);
+                ui.horizontal_wrapped(|ui| {
+                    let label = if self.uninstall_loaded {
+                        s.btn_uninstall_refresh
+                    } else {
+                        s.btn_uninstall_scan
+                    };
+                    if compact_pill_button(ui, pal, label, false).clicked() && !self.busy {
+                        self.load_installed_apps();
+                    }
+                });
+            });
+        draw_hairline(ui, pal);
+
+        egui::Frame::none()
+            .fill(pal.bg_page)
+            .inner_margin(Margin::symmetric(14.0, 8.0))
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    let count = self.uninstall_apps.len();
+                    ui.label(
+                        egui::RichText::new(fill(
+                            s.uninstall_heading,
+                            &[&count.to_string()],
+                        ))
+                        .size(13.5)
+                        .strong(),
+                    );
+
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let visible_ids: Vec<String> = self
+                            .uninstall_apps
+                            .iter()
+                            .filter(|a| self.uninstall_filter_matches(a))
+                            .filter(|a| self.uninstall_query_matches(a))
+                            .map(|a| a.id.clone())
+                            .collect();
+                        let all_selected = !visible_ids.is_empty()
+                            && visible_ids
+                                .iter()
+                                .all(|id| self.uninstall_selected.contains(id));
+                        let sel_label = if all_selected { s.select_none } else { s.select_all };
+                        if compact_pill_button(ui, pal, sel_label, false).clicked() {
+                            if all_selected {
+                                for id in &visible_ids {
+                                    self.uninstall_selected.remove(id);
+                                }
+                            } else {
+                                for id in visible_ids {
+                                    self.uninstall_selected.insert(id);
+                                }
+                            }
+                        }
+                    });
+                });
+            });
+        draw_hairline(ui, pal);
+
+        self.render_search_bar(ui, pal, s.uninstall_search_placeholder);
+
+        let visible: Vec<&InstalledApp> = self
+            .uninstall_apps
+            .iter()
+            .filter(|a| self.uninstall_filter_matches(a) && self.uninstall_query_matches(a))
+            .collect();
+
+        egui::ScrollArea::vertical().show(ui, |ui| {
+            if visible.is_empty() {
+                if self.uninstall_apps.is_empty() {
+                    render_empty_state(ui, pal, s.uninstall_empty_hint);
+                } else {
+                    render_empty_state(ui, pal, s.uninstall_empty_none);
+                }
+                return;
+            }
+
+            for app in visible {
+                let selected = self.uninstall_selected.contains(&app.id);
+                let (tag_code, tag_col) = if app.is_update {
+                    ("UPD", pal.orange)
+                } else {
+                    ("APP", pal.purple)
+                };
+                let pill = if app.has_uninstall_command() {
+                    app.scope.badge().to_string()
+                } else {
+                    s.uninstall_no_command.to_string()
+                };
+                let (metric, metric_col) = match app.reported_size() {
+                    Some(b) => (format_bytes(b), pal.text_secondary),
+                    None if app.has_uninstall_command() => ("\u{2014}".to_string(), pal.text_muted),
+                    None => (s.uninstall_no_command.to_string(), pal.text_muted),
+                };
+                let title = if app.version.is_empty() {
+                    app.name.clone()
+                } else {
+                    format!("{}  {}", app.name, app.version)
+                };
+                let resp = render_flat_row(
+                    ui,
+                    pal,
+                    selected,
+                    true,
+                    tag_code,
+                    tag_col,
+                    &title,
+                    &pill,
+                    &metric,
+                    metric_col,
+                );
+                if resp.clicked() {
+                    if selected {
+                        self.uninstall_selected.remove(&app.id);
+                    } else {
+                        self.uninstall_selected.insert(app.id.clone());
+                    }
+                }
+                if !app.publisher.is_empty() {
+                    ui.horizontal(|ui| {
+                        ui.add_space(58.0);
+                        ui.label(
+                            egui::RichText::new(&app.publisher)
+                                .small()
+                                .color(pal.text_muted),
+                        );
+                    });
+                }
+            }
+        });
+    }
+
+    fn uninstall_filter_matches(&self, app: &InstalledApp) -> bool {
+        match self.uninstall_filter {
+            UninstallFilter::All => true,
+            UninstallFilter::Apps => !app.is_update,
+            UninstallFilter::Updates => app.is_update,
+        }
+    }
+
+    fn uninstall_query_matches(&self, app: &InstalledApp) -> bool {
+        let query = self.search_query.to_lowercase();
+        query.is_empty()
+            || app.name.to_lowercase().contains(&query)
+            || app.publisher.to_lowercase().contains(&query)
+            || app.version.to_lowercase().contains(&query)
     }
 
     // --- Tab 4: Tweaks Body --------------------------------------------------
@@ -4023,12 +4287,54 @@ impl WCleanerApp {
             return;
         }
 
+        if let ConfirmAction::Uninstall(apps) = action {
+            let mut open = true;
+            let title = s.modal_uninstall_title;
+            egui::Window::new(title)
+                .open(&mut open)
+                .collapsible(false)
+                .resizable(false)
+                .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+                .show(ctx, |ui| {
+                    ui.set_min_width(420.0);
+                    let names: Vec<&str> = apps.iter().map(|a| a.name.as_str()).collect();
+                    let msg = fill(
+                        s.modal_uninstall_body,
+                        &[&apps.len().to_string(), &names.join("\n")],
+                    );
+                    ui.add(egui::Label::new(egui::RichText::new(msg).color(pal.text_secondary)).wrap());
+                    ui.add_space(12.0);
+                    ui.horizontal(|ui| {
+                        if primary_cta_button(
+                            ui,
+                            pal,
+                            Some(VecIcon::AppRemove),
+                            s.btn_uninstall_launch,
+                            true,
+                        )
+                        .clicked()
+                        {
+                            self.confirm_modal = None;
+                            self.launch_uninstallers(&apps);
+                        }
+                        if compact_pill_button(ui, pal, s.btn_cancel, false).clicked() {
+                            self.confirm_modal = None;
+                        }
+                    });
+                });
+            if !open {
+                self.confirm_modal = None;
+            }
+            return;
+        }
+
         let (count, bytes) = match &action {
             ConfirmAction::DeleteDuplicates(p, b) => (p.len(), *b),
             ConfirmAction::DeleteAiCache(i, b) => (i.len(), *b),
             ConfirmAction::CloseLockingApps { .. }
             | ConfirmAction::ElevateForClean(_)
-            | ConfirmAction::CleanRegistry(_) => unreachable!(),
+            | ConfirmAction::CleanRegistry(_)
+            | ConfirmAction::Uninstall(_) => unreachable!(),
         };
 
         let title = s.modal_delete_title.to_string();
@@ -4145,7 +4451,7 @@ impl eframe::App for WCleanerApp {
                         ));
                     }
                 }
-                ActiveTab::AiCache => {
+                ActiveTab::Cleaner if self.cleaner_filter == CleanerFilter::AiCaches => {
                     let mut added = 0usize;
                     for dir in dropped {
                         if !self.ai_project_roots.contains(&dir) {
@@ -4211,9 +4517,15 @@ impl eframe::App for WCleanerApp {
                 }
 
                 match self.tab {
-                    ActiveTab::Cleaner => self.render_cleaner_body(ui, pal),
+                    ActiveTab::Cleaner => {
+                        if self.cleaner_filter == CleanerFilter::AiCaches {
+                            self.render_ai_cache_view(ui, pal);
+                        } else {
+                            self.render_cleaner_body(ui, pal);
+                        }
+                    }
                     ActiveTab::Duplicates => self.render_duplicates_body(ui, pal),
-                    ActiveTab::AiCache => self.render_ai_cache_body(ui, pal),
+                    ActiveTab::Uninstall => self.render_uninstall_body(ui, pal),
                     ActiveTab::Disk => self.render_disk_body(ui, pal),
                     ActiveTab::Registry => self.render_registry_body(ui, pal),
                     ActiveTab::Tweaks => self.render_tweaks_body(ui, pal),
