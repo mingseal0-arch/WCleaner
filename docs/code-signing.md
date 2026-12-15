@@ -25,6 +25,10 @@ qualifying projects.
 
 ## Eligibility check
 
+The foundation does not publish formal criteria on its static site; the
+following are the expectations generally associated with the program — the
+application form is authoritative:
+
 | Requirement | WCleaner |
 |---|---|
 | OSI-approved license | ✅ MIT (`LICENSE` / `Cargo.toml`) |
@@ -32,9 +36,15 @@ qualifying projects.
 | Publicly distributed binaries | ✅ GitHub Releases with SHA256 checksums |
 | Reasonable user base | ⚠️ Newly released (v1.0.0); needs to grow — be honest in the form and emphasize transparency (public CI, reproducible builds, checksums) |
 
-Application portal: <https://signpath.foundation/> — the domain may be
-unreachable from some networks (e.g. mainland China); use whatever access
-method the maintainer has. Review typically takes weeks; after approval you
+Application portal: <https://signpath.org/apply> ("Apply for a free
+SignPath.io subscription"). The foundation site is <https://signpath.org/>;
+verified reachable from this project's network on 2026-12-15. Approved
+projects are listed at <https://signpath.org/projects> — worth a look before
+applying. Per the site, the foundation is operated by SignPath GmbH (the
+company behind SignPath.io): they verify that the binary was built from the
+public repository, and the certificate's private key is generated and kept in
+SignPath's HSM. No formal eligibility criteria are published on the static
+site — the application form itself is authoritative. After approval you
 receive a SignPath organization, project, signing policy and API token.
 
 ## Application draft (English — paste into the SignPath form)
@@ -103,8 +113,8 @@ Behavior once configured:
 
 ## Next steps
 
-1. [ ] Maintainer: create a SignPath account and submit the Foundation
-       application using the draft above.
+1. [ ] Maintainer: open <https://signpath.org/apply> and submit the
+       Foundation application using the draft above.
 2. [ ] Wait for approval; collect organization ID, project slug, policy
        slug, API token.
 3. [ ] Add the two secrets and two variables to the GitHub repo
