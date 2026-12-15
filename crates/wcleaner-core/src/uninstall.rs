@@ -249,6 +249,74 @@ fn split_program_and_args(cmd: &str) -> (String, String) {
     }
 }
 
+/// Splits the argument remainder of a command line into tokens using the
+/// usual quote-grouping rules: whitespace outside double quotes separates
+/// tokens, quoted runs are kept intact (grouping quotes removed), so
+/// `/INI="C:\Program Files\a.ini"` stays one token. Backslash escape
+/// sequences (`\"`) are not modelled — registry uninstall commands do not
+/// use them in practice.
+fn split_command_args(rest: &str) -> Vec<String> {
+    let mut args: Vec<String> = Vec::new();
+    let mut cur = String::new();
+    let mut in_quotes = false;
+    let mut has_token = false;
+    for c in rest.chars() {
+        match c {
+            '"' => {
+                has_token = true;
+                in_quotes = !in_quotes;
+            }
+            c if c.is_whitespace() && !in_quotes => {
+                if has_token {
+                    args.push(std::mem::take(&mut cur));
+                    has_token = false;
+                }
+            }
+            _ => {
+                cur.push(c);
+                has_token = true;
+            }
+        }
+    }
+    if has_token {
+        args.push(cur);
+    }
+    args
+}
+
+/// Repairs an unquoted command line whose program path contains spaces
+/// (`C:\Program Files\App\unins.exe /S`). Naive splitting truncates the
+/// program at the first space, which both breaks launching and makes orphan
+/// scans misreport healthy entries as stale. Tokens are therefore re-joined,
+/// shortest first, until the program part names an existing file; the result
+/// is re-quoted so downstream splitting keeps it intact. Commands that are
+/// already quoted, MSI-based, or whose tokens match no file are returned
+/// unchanged.
+fn repair_unquoted_program(expanded: &str) -> String {
+    let c = expanded.trim();
+    if c.is_empty() || c.starts_with('"') || c.to_ascii_lowercase().contains("msiexec") {
+        return expanded.to_string();
+    }
+    let tokens: Vec<&str> = c.split_whitespace().collect();
+    // Nothing to repair: a single token, or a program that already exists.
+    if tokens.len() < 2 || Path::new(tokens[0]).is_file() {
+        return expanded.to_string();
+    }
+    let last = tokens.len().min(9);
+    for end in 2..=last {
+        let candidate = tokens[..end].join(" ");
+        if Path::new(&candidate).is_file() {
+            let mut out = format!("\"{}\"", candidate);
+            if end < tokens.len() {
+                out.push(' ');
+                out.push_str(&tokens[end..].join(" "));
+            }
+            return out;
+        }
+    }
+    expanded.to_string()
+}
+
 /// Extracts the first `{GUID}` product code from an msiexec command line.
 fn extract_product_code(cmd: &str) -> Option<String> {
     let start = cmd.find('{')?;
@@ -296,11 +364,7 @@ pub fn resolve_uninstall_command(is_msi: bool, expanded_cmd: &str) -> Option<Uni
         });
     }
 
-    let mut args: Vec<String> = if rest.is_empty() {
-        Vec::new()
-    } else {
-        rest.split_whitespace().map(|s| s.to_string()).collect()
-    };
+    let mut args = split_command_args(&rest);
     // Normalize a bare msiexec `/I{GUID}` argument even without the flag.
     for a in args.iter_mut() {
         let al = a.to_ascii_lowercase();
@@ -326,7 +390,8 @@ pub fn uninstall_command_for(app: &InstalledApp) -> Option<UninstallCommand> {
     }
     let expander = PathExpander::new();
     let expanded = expander.expand_variables(raw);
-    resolve_uninstall_command(app.is_msi, &expanded)
+    let repaired = repair_unquoted_program(&expanded);
+    resolve_uninstall_command(app.is_msi, &repaired)
 }
 
 /// Outcome of resolving a command's program token to a spawnable file.
@@ -394,9 +459,10 @@ pub fn launch_uninstaller(app: &InstalledApp) -> Result<std::process::Child, Str
     if raw.is_empty() {
         return Err("no uninstall command".to_string());
     }
-    let expander = PathExpander::new();
-    let expanded = expander.expand_variables(raw);
-    let cmd = resolve_uninstall_command(app.is_msi, &expanded)
+    // Resolve through the same path used by orphan scans and residual
+    // collection (variable expansion + unquoted-path repair) so all three
+    // agree on which program an entry points at.
+    let cmd = uninstall_command_for(app)
         .ok_or_else(|| "unparseable uninstall command".to_string())?;
 
     // Resolve the program to a concrete file first (see `resolve_program`).
@@ -410,8 +476,10 @@ pub fn launch_uninstaller(app: &InstalledApp) -> Result<std::process::Child, Str
     };
     let program = match resolve_program(&cmd.program, &extra_roots) {
         ResolvedProgram::Found(p) => p,
-        ResolvedProgram::Missing(name) => {
-            return Err(format!("uninstaller not found: {}", name));
+        ResolvedProgram::Missing(_) => {
+            // Show the full registered command, not the (possibly
+            // truncated) program token, so the error stays actionable.
+            return Err(format!("uninstaller not found: {}", cmd.display));
         }
     };
 
@@ -429,7 +497,17 @@ pub fn launch_uninstaller(app: &InstalledApp) -> Result<std::process::Child, Str
         }
     }
 
-    command.spawn().map_err(|e| e.to_string())
+    command.spawn().map_err(|e| match e.raw_os_error() {
+        // ERROR_ELEVATION_REQUIRED (740) / ERROR_ACCESS_DENIED (5): the
+        // uninstaller needs rights this process lacks (it declares
+        // requireAdministrator and WCleaner runs unelevated).
+        Some(740) | Some(5) => {
+            "this uninstaller requires administrator rights; \
+             run WCleaner as administrator and retry"
+                .to_string()
+        }
+        _ => e.to_string(),
+    })
 }
 
 // --- Residual cleanup after uninstalling --------------------------------------
@@ -503,20 +581,22 @@ pub fn scan_residuals(app: &InstalledApp) -> Vec<ResidualCleanupItem> {
     let expander = PathExpander::new();
     let expanded = expander.expand_variables(app.effective_uninstall_string());
     if !expanded.trim().is_empty() {
-        let (program, _) = split_program_and_args(&expanded);
+        let repaired = repair_unquoted_program(&expanded);
+        let (program, _) = split_program_and_args(&repaired);
         let program = program.trim_matches('"');
         if Path::new(program).is_absolute() {
             if let Some(parent) = Path::new(program).parent() {
-                // Never suggest wiping an OS-wide folder the uninstaller
-                // happens to live in (e.g. C:\Windows\System32).
-                let name = parent
-                    .file_name()
-                    .map(|n| n.to_string_lossy().to_ascii_lowercase())
-                    .unwrap_or_default();
-                if !matches!(
-                    name.as_str(),
-                    "system32" | "syswow64" | "windows" | "winnt"
-                ) {
+                // Never suggest wiping a drive/UNC root (a path that
+                // cannot be parsed has no file name) or an OS-wide folder
+                // the uninstaller happens to live in (e.g. System32).
+                let protected = match parent.file_name() {
+                    None => true,
+                    Some(n) => matches!(
+                        n.to_string_lossy().to_ascii_lowercase().as_str(),
+                        "system32" | "syswow64" | "windows" | "winnt"
+                    ),
+                };
+                if !protected {
                     push_dir(parent.to_path_buf(), "install", &mut out);
                 }
             }
@@ -1458,5 +1538,61 @@ mod tests {
             Path::new(r"C:\Program Files\App"),
             &apps2
         ));
+    }
+
+    #[test]
+    fn splits_quoted_args_intact() {
+        let args = split_command_args(r#"/INI="C:\Program Files\a.ini" /S"#);
+        assert_eq!(
+            args,
+            vec!["/INI=C:\\Program Files\\a.ini".to_string(), "/S".to_string()]
+        );
+        assert!(split_command_args("").is_empty());
+        assert!(split_command_args("   ").is_empty());
+        let args = split_command_args(r#""C:\a.exe"  /x"#);
+        assert_eq!(args, vec!["C:\\a.exe".to_string(), "/x".to_string()]);
+    }
+
+    #[test]
+    fn repairs_unquoted_program_with_spaces() {
+        let dir = std::env::temp_dir().join("wcleaner_test_repair");
+        let app_dir = dir.join("My App");
+        std::fs::create_dir_all(&app_dir).unwrap();
+        let unins = app_dir.join("unins.exe");
+        std::fs::write(&unins, b"").unwrap();
+        // An unquoted path containing a space is re-joined and re-quoted.
+        let raw = format!("{} /S", unins.display());
+        let expected = format!("\"{}\" /S", unins.display());
+        assert_eq!(repair_unquoted_program(&raw), expected);
+        // Already-quoted, MSI, and unresolvable commands stay unchanged.
+        let quoted = format!("\"{}\" /S", unins.display());
+        assert_eq!(repair_unquoted_program(&quoted), quoted);
+        let msi = r"MsiExec.exe /I{12345678-1234-1234-1234-123456789ABC}".to_string();
+        assert_eq!(repair_unquoted_program(&msi), msi);
+        let junk = r"C:\no\such place\unins.exe /S".to_string();
+        assert_eq!(repair_unquoted_program(&junk), junk);
+        std::fs::remove_file(&unins).ok();
+        std::fs::remove_dir(&app_dir).ok();
+        std::fs::remove_dir(&dir).ok();
+    }
+
+    #[test]
+    fn unquoted_app_entry_resolves_full_program() {
+        let dir = std::env::temp_dir().join("wcleaner_test_unquoted_entry");
+        let app_dir = dir.join("My App");
+        std::fs::create_dir_all(&app_dir).unwrap();
+        let unins = app_dir.join("unins.exe");
+        std::fs::write(&unins, b"").unwrap();
+        // An entry stored without quotes still yields the full program path.
+        let app = InstalledApp {
+            uninstall_string: format!("{} /S", unins.display()),
+            ..Default::default()
+        };
+        let cmd = uninstall_command_for(&app).unwrap();
+        assert_eq!(cmd.program, unins.to_string_lossy());
+        assert_eq!(cmd.args, vec!["/S".to_string()]);
+        std::fs::remove_file(&unins).ok();
+        std::fs::remove_dir(&app_dir).ok();
+        std::fs::remove_dir(&dir).ok();
     }
 }
