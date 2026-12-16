@@ -9,7 +9,7 @@ impl WCleanerApp {
 
         egui::Frame::none()
             .fill(pal.bg_page)
-            .inner_margin(Margin::symmetric(14.0, 8.0))
+            .inner_margin(Margin::symmetric(16.0, 8.0))
             .show(ui, |ui| {
                 ui.horizontal_wrapped(|ui| {
                     let opts = [
@@ -77,7 +77,7 @@ impl WCleanerApp {
 
         egui::Frame::none()
             .fill(pal.bg_page)
-            .inner_margin(Margin::symmetric(14.0, 8.0))
+            .inner_margin(Margin::symmetric(16.0, 8.0))
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
                     let heading = if self.cleaner_filter == CleanerFilter::ScanResults {
@@ -90,12 +90,15 @@ impl WCleanerApp {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if self.cleaner_filter != CleanerFilter::ScanResults {
                             let all_selected = !filtered_indices.is_empty()
-                                && filtered_indices
-                                    .iter()
-                                    .all(|&i| self.selected_entries.contains(&self.entries[i].name));
-                            let sel_label = if all_selected { s.select_none } else { s.select_all };
-                            if compact_pill_button(ui, pal, sel_label, false).clicked()
-                            {
+                                && filtered_indices.iter().all(|&i| {
+                                    self.selected_entries.contains(&self.entries[i].name)
+                                });
+                            let sel_label = if all_selected {
+                                s.select_none
+                            } else {
+                                s.select_all
+                            };
+                            if compact_pill_button(ui, pal, sel_label, false).clicked() {
                                 if all_selected {
                                     for &i in &filtered_indices {
                                         self.selected_entries.remove(&self.entries[i].name);
@@ -107,7 +110,6 @@ impl WCleanerApp {
                                 }
                             }
                         }
-
                     });
                 });
             });
@@ -126,7 +128,8 @@ impl WCleanerApp {
                     if !query.is_empty() && !r.entry_name.to_lowercase().contains(&query) {
                         continue;
                     }
-                    let expanded = self.expanded_scan_entry.as_deref() == Some(r.entry_name.as_str());
+                    let expanded =
+                        self.expanded_scan_entry.as_deref() == Some(r.entry_name.as_str());
                     let resp = render_flat_row(
                         ui,
                         pal,
@@ -150,7 +153,7 @@ impl WCleanerApp {
                         egui::Frame::none()
                             .fill(pal.bg_surface)
                             .stroke(Stroke::new(1.0_f32, pal.border_light))
-                            .rounding(Rounding::same(8.0))
+                            .rounding(Rounding::same(6.0))
                             .outer_margin(Margin::symmetric(10.0, 4.0))
                             .inner_margin(Margin::symmetric(12.0, 6.0))
                             .show(ui, |ui| {
@@ -175,8 +178,10 @@ impl WCleanerApp {
                                 for f in r.files.iter().take(limit) {
                                     let mut checked = self.scan_selected_files.contains(&f.path);
                                     let row_w = ui.available_width();
-                                    let (row_rect, _) =
-                                        ui.allocate_exact_size(Vec2::new(row_w, 28.0), Sense::hover());
+                                    let (row_rect, _) = ui.allocate_exact_size(
+                                        Vec2::new(row_w, 28.0),
+                                        Sense::hover(),
+                                    );
 
                                     let right_w = 148.0_f32.min(row_w * 0.40);
                                     let left_rect = Rect::from_min_max(
@@ -193,12 +198,17 @@ impl WCleanerApp {
                                     );
 
                                     let mut left_ui = ui.new_child(
-                                        egui::UiBuilder::new()
-                                            .max_rect(left_rect)
-                                            .layout(egui::Layout::left_to_right(egui::Align::Center)),
+                                        egui::UiBuilder::new().max_rect(left_rect).layout(
+                                            egui::Layout::left_to_right(egui::Align::Center),
+                                        ),
                                     );
                                     let short_path = truncate_middle(&f.path, 42);
-                                    if vector_checkbox_row(&mut left_ui, pal, &mut checked, &short_path) {
+                                    if vector_checkbox_row(
+                                        &mut left_ui,
+                                        pal,
+                                        &mut checked,
+                                        &short_path,
+                                    ) {
                                         if checked {
                                             self.scan_selected_files.insert(f.path.clone());
                                         } else {
@@ -207,12 +217,17 @@ impl WCleanerApp {
                                     }
 
                                     let mut right_ui = ui.new_child(
-                                        egui::UiBuilder::new()
-                                            .max_rect(right_rect)
-                                            .layout(egui::Layout::right_to_left(egui::Align::Center)),
+                                        egui::UiBuilder::new().max_rect(right_rect).layout(
+                                            egui::Layout::right_to_left(egui::Align::Center),
+                                        ),
                                     );
-                                    if compact_pill_button(&mut right_ui, pal, s.btn_open_dir, false)
-                                        .on_hover_text(&f.path)
+                                    if compact_pill_button(
+                                        &mut right_ui,
+                                        pal,
+                                        s.btn_open_dir,
+                                        false,
+                                    )
+                                    .on_hover_text(&f.path)
                                     .clicked()
                                     {
                                         open_file_in_explorer(&f.path);
@@ -286,7 +301,7 @@ impl WCleanerApp {
                         pal.text_muted
                     };
 
-                    let resp = render_flat_row(
+                    let mut resp = render_flat_row(
                         ui,
                         pal,
                         selected,
@@ -298,6 +313,15 @@ impl WCleanerApp {
                         &right_metric,
                         right_col,
                     );
+                    if let Some(warning) = entry.warning.as_deref() {
+                        let warning_text =
+                            if lang == Lang::ZhCn && warning.chars().all(|c| c.is_ascii()) {
+                                s.generic_rule_warning
+                            } else {
+                                warning
+                            };
+                        resp = resp.on_hover_text(warning_text);
+                    }
                     if resp.clicked() {
                         if selected {
                             self.selected_entries.remove(&entry.name);

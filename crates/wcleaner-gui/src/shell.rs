@@ -38,47 +38,27 @@ impl WCleanerApp {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         ui.spacing_mut().item_spacing.x = 4.0;
 
-                        if icon_button(
-                            ui,
-                            pal,
-                            VecIcon::WinClose,
-                            false,
-                            true,
-                            s.btn_close,
-                        )
-                        .clicked()
+                        if icon_button(ui, pal, VecIcon::WinClose, false, true, s.btn_close)
+                            .clicked()
                         {
                             ctx.send_viewport_cmd(ViewportCommand::Close);
                         }
 
-                        if icon_button(
-                            ui,
-                            pal,
-                            VecIcon::WinMax,
-                            false,
-                            false,
-                            s.win_maximize,
-                        )
-                        .clicked()
+                        if icon_button(ui, pal, VecIcon::WinMax, false, false, s.win_maximize)
+                            .clicked()
                         {
                             ctx.send_viewport_cmd(ViewportCommand::Maximized(!is_maximized));
                         }
 
-                        if icon_button(
-                            ui,
-                            pal,
-                            VecIcon::WinMin,
-                            false,
-                            false,
-                            s.win_minimize,
-                        )
-                        .clicked()
+                        if icon_button(ui, pal, VecIcon::WinMin, false, false, s.win_minimize)
+                            .clicked()
                         {
                             ctx.send_viewport_cmd(ViewportCommand::Minimized(true));
                         }
 
                         // Subtle vertical divider between app tools & window buttons
-                        let (div_r, _) = ui.allocate_exact_size(Vec2::new(8.0, 18.0), Sense::hover());
+                        let (div_r, _) =
+                            ui.allocate_exact_size(Vec2::new(8.0, 18.0), Sense::hover());
                         ui.painter().line_segment(
                             [
                                 Pos2::new(div_r.center().x, div_r.top() + 2.0),
@@ -145,10 +125,8 @@ impl WCleanerApp {
 
                         // Middle draggable space: drag to move window, double-click to maximize
                         let drag_w = ui.available_width().max(16.0);
-                        let (_, drag_resp) = ui.allocate_exact_size(
-                            Vec2::new(drag_w, 30.0),
-                            Sense::click_and_drag(),
-                        );
+                        let (_, drag_resp) = ui
+                            .allocate_exact_size(Vec2::new(drag_w, 30.0), Sense::click_and_drag());
                         if drag_resp.drag_started_by(egui::PointerButton::Primary) {
                             ctx.send_viewport_cmd(ViewportCommand::StartDrag);
                         }
@@ -202,53 +180,59 @@ impl WCleanerApp {
                         )
                     }
                 } else {
-                let reclaim: u64 = self
-                    .scan_results
-                    .iter()
-                    .flat_map(|r| r.files.iter())
-                    .filter(|f| self.scan_selected_files.contains(&f.path))
-                    .map(|f| f.size)
-                    .sum();
-                let files: usize = self
-                    .scan_results
-                    .iter()
-                    .flat_map(|r| r.files.iter())
-                    .filter(|f| self.scan_selected_files.contains(&f.path))
-                    .count();
-                if self.busy {
-                    let stage = self.clean_stage.load(Ordering::Relaxed);
-                    let (hl, sub_r) = if stage == 2 {
-                        (s.hdr_clean_busy_sys, s.hdr_clean_busy_sys_sub)
+                    let reclaim: u64 = self
+                        .scan_results
+                        .iter()
+                        .flat_map(|r| r.files.iter())
+                        .filter(|f| self.scan_selected_files.contains(&f.path))
+                        .map(|f| f.size)
+                        .sum();
+                    let files: usize = self
+                        .scan_results
+                        .iter()
+                        .flat_map(|r| r.files.iter())
+                        .filter(|f| self.scan_selected_files.contains(&f.path))
+                        .count();
+                    if self.busy {
+                        let stage = self.clean_stage.load(Ordering::Relaxed);
+                        let (hl, sub_r) = if stage == 2 {
+                            (s.hdr_clean_busy_sys, s.hdr_clean_busy_sys_sub)
+                        } else {
+                            (s.hdr_clean_busy, s.hdr_clean_busy_sub)
+                        };
+                        (
+                            hl.to_string(),
+                            fill(
+                                s.hdr_selected_rules,
+                                &[&self.selected_entries.len().to_string()],
+                            ),
+                            sub_r.to_string(),
+                            Some(VecIcon::Ban),
+                            s.btn_cancel.to_string(),
+                            0u8,
+                        )
+                    } else if !self.scan_results.is_empty() {
+                        (
+                            format!("{} {}", s.hdr_reclaimable, format_bytes(reclaim)),
+                            fill(s.hdr_hits, &[&self.scan_results.len().to_string()]),
+                            fill(s.hdr_files, &[&files.to_string()]),
+                            Some(VecIcon::Trash),
+                            s.btn_clean_now.to_string(),
+                            1u8,
+                        )
                     } else {
-                        (s.hdr_clean_busy, s.hdr_clean_busy_sub)
-                    };
-                    (
-                        hl.to_string(),
-                        fill(s.hdr_selected_rules, &[&self.selected_entries.len().to_string()]),
-                        sub_r.to_string(),
-                        Some(VecIcon::Ban),
-                        s.btn_cancel.to_string(),
-                        0u8,
-                    )
-                } else if !self.scan_results.is_empty() {
-                    (
-                        format!("{} {}", s.hdr_reclaimable, format_bytes(reclaim)),
-                        fill(s.hdr_hits, &[&self.scan_results.len().to_string()]),
-                        fill(s.hdr_files, &[&files.to_string()]),
-                        Some(VecIcon::Trash),
-                        s.btn_clean_now.to_string(),
-                        1u8,
-                    )
-                } else {
-                    (
-                        fill(s.hdr_rules_detected, &[&self.entries.len().to_string()]),
-                        fill(s.hdr_selected_count, &[&self.selected_entries.len().to_string()]),
-                        fill(s.hdr_rules_total, &[&self.total_parsed_rules.to_string()]),
-                        None,
-                        s.btn_scan_now.to_string(),
-                        2u8,
-                    )
-                }
+                        (
+                            fill(s.hdr_rules_detected, &[&self.entries.len().to_string()]),
+                            fill(
+                                s.hdr_selected_count,
+                                &[&self.selected_entries.len().to_string()],
+                            ),
+                            fill(s.hdr_rules_total, &[&self.total_parsed_rules.to_string()]),
+                            None,
+                            s.btn_scan_now.to_string(),
+                            2u8,
+                        )
+                    }
                 }
             }
             ActiveTab::Duplicates => {
@@ -289,7 +273,10 @@ impl WCleanerApp {
                 } else {
                     (
                         s.hdr_dup_find.to_string(),
-                        fill(s.hdr_dup_dirs_pending, &[&self.dup_options.roots.len().to_string()]),
+                        fill(
+                            s.hdr_dup_dirs_pending,
+                            &[&self.dup_options.roots.len().to_string()],
+                        ),
                         s.hdr_dup_match.to_string(),
                         None,
                         s.btn_find_now.to_string(),
@@ -363,7 +350,10 @@ impl WCleanerApp {
                 if self.busy {
                     (
                         s.hdr_tweaks_busy.to_string(),
-                        fill(s.hdr_selected_count, &[&self.tweak_selected.len().to_string()]),
+                        fill(
+                            s.hdr_selected_count,
+                            &[&self.tweak_selected.len().to_string()],
+                        ),
                         String::new(),
                         Some(VecIcon::Ban),
                         s.btn_cancel.to_string(),
@@ -371,8 +361,14 @@ impl WCleanerApp {
                     )
                 } else {
                     (
-                        fill(s.hdr_tweaks_applied, &[&applied.to_string(), &total.to_string()]),
-                        fill(s.hdr_selected_count, &[&self.tweak_selected.len().to_string()]),
+                        fill(
+                            s.hdr_tweaks_applied,
+                            &[&applied.to_string(), &total.to_string()],
+                        ),
+                        fill(
+                            s.hdr_selected_count,
+                            &[&self.tweak_selected.len().to_string()],
+                        ),
                         s.hdr_tweaks_reversible.to_string(),
                         None,
                         s.btn_check.to_string(),
@@ -454,13 +450,16 @@ impl WCleanerApp {
 
         egui::Frame::none()
             .fill(pal.bg_surface)
+            .stroke(Stroke::new(1.0_f32, pal.border_light))
+            .rounding(Rounding::same(8.0))
             .inner_margin(Margin::symmetric(16.0, 12.0))
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
                     ui.vertical(|ui| {
                         ui.horizontal(|ui| {
                             let dot_col = if self.busy { pal.accent } else { pal.green };
-                            let (dot_rect, _) = ui.allocate_exact_size(Vec2::splat(9.0), Sense::hover());
+                            let (dot_rect, _) =
+                                ui.allocate_exact_size(Vec2::splat(9.0), Sense::hover());
                             ui.painter().circle_filled(dot_rect.center(), 4.2, dot_col);
                             ui.label(
                                 egui::RichText::new(&headline)
@@ -471,10 +470,19 @@ impl WCleanerApp {
                         });
                         ui.add_space(2.0);
                         ui.horizontal(|ui| {
-                            ui.label(egui::RichText::new(&sub_left).size(12.5).color(pal.green).strong());
+                            ui.label(
+                                egui::RichText::new(&sub_left)
+                                    .size(12.5)
+                                    .color(pal.green)
+                                    .strong(),
+                            );
                             if !sub_right.is_empty() {
                                 ui.label(egui::RichText::new("·").color(pal.text_muted));
-                                ui.label(egui::RichText::new(&sub_right).size(12.5).color(pal.text_secondary));
+                                ui.label(
+                                    egui::RichText::new(&sub_right)
+                                        .size(12.5)
+                                        .color(pal.text_secondary),
+                                );
                             }
                         });
 
@@ -508,7 +516,8 @@ impl WCleanerApp {
                             {
                                 self.cancel_current_task();
                             }
-                        } else if primary_cta_button(ui, pal, cta_icon, &cta_label, true).clicked() {
+                        } else if primary_cta_button(ui, pal, cta_icon, &cta_label, true).clicked()
+                        {
                             match cta_action {
                                 1 => self.start_clean(),
                                 2 => self.start_scan(),
@@ -591,7 +600,7 @@ impl WCleanerApp {
                 egui::Frame::none()
                     .fill(pal.bg_page)
                     .stroke(Stroke::new(1.0_f32, pal.border))
-                    .rounding(Rounding::same(9.0))
+                    .rounding(Rounding::same(8.0))
                     .inner_margin(Margin::same(0.0))
                     .show(ui, |ui| {
                         ui.horizontal(|ui| {
@@ -608,9 +617,19 @@ impl WCleanerApp {
                                     ui.allocate_exact_size(Vec2::new(seg_w, 34.0), Sense::click());
 
                                 let rounding = if idx == 0 {
-                                    Rounding { nw: 8.0, sw: 8.0, ne: 0.0, se: 0.0 }
+                                    Rounding {
+                                        nw: 8.0,
+                                        sw: 8.0,
+                                        ne: 0.0,
+                                        se: 0.0,
+                                    }
                                 } else if idx + 1 == tabs.len() {
-                                    Rounding { nw: 0.0, sw: 0.0, ne: 8.0, se: 8.0 }
+                                    Rounding {
+                                        nw: 0.0,
+                                        sw: 0.0,
+                                        ne: 8.0,
+                                        se: 8.0,
+                                    }
                                 } else {
                                     Rounding::ZERO
                                 };
@@ -623,7 +642,10 @@ impl WCleanerApp {
 
                                 if idx > 0 {
                                     ui.painter().line_segment(
-                                        [Pos2::new(rect.left(), rect.top() + 6.0), Pos2::new(rect.left(), rect.bottom() - 6.0)],
+                                        [
+                                            Pos2::new(rect.left(), rect.top() + 6.0),
+                                            Pos2::new(rect.left(), rect.bottom() - 6.0),
+                                        ],
                                         Stroke::new(1.0_f32, pal.border),
                                     );
                                 }
@@ -636,7 +658,10 @@ impl WCleanerApp {
                                 );
                                 draw_vec_icon(ui.painter(), ic_rect, icon, col);
                                 ui.painter().galley(
-                                    Pos2::new(start_x + 17.0, rect.center().y - galley.size().y * 0.5),
+                                    Pos2::new(
+                                        start_x + 17.0,
+                                        rect.center().y - galley.size().y * 0.5,
+                                    ),
                                     galley,
                                     col,
                                 );
@@ -648,10 +673,16 @@ impl WCleanerApp {
                                     }
                                     self.tab = t;
                                     self.last_main_tab = t;
-                                    if t == ActiveTab::Tweaks && self.tweak_states.is_empty() && !self.busy {
+                                    if t == ActiveTab::Tweaks
+                                        && self.tweak_states.is_empty()
+                                        && !self.busy
+                                    {
                                         self.start_check_tweaks(false);
                                     }
-                                    if t == ActiveTab::Uninstall && !self.uninstall_loaded && !self.busy {
+                                    if t == ActiveTab::Uninstall
+                                        && !self.uninstall_loaded
+                                        && !self.busy
+                                    {
                                         self.load_installed_apps();
                                     }
                                 }
@@ -668,7 +699,12 @@ impl WCleanerApp {
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
                     let (ic_rect, _) = ui.allocate_exact_size(Vec2::splat(18.0), Sense::hover());
-                    draw_vec_icon(ui.painter(), ic_rect.shrink(2.0), VecIcon::Search, pal.text_muted);
+                    draw_vec_icon(
+                        ui.painter(),
+                        ic_rect.shrink(2.0),
+                        VecIcon::Search,
+                        pal.text_muted,
+                    );
                     ui.add(
                         egui::TextEdit::singleline(&mut self.search_query)
                             .desired_width(ui.available_width())

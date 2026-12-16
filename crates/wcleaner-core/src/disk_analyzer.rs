@@ -189,7 +189,13 @@ fn scan_dir_recursive(
     progress_bytes: &AtomicU64,
     lang: Lang,
 ) -> Option<DiskNode> {
-    if cancel.load(Ordering::Relaxed) || depth > 32 {
+    if cancel.load(Ordering::Relaxed) {
+        return None;
+    }
+    if depth > 32 {
+        // The subtree is deliberately omitted to bound recursion, but surface it
+        // through the same incomplete-scan warning as unreadable directories.
+        SKIPPED_DIR_COUNT.fetch_add(1, Ordering::Relaxed);
         return None;
     }
 
@@ -313,9 +319,41 @@ fn merge_and_sort_children(
 mod tests {
     use super::*;
     use crate::i18n::Lang;
+    use std::sync::Mutex;
+
+    /// `analyze_disk` resets the global `SKIPPED_DIR_COUNT` on entry, so tests
+    /// that call it must not run in parallel or one test's reset can clobber
+    /// the counter another test is about to read. This lock serializes them.
+    static ANALYZE_DISK_TEST_LOCK: Mutex<()> = Mutex::new(());
+
+    fn lock_analyze_disk_tests() -> std::sync::MutexGuard<'static, ()> {
+        ANALYZE_DISK_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    #[test]
+    fn depth_limit_is_counted_as_skipped_directory() {
+        let _guard = lock_analyze_disk_tests();
+        let root =
+            std::env::temp_dir().join(format!("wcleaner_disk_depth_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let mut deepest = root.clone();
+        for _ in 0..33 {
+            deepest.push("nested");
+        }
+        std::fs::create_dir_all(&deepest).unwrap();
+
+        let cancel = AtomicBool::new(false);
+        let files = AtomicU64::new(0);
+        let bytes = AtomicU64::new(0);
+        let _ = analyze_disk(&root, &cancel, &files, &bytes, Lang::EnUs).expect("tree");
+        assert!(take_skipped_dir_count() > 0);
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
 
     #[test]
     fn analyzes_nested_directory_tree_sorted_by_size() {
+        let _guard = lock_analyze_disk_tests();
         let root = std::env::temp_dir().join(format!("wcleaner_disk_test_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let small_dir = root.join("small");

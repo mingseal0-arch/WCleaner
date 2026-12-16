@@ -50,7 +50,10 @@ impl WCleanerApp {
                         raw.extend(list);
                     }
                 } else {
-                    raw.extend(Winapp2Parser::parse(EMBEDDED_WINAPP_CN_INI, "winapp_cn.ini"));
+                    raw.extend(Winapp2Parser::parse(
+                        EMBEDDED_WINAPP_CN_INI,
+                        "winapp_cn.ini",
+                    ));
                 }
             }
             if settings.enable_winapp2 {
@@ -117,7 +120,9 @@ impl WCleanerApp {
         }
 
         if picked.is_empty() {
-            let msg = strings(self.settings.language).status_nothing_selected.to_string();
+            let msg = strings(self.settings.language)
+                .status_nothing_selected
+                .to_string();
             self.toast = Some((msg, ToastKind::Warning));
             return;
         }
@@ -137,7 +142,8 @@ impl WCleanerApp {
         self.rx = Some(rx);
 
         self.progress_done.store(0, Ordering::Relaxed);
-        self.progress_total.store(picked.len() as u64, Ordering::Relaxed);
+        self.progress_total
+            .store(picked.len() as u64, Ordering::Relaxed);
         let progress_done = self.progress_done.clone();
 
         std::thread::spawn(move || {
@@ -182,7 +188,9 @@ impl WCleanerApp {
 
         if scans.is_empty() {
             self.toast = Some((
-                strings(self.settings.language).status_nothing_selected.to_string(),
+                strings(self.settings.language)
+                    .status_nothing_selected
+                    .to_string(),
                 ToastKind::Warning,
             ));
             return;
@@ -302,7 +310,9 @@ impl WCleanerApp {
     pub(crate) fn start_delete_duplicates(&mut self, paths: Vec<PathBuf>, mode: DeleteMode) {
         if paths.is_empty() {
             self.toast = Some((
-                strings(self.settings.language).status_nothing_selected.to_string(),
+                strings(self.settings.language)
+                    .status_nothing_selected
+                    .to_string(),
                 ToastKind::Warning,
             ));
             return;
@@ -372,10 +382,12 @@ impl WCleanerApp {
         let mut launched = 0usize;
         let mut failed: Vec<String> = Vec::new();
         let mut children: Vec<std::process::Child> = Vec::new();
+        let mut launched_apps: Vec<InstalledApp> = Vec::new();
         for app in apps {
             match launch_uninstaller(app) {
                 Ok(child) => {
                     launched += 1;
+                    launched_apps.push(app.clone());
                     children.push(child);
                 }
                 Err(e) => failed.push(format!("{}: {}", app.name, e)),
@@ -403,13 +415,22 @@ impl WCleanerApp {
         // apps list and scan the uninstalled apps for leftovers (install dir,
         // cache folders, registry keys).
         if !children.is_empty() {
-            let watched: Vec<InstalledApp> = apps.to_vec();
+            let watched: Vec<InstalledApp> = launched_apps;
             let (tx, rx) = mpsc::channel();
             let ctx = self.egui_ctx.clone();
             self.uninstall_watch_rx = Some(rx);
             std::thread::spawn(move || {
                 for mut child in children {
                     let _ = child.wait();
+                }
+                let processes = detect_uninstall_processes(&watched);
+                if !processes.is_empty() {
+                    let _ = tx.send(WorkerEvent::UninstallProcessesDetected {
+                        apps: watched.clone(),
+                        processes,
+                    });
+                    ctx.request_repaint();
+                    return;
                 }
                 let refreshed = list_installed_apps();
                 let still_present: HashSet<String> =
@@ -534,7 +555,9 @@ impl WCleanerApp {
     pub(crate) fn start_clean_ai_cache(&mut self, items: Vec<AiCacheItem>, mode: DeleteMode) {
         if items.is_empty() {
             self.toast = Some((
-                strings(self.settings.language).status_nothing_selected.to_string(),
+                strings(self.settings.language)
+                    .status_nothing_selected
+                    .to_string(),
                 ToastKind::Warning,
             ));
             return;
@@ -601,7 +624,9 @@ impl WCleanerApp {
             .collect();
         if picked.is_empty() {
             self.toast = Some((
-                strings(self.settings.language).status_nothing_selected.to_string(),
+                strings(self.settings.language)
+                    .status_nothing_selected
+                    .to_string(),
                 ToastKind::Warning,
             ));
             return;
@@ -723,10 +748,7 @@ impl WCleanerApp {
         if !self.disk_target.is_dir() {
             let s = strings(self.settings.language);
             let path = self.disk_target.display().to_string();
-            self.toast = Some((
-                fill(s.disk_target_missing, &[&path]),
-                ToastKind::Warning,
-            ));
+            self.toast = Some((fill(s.disk_target_missing, &[&path]), ToastKind::Warning));
             return;
         }
         self.busy = true;
@@ -766,10 +788,8 @@ impl WCleanerApp {
                                 self.dup_options.roots.push(dir.clone());
                                 let s = strings(self.settings.language);
                                 let shown = dir.display().to_string();
-                                self.toast = Some((
-                                    fill(s.dup_added_folder, &[&shown]),
-                                    ToastKind::Info,
-                                ));
+                                self.toast =
+                                    Some((fill(s.dup_added_folder, &[&shown]), ToastKind::Info));
                             }
                         }
                         FolderPickTarget::AiProject => {
@@ -806,25 +826,68 @@ impl WCleanerApp {
         // exit, refresh the list and open the residual cleanup modal.
         if let Some(rx) = &self.uninstall_watch_rx {
             match rx.try_recv() {
+                Ok(WorkerEvent::UninstallProcessesDetected { apps, processes }) => {
+                    self.uninstall_watch_rx = None;
+                    self.busy = false;
+                    self.confirm_modal =
+                        Some(ConfirmAction::CloseUninstallProcesses { apps, processes });
+                }
+                Ok(WorkerEvent::UninstallProcessesClosed {
+                    apps,
+                    failed,
+                    remaining,
+                }) => {
+                    self.uninstall_watch_rx = None;
+                    if !failed.is_empty() {
+                        let s = strings(self.settings.language);
+                        let joined = failed.join(", ");
+                        self.toast =
+                            Some((fill(s.toast_close_failed, &[&joined]), ToastKind::Warning));
+                    }
+                    if !remaining.is_empty() {
+                        self.confirm_modal = Some(ConfirmAction::CloseUninstallProcesses {
+                            apps,
+                            processes: remaining,
+                        });
+                    } else {
+                        self.busy = true;
+                        let (tx, rx) = mpsc::channel();
+                        let ctx = self.egui_ctx.clone();
+                        self.uninstall_watch_rx = Some(rx);
+                        std::thread::spawn(move || {
+                            std::thread::sleep(std::time::Duration::from_millis(800));
+                            let refreshed = list_installed_apps();
+                            let still_present: HashSet<String> =
+                                refreshed.iter().map(|a| a.id.clone()).collect();
+                            let mut residuals = Vec::new();
+                            let mut seen = HashSet::new();
+                            for app in &apps {
+                                if !still_present.contains(&app.id) {
+                                    collect_residuals(app, &mut residuals, &mut seen);
+                                }
+                            }
+                            let _ = tx.send(WorkerEvent::UninstallWatched {
+                                apps: refreshed,
+                                residuals,
+                            });
+                            ctx.request_repaint();
+                        });
+                    }
+                }
                 Ok(WorkerEvent::UninstallWatched { apps, residuals }) => {
                     self.uninstall_watch_rx = None;
                     self.busy = false;
                     if !apps.is_empty() {
                         self.uninstall_apps = apps;
                         self.uninstall_loaded = true;
-                        let live: HashSet<String> = self
-                            .uninstall_apps
-                            .iter()
-                            .map(|a| a.id.clone())
-                            .collect();
+                        let live: HashSet<String> =
+                            self.uninstall_apps.iter().map(|a| a.id.clone()).collect();
                         self.uninstall_selected.retain(|id| live.contains(id));
                     }
                     let s = strings(self.settings.language);
                     if residuals.is_empty() {
-                        self.toast = Some((
-                            s.uninstall_residual_none.to_string(),
-                            ToastKind::Success,
-                        ));
+                        self.toast =
+                            Some((s.uninstall_residual_none.to_string(), ToastKind::Success));
                     } else {
                         let selected: HashSet<usize> = (0..residuals.len()).collect();
                         self.residual_scan = Some(ResidualScan {
@@ -899,10 +962,7 @@ impl WCleanerApp {
                             .map(|r| r.depth_truncated_dirs)
                             .sum();
                         if total_truncated > 0 {
-                            msg.push_str(&fill(
-                                s.scan_depth_cap,
-                                &[&total_truncated.to_string()],
-                            ));
+                            msg.push_str(&fill(s.scan_depth_cap, &[&total_truncated.to_string()]));
                         }
                         self.toast = Some((msg, ToastKind::Info));
                     } else {
@@ -972,7 +1032,8 @@ impl WCleanerApp {
 
                     // If any files failed due to PermissionDenied and we are not elevated, prompt UAC
                     if permission_denied_files > 0 && !is_running_as_admin() {
-                        self.confirm_modal = Some(ConfirmAction::ElevateForClean(permission_denied_files));
+                        self.confirm_modal =
+                            Some(ConfirmAction::ElevateForClean(permission_denied_files));
                     }
                 }
                 WorkerEvent::DuplicatesScanned(groups) => {
@@ -995,7 +1056,11 @@ impl WCleanerApp {
                     };
                     self.toast = Some((
                         msg,
-                        if count == 0 { ToastKind::Success } else { ToastKind::Info },
+                        if count == 0 {
+                            ToastKind::Success
+                        } else {
+                            ToastKind::Info
+                        },
                     ));
                 }
                 WorkerEvent::DuplicatesDeleted {
@@ -1040,7 +1105,11 @@ impl WCleanerApp {
                     };
                     self.toast = Some((
                         msg,
-                        if summary.failed_count > 0 { ToastKind::Warning } else { ToastKind::Success },
+                        if summary.failed_count > 0 {
+                            ToastKind::Warning
+                        } else {
+                            ToastKind::Success
+                        },
                     ));
                 }
                 WorkerEvent::AiCacheScanned(items) => {
@@ -1094,7 +1163,9 @@ impl WCleanerApp {
                         kind,
                     ));
                 }
-                WorkerEvent::UninstallWatched { .. } => {
+                WorkerEvent::UninstallProcessesDetected { .. }
+                | WorkerEvent::UninstallProcessesClosed { .. }
+                | WorkerEvent::UninstallWatched { .. } => {
                     // Routed through the dedicated watch channel; ignore here.
                 }
                 WorkerEvent::OrphansScanned(items) => {
@@ -1109,10 +1180,7 @@ impl WCleanerApp {
                             .count();
                         let dirs = items.len() - stale;
                         self.toast = Some((
-                            fill(
-                                s.orphan_loaded,
-                                &[&stale.to_string(), &dirs.to_string()],
-                            ),
+                            fill(s.orphan_loaded, &[&stale.to_string(), &dirs.to_string()]),
                             ToastKind::Info,
                         ));
                         // Stale entries are definitely gone -> pre-checked;
@@ -1140,7 +1208,11 @@ impl WCleanerApp {
                                 &summary.reg_failed.to_string(),
                             ],
                         ),
-                        if bad > 0 { ToastKind::Warning } else { ToastKind::Success },
+                        if bad > 0 {
+                            ToastKind::Warning
+                        } else {
+                            ToastKind::Success
+                        },
                     ));
                 }
                 WorkerEvent::AiCacheCleaned {
@@ -1195,10 +1267,7 @@ impl WCleanerApp {
                     self.tweak_states = states.into_iter().collect();
                     if !silent {
                         let s = strings(self.settings.language);
-                        let msg = fill(
-                            s.tweaks_checked,
-                            &[&self.tweak_states.len().to_string()],
-                        );
+                        let msg = fill(s.tweaks_checked, &[&self.tweak_states.len().to_string()]);
                         self.toast = Some((msg, ToastKind::Info));
                     }
                 }
@@ -1210,10 +1279,7 @@ impl WCleanerApp {
                     needs_reboot,
                 } => {
                     let s = strings(self.settings.language);
-                    let mut note = fill(
-                        s.tweaks_done,
-                        &[&applied.to_string(), &reset.to_string()],
-                    );
+                    let mut note = fill(s.tweaks_done, &[&applied.to_string(), &reset.to_string()]);
                     if failed > 0 {
                         note.push_str(&fill(s.tweaks_failed, &[&failed.to_string()]));
                     }
@@ -1224,7 +1290,11 @@ impl WCleanerApp {
                     }
                     self.toast = Some((
                         note,
-                        if failed > 0 { ToastKind::Warning } else { ToastKind::Success },
+                        if failed > 0 {
+                            ToastKind::Warning
+                        } else {
+                            ToastKind::Success
+                        },
                     ));
                     self.tweak_selected.clear();
                     self.start_check_tweaks(true);
@@ -1318,7 +1388,11 @@ impl WCleanerApp {
                         }
                         self.toast = Some((
                             msg,
-                            if skipped > 0 { ToastKind::Warning } else { ToastKind::Success },
+                            if skipped > 0 {
+                                ToastKind::Warning
+                            } else {
+                                ToastKind::Success
+                            },
                         ));
                     } else {
                         let s = strings(self.settings.language);

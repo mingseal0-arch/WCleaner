@@ -95,9 +95,7 @@ impl TweakDatabase {
     /// Loads from embedded or in-memory INI strings (used in standalone single-EXE mode).
     pub fn from_str(rules_ini: &str, lang_ini: Option<&str>) -> Self {
         let rules = parse_win_rules(rules_ini);
-        let translations = lang_ini
-            .map(parse_rule_translations)
-            .unwrap_or_default();
+        let translations = lang_ini.map(parse_rule_translations).unwrap_or_default();
         Self {
             rules,
             translations,
@@ -158,11 +156,20 @@ impl TweakDatabase {
     }
 
     pub fn reset(rule: &TweakRule) -> Result<()> {
-        for op in &rule.ops {
-            let Some(def) = &op.default_value else {
-                return Err(anyhow!("Rule {} has no default value", rule.id));
-            };
-            execute_action(&op.path, &op.value_name, def)?;
+        // Validate the complete rule before the first registry mutation so a
+        // missing default cannot leave a multi-operation rule half-reset.
+        let defaults: Vec<&TweakActionValue> = rule
+            .ops
+            .iter()
+            .map(|op| {
+                op.default_value
+                    .as_ref()
+                    .ok_or_else(|| anyhow!("Rule {} has no default value", rule.id))
+            })
+            .collect::<Result<_>>()?;
+
+        for (op, default) in rule.ops.iter().zip(defaults) {
+            execute_action(&op.path, &op.value_name, default)?;
         }
         Ok(())
     }
@@ -207,8 +214,12 @@ fn execute_action(path: &str, value_name: &str, action: &TweakActionValue) -> Re
     match action {
         TweakActionValue::DeleteKey => registry::delete_key_tree(path),
         TweakActionValue::DeleteValue => registry::delete_value(path, value_name),
-        TweakActionValue::Dword(v) => registry::write_value(path, value_name, &RegValueData::Dword(*v)),
-        TweakActionValue::Qword(v) => registry::write_value(path, value_name, &RegValueData::Qword(*v)),
+        TweakActionValue::Dword(v) => {
+            registry::write_value(path, value_name, &RegValueData::Dword(*v))
+        }
+        TweakActionValue::Qword(v) => {
+            registry::write_value(path, value_name, &RegValueData::Qword(*v))
+        }
         TweakActionValue::String(s) => {
             registry::write_value(path, value_name, &RegValueData::String(s.clone()))
         }
@@ -268,13 +279,14 @@ fn parse_win_rules(content: &str) -> Vec<TweakRule> {
     let mut current_name: Option<String> = None;
     let mut kv: HashMap<String, String> = HashMap::new();
 
-    let flush = |name: Option<String>, kv: &mut HashMap<String, String>, out: &mut Vec<TweakRule>| {
-        let Some(id) = name else { return };
-        if let Some(rule) = build_rule(id, kv) {
-            out.push(rule);
-        }
-        kv.clear();
-    };
+    let flush =
+        |name: Option<String>, kv: &mut HashMap<String, String>, out: &mut Vec<TweakRule>| {
+            let Some(id) = name else { return };
+            if let Some(rule) = build_rule(id, kv) {
+                out.push(rule);
+            }
+            kv.clear();
+        };
 
     for raw_line in content.split(|c| c == '\r' || c == '\n') {
         let line = raw_line.trim();

@@ -276,6 +276,66 @@ impl WCleanerApp {
             return;
         }
 
+        if let ConfirmAction::CloseUninstallProcesses { apps, processes } = action {
+            let mut open = true;
+            egui::Window::new(s.modal_uninstall_proc_title)
+                .open(&mut open).collapsible(false).resizable(true)
+                .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+                .show(ctx, |ui| {
+                    ui.set_min_width(500.0);
+                    ui.label(s.modal_uninstall_proc_body);
+                    ui.add_space(8.0);
+                    egui::ScrollArea::vertical().max_height(220.0).show(ui, |ui| {
+                        for p in &processes {
+                            ui.label(format!("{}  PID {}\n{}\n{}", p.process_name, p.pid, p.app_name, p.executable_path));
+                        }
+                    });
+                    ui.add_space(10.0);
+                    ui.horizontal(|ui| {
+                        if primary_cta_button(ui, pal, None, s.modal_uninstall_proc_close, true)
+                            .clicked()
+                        {
+                            self.confirm_modal = None;
+                            let apps = apps.clone();
+                            let processes = processes.clone();
+                            let ctx = self.egui_ctx.clone();
+                            let (tx, rx) = mpsc::channel();
+                            self.uninstall_watch_rx = Some(rx);
+                            self.busy = true;
+                            std::thread::spawn(move || {
+                                let failed = close_uninstall_processes(&processes);
+                                std::thread::sleep(std::time::Duration::from_millis(600));
+                                let remaining = detect_uninstall_processes(&apps);
+                                let _ = tx.send(WorkerEvent::UninstallProcessesClosed { apps, failed, remaining });
+                                ctx.request_repaint();
+                            });
+                        }
+                        if compact_pill_button(ui, pal, s.modal_uninstall_proc_skip, false)
+                            .clicked()
+                        {
+                            self.confirm_modal = None;
+                            let apps = apps.clone();
+                            let ctx = self.egui_ctx.clone();
+                            let (tx, rx) = mpsc::channel();
+                            self.uninstall_watch_rx = Some(rx);
+                            self.busy = true;
+                            std::thread::spawn(move || {
+                                let refreshed = list_installed_apps();
+                                let still_present: HashSet<String> = refreshed.iter().map(|a| a.id.clone()).collect();
+                                let mut residuals = Vec::new(); let mut seen = HashSet::new();
+                                for app in &apps { if !still_present.contains(&app.id) { collect_residuals(app, &mut residuals, &mut seen); } }
+                                let _ = tx.send(WorkerEvent::UninstallWatched { apps: refreshed, residuals }); ctx.request_repaint();
+                            });
+                        }
+                        if compact_pill_button(ui, pal, s.btn_cancel, false).clicked() { self.confirm_modal = None; }
+                    });
+                });
+            if !open {
+                self.confirm_modal = None;
+            }
+            return;
+        }
+
         if let ConfirmAction::ElevateForClean(denied_count) = action {
             let mut open = true;
             let title = s.modal_elevate_title;
@@ -343,7 +403,9 @@ impl WCleanerApp {
                 .show(ctx, |ui| {
                     ui.set_min_width(360.0);
                     let msg = fill(s.modal_reg_body, &[&issues.len().to_string()]);
-                    ui.add(egui::Label::new(egui::RichText::new(msg).color(pal.text_secondary)).wrap());
+                    ui.add(
+                        egui::Label::new(egui::RichText::new(msg).color(pal.text_secondary)).wrap(),
+                    );
                     if !breakdown.is_empty() {
                         ui.add_space(6.0);
                         ui.label(
@@ -394,7 +456,9 @@ impl WCleanerApp {
                         s.modal_uninstall_body,
                         &[&apps.len().to_string(), &names.join("\n")],
                     );
-                    ui.add(egui::Label::new(egui::RichText::new(msg).color(pal.text_secondary)).wrap());
+                    ui.add(
+                        egui::Label::new(egui::RichText::new(msg).color(pal.text_secondary)).wrap(),
+                    );
                     ui.add_space(6.0);
                     ui.add(
                         egui::Label::new(
@@ -433,6 +497,7 @@ impl WCleanerApp {
             ConfirmAction::DeleteDuplicates(p, b) => (p.len(), *b),
             ConfirmAction::DeleteAiCache(i, b) => (i.len(), *b),
             ConfirmAction::CloseLockingApps { .. }
+            | ConfirmAction::CloseUninstallProcesses { .. }
             | ConfirmAction::ElevateForClean(_)
             | ConfirmAction::CleanRegistry(_)
             | ConfirmAction::Uninstall(_) => unreachable!(),

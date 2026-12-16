@@ -9,7 +9,7 @@ impl WCleanerApp {
 
         egui::Frame::none()
             .fill(pal.bg_page)
-            .inner_margin(Margin::symmetric(14.0, 8.0))
+            .inner_margin(Margin::symmetric(16.0, 8.0))
             .show(ui, |ui| {
                 let opts = [
                     (DupFilter::All, s.dup_filter_all),
@@ -23,7 +23,7 @@ impl WCleanerApp {
 
         egui::Frame::none()
             .fill(pal.bg_page)
-            .inner_margin(Margin::symmetric(14.0, 8.0))
+            .inner_margin(Margin::symmetric(16.0, 8.0))
             .show(ui, |ui| {
                 ui.horizontal_wrapped(|ui| {
                     if compact_pill_button(ui, pal, s.btn_add_folder, false).clicked() {
@@ -61,10 +61,8 @@ impl WCleanerApp {
                                 }
                                 self.dup_path_input.clear();
                             } else {
-                                self.toast = Some((
-                                    fill(s.path_not_found, &[raw]),
-                                    ToastKind::Warning,
-                                ));
+                                self.toast =
+                                    Some((fill(s.path_not_found, &[raw]), ToastKind::Warning));
                             }
                         }
                     }
@@ -126,7 +124,10 @@ impl WCleanerApp {
                     let mode_ok = match self.dup_filter {
                         DupFilter::All => true,
                         DupFilter::SameContent => {
-                            matches!(g.reason, DuplicateReason::SameContent | DuplicateReason::SameSize)
+                            matches!(
+                                g.reason,
+                                DuplicateReason::SameContent | DuplicateReason::SameSize
+                            )
                         }
                         DupFilter::SameName => g.reason == DuplicateReason::SameName,
                         DupFilter::Numbered => g.reason == DuplicateReason::NumberedCopy,
@@ -172,7 +173,7 @@ impl WCleanerApp {
                     egui::Frame::none()
                         .fill(pal.bg_surface)
                         .stroke(Stroke::new(1.0_f32, pal.border_light))
-                        .rounding(Rounding::same(8.0))
+                        .rounding(Rounding::same(6.0))
                         .outer_margin(Margin::symmetric(10.0, 4.0))
                         .inner_margin(Margin::symmetric(12.0, 6.0))
                         .show(ui, |ui| {

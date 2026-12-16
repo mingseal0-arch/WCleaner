@@ -10,6 +10,103 @@ pub struct LockingApp {
     pub display_name_en: String,
 }
 
+/// A running process confidently associated with an uninstall target.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UninstallProcess {
+    pub process_name: String,
+    pub executable_path: String,
+    pub pid: u32,
+    pub app_name: String,
+}
+
+/// Detects running executables whose path is contained by an app's registered
+/// install location. Windows process command-line/path data is queried through
+/// PowerShell; uncertain name-only matches are deliberately excluded.
+#[cfg(windows)]
+pub fn detect_uninstall_processes(
+    apps: &[crate::uninstall::InstalledApp],
+) -> Vec<UninstallProcess> {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let mut out = Vec::new();
+    for app in apps {
+        let root = app.install_location.trim();
+        if root.is_empty() {
+            continue;
+        }
+        // `powershell -Command` appends trailing arguments to the command text
+        // instead of populating $args, and backtick escapes are inert inside
+        // single quotes, so the path is inlined as a single-quoted PowerShell
+        // literal (embedded quotes doubled) and the format string is
+        // double-quoted so `t expands to a real tab.
+        let root_literal = root.replace('\'', "''");
+        let script = "$root=[IO.Path]::GetFullPath('".to_owned()
+            + &root_literal
+            + "').TrimEnd('\\')+'\\'; Get-CimInstance Win32_Process | Where-Object { $_.ExecutablePath -and $_.ExecutablePath.StartsWith($root,[StringComparison]::OrdinalIgnoreCase) } | ForEach-Object { \"{0}`t{1}`t{2}\" -f $_.ProcessId,$_.Name,$_.ExecutablePath }";
+        let output = std::process::Command::new("powershell.exe")
+            .args(["-NoProfile", "-NonInteractive", "-Command", &script])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output();
+        let Ok(output) = output else { continue };
+        if !output.status.success() {
+            continue;
+        }
+        for line in String::from_utf8_lossy(&output.stdout).lines() {
+            let mut parts = line.splitn(3, '\t');
+            let (Some(pid), Some(name), Some(path)) = (parts.next(), parts.next(), parts.next())
+            else {
+                continue;
+            };
+            let Ok(pid) = pid.trim().parse::<u32>() else {
+                continue;
+            };
+            if pid == std::process::id() || name.eq_ignore_ascii_case("wcleaner.exe") {
+                continue;
+            }
+            let path = path.trim();
+            if !path.is_empty() && !out.iter().any(|p: &UninstallProcess| p.pid == pid) {
+                out.push(UninstallProcess {
+                    process_name: name.trim().into(),
+                    executable_path: path.into(),
+                    pid,
+                    app_name: app.name.clone(),
+                });
+            }
+        }
+    }
+    out
+}
+
+#[cfg(not(windows))]
+pub fn detect_uninstall_processes(
+    _apps: &[crate::uninstall::InstalledApp],
+) -> Vec<UninstallProcess> {
+    Vec::new()
+}
+
+/// Gracefully requests closure for explicitly confirmed PIDs; never force-kills.
+#[cfg(windows)]
+pub fn close_uninstall_processes(processes: &[UninstallProcess]) -> Vec<String> {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let mut failed = Vec::new();
+    for process in processes {
+        let status = std::process::Command::new("taskkill")
+            .args(["/PID", &process.pid.to_string(), "/T"])
+            .creation_flags(CREATE_NO_WINDOW)
+            .status();
+        if !matches!(status, Ok(s) if s.success()) {
+            failed.push(format!("{} (PID {})", process.process_name, process.pid));
+        }
+    }
+    failed
+}
+
+#[cfg(not(windows))]
+pub fn close_uninstall_processes(_processes: &[UninstallProcess]) -> Vec<String> {
+    Vec::new()
+}
+
 impl LockingApp {
     pub fn display_name(&self, lang: Lang) -> &str {
         match lang {
@@ -248,7 +345,8 @@ pub fn detect_running_locking_apps(scans: &[ScanResult]) -> Vec<LockingApp> {
     matched
 }
 
-/// Force-closes the specified running apps so Windows releases their file locks before cleaning.
+/// Requests graceful closure of the specified apps before cleaning.
+/// The caller must explicitly confirm this action; no force-kill is performed.
 #[cfg(windows)]
 pub fn close_locking_apps(apps: &[LockingApp]) -> usize {
     use std::os::windows::process::CommandExt;
@@ -257,7 +355,7 @@ pub fn close_locking_apps(apps: &[LockingApp]) -> usize {
     let mut closed = 0usize;
     for app in apps {
         if let Ok(status) = std::process::Command::new("taskkill")
-            .args(["/IM", &app.process_name, "/F", "/T"])
+            .args(["/IM", &app.process_name, "/T"])
             .creation_flags(CREATE_NO_WINDOW)
             .status()
         {

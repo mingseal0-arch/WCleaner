@@ -30,11 +30,7 @@ impl CleaningService {
         }
     }
 
-    pub fn scan_entries(
-        &self,
-        entries: &[CleanerEntry],
-        cancel: &AtomicBool,
-    ) -> Vec<ScanResult> {
+    pub fn scan_entries(&self, entries: &[CleanerEntry], cancel: &AtomicBool) -> Vec<ScanResult> {
         let never = AtomicU64::new(0);
         self.scan_entries_with_progress(entries, cancel, &never)
     }
@@ -94,35 +90,42 @@ impl CleaningService {
                 }
 
                 let recursive = fk.flags.recurse || fk.flags.remove_self;
-                visit_files(&dir, recursive, 24, cancel, &mut depth_truncated, &mut |path, size| {
-                    let file_name = path
-                        .file_name()
-                        .map(|s| s.to_string_lossy().to_string())
-                        .unwrap_or_default();
-                    if !patterns.iter().any(|p| wildcard_match(&file_name, p)) {
-                        return;
-                    }
-                    let path_str = path.to_string_lossy().to_string();
-                    if is_protected_path(&path_str)
-                        || is_file_excluded(path, &path_str, &all_exclusions)
-                    {
-                        return;
-                    }
-                    // Filter out files currently locked by Windows OS/drivers/services
-                    // (which cannot be deleted even as Administrator), while keeping
-                    // files belonging to user apps that our pre-clean dialog can close.
-                    if !can_delete_file_now(path) && !is_closeable_app_path(&path_str) {
-                        return;
-                    }
-                    let key = path_str.to_ascii_lowercase();
-                    if seen_files.insert(key) {
-                        result.total_bytes = result.total_bytes.saturating_add(size);
-                        result.files.push(FoundFile {
-                            path: path_str,
-                            size,
-                        });
-                    }
-                });
+                visit_files(
+                    &dir,
+                    recursive,
+                    24,
+                    cancel,
+                    &mut depth_truncated,
+                    &mut |path, size| {
+                        let file_name = path
+                            .file_name()
+                            .map(|s| s.to_string_lossy().to_string())
+                            .unwrap_or_default();
+                        if !patterns.iter().any(|p| wildcard_match(&file_name, p)) {
+                            return;
+                        }
+                        let path_str = path.to_string_lossy().to_string();
+                        if is_protected_path(&path_str)
+                            || is_file_excluded(path, &path_str, &all_exclusions)
+                        {
+                            return;
+                        }
+                        // Filter out files currently locked by Windows OS/drivers/services
+                        // (which cannot be deleted even as Administrator), while keeping
+                        // files belonging to user apps that our pre-clean dialog can close.
+                        if !can_delete_file_now(path) && !is_closeable_app_path(&path_str) {
+                            return;
+                        }
+                        let key = path_str.to_ascii_lowercase();
+                        if seen_files.insert(key) {
+                            result.total_bytes = result.total_bytes.saturating_add(size);
+                            result.files.push(FoundFile {
+                                path: path_str,
+                                size,
+                            });
+                        }
+                    },
+                );
             }
         }
 
@@ -172,6 +175,7 @@ impl CleaningService {
         // isn't falsely counted as "skipped" by another rule.
         let claimed: Mutex<HashSet<String>> = Mutex::new(HashSet::new());
 
+        let global_exclusions = self.global_exclusions.clone();
         scans
             .par_iter()
             .map(|scan| {
@@ -216,6 +220,8 @@ impl CleaningService {
                     }
                 }
 
+                let all_exclusions = self.resolve_exclusions(&global_exclusions);
+
                 // Safely prune empty directories for REMOVESELF FileKeys (skipping symlinks/junctions).
                 // Paths were captured at scan time, avoiding an O(n) per-result entry lookup
                 // (and the ambiguity when two rules share the same name).
@@ -225,7 +231,7 @@ impl CleaningService {
                             break;
                         }
                         for dir in self.expander.resolve_paths(raw) {
-                            prune_empty_dirs(&dir, 12, cancel);
+                            prune_empty_dirs(&dir, 12, cancel, &all_exclusions);
                         }
                     }
                 }
@@ -283,6 +289,15 @@ fn is_protected_path(path_str: &str) -> bool {
     PROTECTED_PATH_FRAGMENTS
         .iter()
         .any(|frag| lower.contains(frag))
+}
+
+fn is_path_excluded(path: &Path, excludes: &[ResolvedExclude]) -> bool {
+    let path_str = path.to_string_lossy().replace('/', "\\");
+    let lower = path_str.to_ascii_lowercase();
+    excludes.iter().any(|ex| {
+        ex.kind == ExcludeType::Path
+            && (lower == ex.path_lower || lower.starts_with(&format!("{}\\", ex.path_lower)))
+    })
 }
 
 fn is_file_excluded(path: &Path, path_str: &str, excludes: &[ResolvedExclude]) -> bool {
@@ -490,8 +505,17 @@ fn visit_files(
     }
 }
 
-fn prune_empty_dirs(root: &Path, max_depth: usize, cancel: &AtomicBool) {
-    if cancel.load(Ordering::Relaxed) || max_depth == 0 || is_reparse_point(root) {
+fn prune_empty_dirs(
+    root: &Path,
+    max_depth: usize,
+    cancel: &AtomicBool,
+    excludes: &[ResolvedExclude],
+) {
+    if cancel.load(Ordering::Relaxed)
+        || max_depth == 0
+        || is_reparse_point(root)
+        || is_path_excluded(root, excludes)
+    {
         return;
     }
     if let Ok(rd) = std::fs::read_dir(root) {
@@ -505,7 +529,7 @@ fn prune_empty_dirs(root: &Path, max_depth: usize, cancel: &AtomicBool) {
             if ft.is_dir() && !ft.is_symlink() {
                 let p = entry.path();
                 if !is_reparse_point(&p) {
-                    prune_empty_dirs(&p, max_depth - 1, cancel);
+                    prune_empty_dirs(&p, max_depth - 1, cancel, excludes);
                 }
             }
         }
@@ -519,11 +543,8 @@ mod tests {
     use crate::models::FoundFile;
 
     fn make_temp_dir(label: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!(
-            "wcleaner_test_{}_{}",
-            label,
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("wcleaner_test_{}_{}", label, std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
@@ -543,6 +564,51 @@ mod tests {
         assert!(!file.exists());
         // Deleting again should return Ok(false), not Err
         assert_eq!(force_remove_file(&file).unwrap(), false);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn remove_self_scan_is_kept_when_no_files_match() {
+        let dir = make_temp_dir("remove_self_empty_scan");
+        let entry = CleanerEntry {
+            file_keys: vec![crate::models::FileKeyEntry {
+                path: dir.to_string_lossy().to_string(),
+                pattern: "*.log".into(),
+                flags: crate::models::FileKeyFlags {
+                    recurse: false,
+                    remove_self: true,
+                },
+            }],
+            ..Default::default()
+        };
+        let svc = CleaningService::new(Vec::new());
+        let scan = svc.scan_entry(&entry, &AtomicBool::new(false));
+        assert!(scan.files.is_empty());
+        assert!(!scan.is_empty());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn remove_self_pruning_respects_excluded_directories() {
+        let dir = make_temp_dir("remove_self_exclude");
+        let excluded = dir.join("keep");
+        std::fs::create_dir_all(&excluded).unwrap();
+        let excluded_str = excluded.to_string_lossy().to_string();
+        let scans = vec![ScanResult {
+            entry_name: "Rule".into(),
+            remove_self_paths: vec![dir.to_string_lossy().to_string()],
+            ..Default::default()
+        }];
+        let exclusion = ExcludeKeyEntry {
+            kind: ExcludeType::Path,
+            path: excluded_str,
+            pattern: None,
+        };
+
+        CleaningService::new(vec![exclusion]).clean_scan_results(&scans, &AtomicBool::new(false));
+        assert!(excluded.is_dir());
 
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -629,14 +695,9 @@ mod tests {
         let mut found: Vec<String> = Vec::new();
         let mut truncated = 0usize;
         let cancel = AtomicBool::new(false);
-        visit_files(
-            &dir,
-            true,
-            1,
-            &cancel,
-            &mut truncated,
-            &mut |p, _| found.push(p.to_string_lossy().to_string()),
-        );
+        visit_files(&dir, true, 1, &cancel, &mut truncated, &mut |p, _| {
+            found.push(p.to_string_lossy().to_string())
+        });
         assert_eq!(truncated, 1);
         assert!(found.is_empty()); // file below the cap is not reported
 

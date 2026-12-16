@@ -14,14 +14,38 @@ pub(crate) fn handle_frameless_resize(ctx: &egui::Context) {
     let bottom = pos.y >= screen.bottom() - edge;
 
     let dir = match (left, right, top, bottom) {
-        (true, _, true, _) => Some((egui::ResizeDirection::NorthWest, egui::CursorIcon::ResizeNwSe)),
-        (_, true, true, _) => Some((egui::ResizeDirection::NorthEast, egui::CursorIcon::ResizeNeSw)),
-        (true, _, _, true) => Some((egui::ResizeDirection::SouthWest, egui::CursorIcon::ResizeNeSw)),
-        (_, true, _, true) => Some((egui::ResizeDirection::SouthEast, egui::CursorIcon::ResizeNwSe)),
-        (true, _, _, _) => Some((egui::ResizeDirection::West, egui::CursorIcon::ResizeHorizontal)),
-        (_, true, _, _) => Some((egui::ResizeDirection::East, egui::CursorIcon::ResizeHorizontal)),
-        (_, _, true, _) => Some((egui::ResizeDirection::North, egui::CursorIcon::ResizeVertical)),
-        (_, _, _, true) => Some((egui::ResizeDirection::South, egui::CursorIcon::ResizeVertical)),
+        (true, _, true, _) => Some((
+            egui::ResizeDirection::NorthWest,
+            egui::CursorIcon::ResizeNwSe,
+        )),
+        (_, true, true, _) => Some((
+            egui::ResizeDirection::NorthEast,
+            egui::CursorIcon::ResizeNeSw,
+        )),
+        (true, _, _, true) => Some((
+            egui::ResizeDirection::SouthWest,
+            egui::CursorIcon::ResizeNeSw,
+        )),
+        (_, true, _, true) => Some((
+            egui::ResizeDirection::SouthEast,
+            egui::CursorIcon::ResizeNwSe,
+        )),
+        (true, _, _, _) => Some((
+            egui::ResizeDirection::West,
+            egui::CursorIcon::ResizeHorizontal,
+        )),
+        (_, true, _, _) => Some((
+            egui::ResizeDirection::East,
+            egui::CursorIcon::ResizeHorizontal,
+        )),
+        (_, _, true, _) => Some((
+            egui::ResizeDirection::North,
+            egui::CursorIcon::ResizeVertical,
+        )),
+        (_, _, _, true) => Some((
+            egui::ResizeDirection::South,
+            egui::CursorIcon::ResizeVertical,
+        )),
         _ => None,
     };
 
@@ -57,7 +81,8 @@ pub(crate) fn render_flat_row(
     } else {
         pal.bg_page
     };
-    ui.painter().rect_filled(rect, Rounding::ZERO, bg);
+    ui.painter()
+        .rect_filled(rect.shrink2(Vec2::new(2.0, 1.0)), Rounding::same(6.0), bg);
 
     if selected {
         let bar = Rect::from_min_size(rect.left_top(), Vec2::new(3.0, rect.height()));
@@ -65,7 +90,10 @@ pub(crate) fn render_flat_row(
     }
 
     ui.painter().line_segment(
-        [Pos2::new(rect.left(), rect.bottom()), Pos2::new(rect.right(), rect.bottom())],
+        [
+            Pos2::new(rect.left(), rect.bottom()),
+            Pos2::new(rect.right(), rect.bottom()),
+        ],
         Stroke::new(1.0_f32, pal.border_light),
     );
 
@@ -77,7 +105,10 @@ pub(crate) fn render_flat_row(
     let right_reserve = 175.0_f32.min(inner.width() * 0.42);
     let left_rect = Rect::from_min_max(
         inner.left_top(),
-        Pos2::new((inner.right() - right_reserve - 6.0).max(inner.left() + 60.0), inner.bottom()),
+        Pos2::new(
+            (inner.right() - right_reserve - 6.0).max(inner.left() + 60.0),
+            inner.bottom(),
+        ),
     );
     let right_rect = Rect::from_min_max(
         Pos2::new(inner.right() - right_reserve, inner.top()),
@@ -132,16 +163,15 @@ pub(crate) fn draw_hairline(ui: &mut egui::Ui, pal: Palette) {
 /// Centered empty-state hint with generous horizontal padding so text never hugs window edges.
 pub(crate) fn render_empty_state(ui: &mut egui::Ui, pal: Palette, text: &str) {
     egui::Frame::none()
-        .inner_margin(Margin::symmetric(38.0, 52.0))
+        .fill(pal.bg_surface)
+        .stroke(Stroke::new(1.0_f32, pal.border_light))
+        .rounding(Rounding::same(8.0))
+        .inner_margin(Margin::symmetric(24.0, 32.0))
         .show(ui, |ui| {
             ui.vertical_centered(|ui| {
                 ui.add(
-                    egui::Label::new(
-                        egui::RichText::new(text)
-                            .color(pal.text_muted)
-                            .size(13.2),
-                    )
-                    .wrap(),
+                    egui::Label::new(egui::RichText::new(text).color(pal.text_muted).size(13.2))
+                        .wrap(),
                 );
             });
         });
@@ -169,7 +199,14 @@ pub(crate) fn pick_folder_windows_sta(title: &str) -> Option<PathBuf> {
     );
 
     if let Ok(output) = std::process::Command::new("powershell.exe")
-        .args(["-NoProfile", "-STA", "-WindowStyle", "Hidden", "-Command", &script])
+        .args([
+            "-NoProfile",
+            "-STA",
+            "-WindowStyle",
+            "Hidden",
+            "-Command",
+            &script,
+        ])
         .creation_flags(CREATE_NO_WINDOW)
         .output()
     {
@@ -211,7 +248,14 @@ pub(crate) fn pick_ini_file_windows_sta(title: &str) -> Option<PathBuf> {
     );
 
     if let Ok(output) = std::process::Command::new("powershell.exe")
-        .args(["-NoProfile", "-STA", "-WindowStyle", "Hidden", "-Command", &script])
+        .args([
+            "-NoProfile",
+            "-STA",
+            "-WindowStyle",
+            "Hidden",
+            "-Command",
+            &script,
+        ])
         .creation_flags(CREATE_NO_WINDOW)
         .output()
     {
@@ -248,9 +292,7 @@ pub(crate) fn open_file_in_explorer(path: &str) {
 pub(crate) fn open_folder_in_explorer(dir: &std::path::Path) {
     #[cfg(windows)]
     {
-        let _ = std::process::Command::new("explorer.exe")
-            .arg(dir)
-            .spawn();
+        let _ = std::process::Command::new("explorer.exe").arg(dir).spawn();
     }
     #[cfg(not(windows))]
     {

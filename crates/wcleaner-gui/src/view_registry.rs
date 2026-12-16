@@ -9,7 +9,7 @@ impl WCleanerApp {
 
         egui::Frame::none()
             .fill(pal.bg_page)
-            .inner_margin(Margin::symmetric(14.0, 8.0))
+            .inner_margin(Margin::symmetric(16.0, 8.0))
             .show(ui, |ui| {
                 let opts: &[(RegFilter, &str)] = &[
                     (RegFilter::All, s.reg_filter_all),
@@ -55,12 +55,16 @@ impl WCleanerApp {
         // Action toolbar
         egui::Frame::none()
             .fill(pal.bg_page)
-            .inner_margin(Margin::symmetric(14.0, 8.0))
+            .inner_margin(Margin::symmetric(16.0, 8.0))
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
                     ui.label(
-                        egui::RichText::new(format!("{} ({})", s.reg_items_heading, filtered.len()))
-                            .size(13.5)
+                        egui::RichText::new(format!(
+                            "{} ({})",
+                            s.reg_items_heading,
+                            filtered.len()
+                        ))
+                        .size(13.5)
                         .strong()
                         .color(pal.text_primary),
                     );
@@ -71,7 +75,11 @@ impl WCleanerApp {
                         if compact_pill_button(
                             ui,
                             pal,
-                            if all_selected { s.select_none } else { s.select_all },
+                            if all_selected {
+                                s.select_none
+                            } else {
+                                s.select_all
+                            },
                             false,
                         )
                         .clicked()
@@ -86,7 +94,6 @@ impl WCleanerApp {
                                 }
                             }
                         }
-
                     });
                 });
             });
@@ -125,12 +132,16 @@ impl WCleanerApp {
                     };
 
                     egui::Frame::none()
-                        .fill(if is_sel { pal.accent_soft } else { pal.bg_surface })
+                        .fill(if is_sel {
+                            pal.accent_soft
+                        } else {
+                            pal.bg_surface
+                        })
                         .stroke(Stroke::new(
                             1.0_f32,
                             if is_sel { pal.accent } else { pal.border },
                         ))
-                        .rounding(Rounding::same(10.0))
+                        .rounding(Rounding::same(6.0))
                         .outer_margin(Margin::symmetric(12.0, 4.0))
                         .inner_margin(Margin::symmetric(12.0, 8.0))
                         .show(ui, |ui| {
@@ -142,8 +153,7 @@ impl WCleanerApp {
                             let left_rect = Rect::from_min_max(
                                 hdr_rect.left_top(),
                                 Pos2::new(
-                                    (hdr_rect.right() - right_w - 6.0)
-                                        .max(hdr_rect.left() + 100.0),
+                                    (hdr_rect.right() - right_w - 6.0).max(hdr_rect.left() + 100.0),
                                     hdr_rect.bottom(),
                                 ),
                             );

@@ -187,7 +187,10 @@ pub struct ScanResult {
 
 impl ScanResult {
     pub fn is_empty(&self) -> bool {
-        self.files.is_empty() && self.reg_keys.is_empty()
+        self.files.is_empty()
+            && self.reg_keys.is_empty()
+            && self.remove_self_paths.is_empty()
+            && self.depth_truncated_dirs == 0
     }
 }
 
@@ -222,6 +225,15 @@ pub fn format_bytes(bytes: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn remove_self_only_scan_is_not_empty() {
+        let scan = ScanResult {
+            remove_self_paths: vec![r"C:\\Temp\\Cache".into()],
+            ..Default::default()
+        };
+        assert!(!scan.is_empty());
+    }
 
     #[test]
     fn file_key_parses_pattern_and_multiple_flags() {

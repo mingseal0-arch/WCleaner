@@ -146,7 +146,7 @@ pub fn scan_duplicates(options: &DuplicateScanOptions, cancel: &AtomicBool) -> V
         let all_same_name = list
             .iter()
             .all(|f| f.file_name.to_lowercase() == first_name);
-        if all_same_name && options.match_same_name {
+        if all_same_name && options.match_same_name && !verified_hash {
             return DuplicateReason::SameName;
         }
         let (first_base, _) = normalize_numbered_filename(&list[0].file_name);
@@ -154,7 +154,7 @@ pub fn scan_duplicates(options: &DuplicateScanOptions, cancel: &AtomicBool) -> V
             .iter()
             .all(|f| normalize_numbered_filename(&f.file_name).0 == first_base);
         let any_numbered = list.iter().any(|f| f.is_numbered_copy);
-        if all_same_base && any_numbered && options.match_numbered_copies {
+        if all_same_base && any_numbered && options.match_numbered_copies && !verified_hash {
             return DuplicateReason::NumberedCopy;
         }
         if verified_hash {
@@ -333,7 +333,8 @@ pub fn path_size_cancellable(path: &Path, cancel: &AtomicBool, max_depth: usize)
                 let p = entry.path();
                 if let Ok(ft) = entry.file_type() {
                     if ft.is_file() {
-                        total = total.saturating_add(entry.metadata().map(|m| m.len()).unwrap_or(0));
+                        total =
+                            total.saturating_add(entry.metadata().map(|m| m.len()).unwrap_or(0));
                     } else if ft.is_dir() && !ft.is_symlink() && !is_reparse_point(&p) {
                         let (sub, skipped) = path_size_cancellable(&p, cancel, max_depth - 1);
                         total = total.saturating_add(sub);
@@ -436,7 +437,12 @@ fn sort_group_files(list: &mut [DuplicateFileItem]) {
         a.is_numbered_copy
             .cmp(&b.is_numbered_copy)
             .then_with(|| b.modified_secs.cmp(&a.modified_secs))
-            .then_with(|| a.path.to_string_lossy().len().cmp(&b.path.to_string_lossy().len()))
+            .then_with(|| {
+                a.path
+                    .to_string_lossy()
+                    .len()
+                    .cmp(&b.path.to_string_lossy().len())
+            })
     });
 }
 
@@ -619,7 +625,7 @@ mod tests {
         let cancel = AtomicBool::new(false);
         let groups = scan_duplicates(&opts, &cancel);
         assert_eq!(groups.len(), 1);
-        assert_eq!(groups[0].reason, DuplicateReason::NumberedCopy);
+        assert_eq!(groups[0].reason, DuplicateReason::SameContent);
         assert_eq!(groups[0].files.len(), 2);
 
         let _ = std::fs::remove_dir_all(&dir);
@@ -627,7 +633,8 @@ mod tests {
 
     #[test]
     fn size_only_groups_are_not_auto_selected() {
-        let dir = std::env::temp_dir().join(format!("wcleaner_dup_sizeonly_{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("wcleaner_dup_sizeonly_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
 
@@ -677,6 +684,30 @@ mod tests {
         let selected = smart_select_duplicates(&groups);
         assert_eq!(selected.len(), 1, "verified copy should be auto-selected");
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn same_name_hash_verified_group_is_classified_as_identical_content() {
+        let dir =
+            std::env::temp_dir().join(format!("wcleaner_dup_same_name_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let a = dir.join("Program A");
+        let b = dir.join("Program B");
+        std::fs::create_dir_all(&a).unwrap();
+        std::fs::create_dir_all(&b).unwrap();
+        std::fs::write(a.join("data.bin"), b"same bytes").unwrap();
+        std::fs::write(b.join("data.bin"), b"same bytes").unwrap();
+
+        let opts = DuplicateScanOptions {
+            roots: vec![dir.clone()],
+            min_size_bytes: 1,
+            ..Default::default()
+        };
+        let groups = scan_duplicates(&opts, &AtomicBool::new(false));
+        assert_eq!(groups.len(), 1);
+        assert_eq!(groups[0].reason, DuplicateReason::SameContent);
+        assert!(groups[0].content_verified);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

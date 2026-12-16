@@ -98,11 +98,13 @@ const UNINSTALL_SUBKEY: &str = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Unins
 /// Lists installed applications from the registry uninstall keys.
 ///
 /// Scans the 64-bit and 32-bit machine stores plus the current-user store,
-/// skips hidden system components and de-duplicates entries that share the
-/// same name + version (common for apps registered in both HKLM views).
+/// skips hidden system components and suppresses only duplicate registry keys
+/// within the same scope, preserving distinct install instances.
 #[cfg(windows)]
 pub fn list_installed_apps() -> Vec<InstalledApp> {
-    use winreg::enums::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, KEY_WOW64_32KEY, KEY_WOW64_64KEY};
+    use winreg::enums::{
+        HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, KEY_WOW64_32KEY, KEY_WOW64_64KEY,
+    };
     use winreg::RegKey;
 
     let mut apps: Vec<InstalledApp> = Vec::new();
@@ -136,7 +138,9 @@ pub fn list_installed_apps() -> Vec<InstalledApp> {
             }
 
             let version = read_reg_string(&key, "DisplayVersion");
-            let dedup_key = format!("{}|{}", name.trim().to_ascii_lowercase(), version.to_ascii_lowercase());
+            // Keep distinct registry entries and install scopes: equal display
+            // names/versions can still point to different uninstall targets.
+            let dedup_key = format!("{}|{}", scope.badge(), sub_name.to_ascii_lowercase());
             if !seen.insert(dedup_key) {
                 continue;
             }
@@ -239,7 +243,10 @@ fn split_program_and_args(cmd: &str) -> (String, String) {
     let c = cmd.trim();
     if let Some(rest) = c.strip_prefix('"') {
         if let Some(end) = rest.find('"') {
-            return (c[1..1 + end].to_string(), rest[end + 1..].trim().to_string());
+            return (
+                c[1..1 + end].to_string(),
+                rest[end + 1..].trim().to_string(),
+            );
         }
         return (c[1..].to_string(), String::new());
     }
@@ -322,11 +329,16 @@ fn extract_product_code(cmd: &str) -> Option<String> {
     let start = cmd.find('{')?;
     let end = cmd[start..].find('}')? + start;
     let code = &cmd[start..=end];
-    if code.len() >= 38 {
-        Some(code.to_string())
-    } else {
-        None
-    }
+    let inner = &code[1..code.len() - 1];
+    let parts: Vec<&str> = inner.split('-').collect();
+    let valid = parts.len() == 5
+        && [8, 4, 4, 4, 12]
+            .iter()
+            .zip(parts.iter())
+            .all(|(expected, part)| {
+                part.len() == *expected && part.chars().all(|c| c.is_ascii_hexdigit())
+            });
+    valid.then(|| code.to_string())
 }
 
 /// Resolves a (variable-expanded) uninstall command line into a spawnable
@@ -342,12 +354,30 @@ pub fn resolve_uninstall_command(is_msi: bool, expanded_cmd: &str) -> Option<Uni
     // the registry stored the install-mode `/I{GUID}` form.
     if is_msi || cmd.to_ascii_lowercase().contains("msiexec") {
         if let Some(code) = extract_product_code(cmd) {
+            let (_, rest) = split_program_and_args(cmd);
+            let mut args = split_command_args(&rest);
+            let mut has_product_action = false;
+            for arg in &mut args {
+                let lower = arg.to_ascii_lowercase();
+                if lower.starts_with("/i{") || lower.starts_with("-i{") {
+                    arg.replace_range(1..2, "X");
+                    has_product_action = true;
+                } else if lower.starts_with("/x{") || lower.starts_with("-x{") {
+                    has_product_action = true;
+                }
+            }
+            if !has_product_action {
+                args.insert(0, format!("/X{}", code));
+            }
             return Some(UninstallCommand {
                 program: "msiexec.exe".to_string(),
-                args: vec![format!("/X{}", code)],
+                args,
                 display: cmd.to_string(),
             });
         }
+        // Never fall through and launch an MSI install/repair command when its
+        // product code is malformed or missing.
+        return None;
     }
 
     let (program, rest) = split_program_and_args(cmd);
@@ -462,8 +492,8 @@ pub fn launch_uninstaller(app: &InstalledApp) -> Result<std::process::Child, Str
     // Resolve through the same path used by orphan scans and residual
     // collection (variable expansion + unquoted-path repair) so all three
     // agree on which program an entry points at.
-    let cmd = uninstall_command_for(app)
-        .ok_or_else(|| "unparseable uninstall command".to_string())?;
+    let cmd =
+        uninstall_command_for(app).ok_or_else(|| "unparseable uninstall command".to_string())?;
 
     // Resolve the program to a concrete file first (see `resolve_program`).
     let extra_roots: Vec<PathBuf> = {
@@ -501,11 +531,9 @@ pub fn launch_uninstaller(app: &InstalledApp) -> Result<std::process::Child, Str
         // ERROR_ELEVATION_REQUIRED (740) / ERROR_ACCESS_DENIED (5): the
         // uninstaller needs rights this process lacks (it declares
         // requireAdministrator and WCleaner runs unelevated).
-        Some(740) | Some(5) => {
-            "this uninstaller requires administrator rights; \
+        Some(740) | Some(5) => "this uninstaller requires administrator rights; \
              run WCleaner as administrator and retry"
-                .to_string()
-        }
+            .to_string(),
         _ => e.to_string(),
     })
 }
@@ -606,21 +634,23 @@ pub fn scan_residuals(app: &InstalledApp) -> Vec<ResidualCleanupItem> {
     // 2. Cache/config folders keyed by app or publisher name.
     let candidates = cache_candidate_names(app);
     for root in cache_root_dirs() {
-        collect_matching_dirs(&root, &candidates, CANDIDATE_SCAN_DEPTH, &mut out, &mut seen_dirs);
+        collect_matching_dirs(
+            &root,
+            &candidates,
+            CANDIDATE_SCAN_DEPTH,
+            &mut out,
+            &mut seen_dirs,
+        );
     }
 
     // 3. Registry: the app's own uninstall key (plus its 32/64-bit twin).
     if !app.reg_subkey.is_empty() {
-        let mut reg_paths: Vec<String> = Vec::new();
-        let user_install = app.scope == AppScope::User;
-        if !user_install {
-            // 64-bit native view and the 32-bit WOW6432Node view.
-            reg_paths.push(format!("HKLM\\{}", UNINSTALL_SUBKEY));
-            reg_paths.push(format!("HKLM\\WOW6432Node\\{}", UNINSTALL_SUBKEY));
-        }
-        // Per-user entries live in HKCU; machine entries may also be registered
-        // there (per-user install overrides), so check it too.
-        reg_paths.push(format!("HKCU\\{}", UNINSTALL_SUBKEY));
+        let reg_base = match app.scope {
+            AppScope::Machine64 => format!("HKLM\\{}", UNINSTALL_SUBKEY),
+            AppScope::Machine32 => format!("HKLM\\WOW6432Node\\{}", UNINSTALL_SUBKEY),
+            AppScope::User => format!("HKCU\\{}", UNINSTALL_SUBKEY),
+        };
+        let reg_paths = [reg_base];
         for base in reg_paths {
             let path = format!("{}\\{}", base, app.reg_subkey);
             if seen_regs.insert(path.to_ascii_lowercase()) && crate::registry::key_exists(&path) {
@@ -681,7 +711,9 @@ pub fn clean_residuals(items: &mut [ResidualCleanupItem]) -> ResidualCleanSummar
                 if protected {
                     Err("protected path".to_string())
                 } else {
-                    std::fs::remove_dir_all(path).map(|_| ()).map_err(|e| e.to_string())
+                    std::fs::remove_dir_all(path)
+                        .map(|_| ())
+                        .map_err(|e| e.to_string())
                 }
             }
             ResidualKind::RegistryKey(path) => {
@@ -690,7 +722,9 @@ pub fn clean_residuals(items: &mut [ResidualCleanupItem]) -> ResidualCleanSummar
                     if backup_path.is_none() {
                         Err("registry backup unavailable".to_string())
                     } else {
-                        crate::registry::delete_key_tree(path).map(|_| ()).map_err(|e| e.to_string())
+                        crate::registry::delete_key_tree(path)
+                            .map(|_| ())
+                            .map_err(|e| e.to_string())
                     }
                 }
                 #[cfg(not(windows))]
@@ -742,7 +776,9 @@ fn write_residual_reg_backup(paths: &[&String]) -> Option<PathBuf> {
 
     let mut any = false;
     for path in paths {
-        let Some(hive) = hive_alias(path) else { continue };
+        let Some(hive) = hive_alias(path) else {
+            continue;
+        };
         let Some(sub) = path.strip_prefix(&format!("{}\\", hive)) else {
             continue;
         };
@@ -831,7 +867,11 @@ fn cache_candidate_names(app: &InstalledApp) -> Vec<String> {
     // whose names share generic words, and for legal/stop words that would
     // over-match unrelated folders.
     if !app.is_update {
-        for w in app.name.split_whitespace().chain(app.publisher.split_whitespace()) {
+        for w in app
+            .name
+            .split_whitespace()
+            .chain(app.publisher.split_whitespace())
+        {
             let lw = w.to_ascii_lowercase();
             if w.chars().any(|c| c.is_alphabetic())
                 && lw.len() >= 4
@@ -846,9 +886,26 @@ fn cache_candidate_names(app: &InstalledApp) -> Vec<String> {
 
 /// Words that must never become folder-matching candidates on their own.
 const CANDIDATE_STOPWORDS: &[&str] = &[
-    "inc", "llc", "ltd", "corp", "corporation", "company", "gmbh", "ag",
-    "software", "technologies", "technology", "systems", "system",
-    "international", "update", "security", "version", "the", "and", "for",
+    "inc",
+    "llc",
+    "ltd",
+    "corp",
+    "corporation",
+    "company",
+    "gmbh",
+    "ag",
+    "software",
+    "technologies",
+    "technology",
+    "systems",
+    "system",
+    "international",
+    "update",
+    "security",
+    "version",
+    "the",
+    "and",
+    "for",
 ];
 
 /// Recursively (bounded depth) collects directories whose name contains one of
@@ -1193,10 +1250,21 @@ pub fn scan_orphans() -> Vec<OrphanItem> {
     }
 
     out.sort_by(|a, b| {
-        let ka = if a.kind == OrphanKind::StaleEntry { 0 } else { 1 };
-        let kb = if b.kind == OrphanKind::StaleEntry { 0 } else { 1 };
-        ka.cmp(&kb)
-            .then_with(|| a.label.to_ascii_lowercase().cmp(&b.label.to_ascii_lowercase()))
+        let ka = if a.kind == OrphanKind::StaleEntry {
+            0
+        } else {
+            1
+        };
+        let kb = if b.kind == OrphanKind::StaleEntry {
+            0
+        } else {
+            1
+        };
+        ka.cmp(&kb).then_with(|| {
+            a.label
+                .to_ascii_lowercase()
+                .cmp(&b.label.to_ascii_lowercase())
+        })
     });
     out
 }
@@ -1241,13 +1309,15 @@ pub fn clean_orphans(items: &[OrphanItem]) -> OrphanCleanSummary {
                         }
                         _ => false,
                     })
-                    || !roots.iter().any(|r| {
-                        path_within(&dir_norm, &r.to_string_lossy().to_ascii_lowercase())
-                    });
+                    || !roots
+                        .iter()
+                        .any(|r| path_within(&dir_norm, &r.to_string_lossy().to_ascii_lowercase()));
                 if protected {
                     Err("protected path".to_string())
                 } else {
-                    std::fs::remove_dir_all(dir).map(|_| ()).map_err(|e| e.to_string())
+                    std::fs::remove_dir_all(dir)
+                        .map(|_| ())
+                        .map_err(|e| e.to_string())
                 }
             }
             (None, Some(reg)) => {
@@ -1348,20 +1418,51 @@ mod tests {
         let code = extract_product_code("MsiExec.exe /I{12345678-1234-1234-1234-123456789ABC}");
         assert_eq!(code.unwrap(), "{12345678-1234-1234-1234-123456789ABC}");
         assert_eq!(extract_product_code("unins.exe"), None);
+        assert_eq!(
+            extract_product_code("MsiExec.exe /I{xxxxxxxx-1234-1234-1234-123456789ABC}"),
+            None
+        );
     }
 
     #[test]
     fn msi_install_mode_becomes_uninstall() {
-        let cmd = resolve_uninstall_command(true, "MsiExec.exe /I{12345678-1234-1234-1234-123456789ABC} /QB").unwrap();
+        let cmd = resolve_uninstall_command(
+            true,
+            "MsiExec.exe /I{12345678-1234-1234-1234-123456789ABC} /QB",
+        )
+        .unwrap();
         assert_eq!(cmd.program, "msiexec.exe");
-        assert_eq!(cmd.args, vec!["/X{12345678-1234-1234-1234-123456789ABC}"]);
+        assert_eq!(
+            cmd.args,
+            vec!["/X{12345678-1234-1234-1234-123456789ABC}", "/QB"]
+        );
+    }
+
+    #[test]
+    fn msi_keeps_original_options_and_rejects_invalid_product_code() {
+        let cmd = resolve_uninstall_command(
+            true,
+            "MsiExec.exe /I{12345678-1234-1234-1234-123456789ABC} /QB! REBOOT=ReallySuppress",
+        )
+        .unwrap();
+        assert_eq!(
+            cmd.args,
+            vec![
+                "/X{12345678-1234-1234-1234-123456789ABC}",
+                "/QB!",
+                "REBOOT=ReallySuppress"
+            ]
+        );
+        assert!(resolve_uninstall_command(true, "MsiExec.exe /I{bad-guid}").is_none());
     }
 
     #[test]
     fn bare_msiexec_i_argument_is_normalized() {
-        let cmd =
-            resolve_uninstall_command(false, "MsiExec.exe /I{12345678-1234-1234-1234-123456789ABC}")
-                .unwrap();
+        let cmd = resolve_uninstall_command(
+            false,
+            "MsiExec.exe /I{12345678-1234-1234-1234-123456789ABC}",
+        )
+        .unwrap();
         assert_eq!(cmd.program, "msiexec.exe");
         assert_eq!(cmd.args, vec!["/X{12345678-1234-1234-1234-123456789ABC}"]);
     }
@@ -1385,6 +1486,15 @@ mod tests {
         app.uninstall_string = String::new();
         app.quiet_uninstall_string = String::new();
         assert!(!app.has_uninstall_command());
+    }
+
+    #[test]
+    fn same_name_version_in_distinct_scopes_remains_distinct() {
+        let machine = format!("{}|{}", AppScope::Machine64.badge(), "same-product");
+        let user = format!("{}|{}", AppScope::User.badge(), "same-product");
+        assert_ne!(machine, user);
+        let x86 = format!("{}|{}", AppScope::Machine32.badge(), "same-product");
+        assert_ne!(machine, x86);
     }
 
     #[test]
@@ -1497,7 +1607,9 @@ mod tests {
         app.uninstall_string = r#""C:\nope\app\unins.exe" /S"#.to_string();
         assert!(orphan::entry_is_stale(&app, &|_| false));
         // Uninstaller still present => not stale.
-        assert!(!orphan::entry_is_stale(&app, &|p| p.to_string_lossy().contains("unins")));
+        assert!(!orphan::entry_is_stale(&app, &|p| p
+            .to_string_lossy()
+            .contains("unins")));
         // Nothing absolute to check => never flagged.
         let bare = InstalledApp {
             uninstall_string: "unins.exe".to_string(),
@@ -1545,7 +1657,10 @@ mod tests {
         let args = split_command_args(r#"/INI="C:\Program Files\a.ini" /S"#);
         assert_eq!(
             args,
-            vec!["/INI=C:\\Program Files\\a.ini".to_string(), "/S".to_string()]
+            vec![
+                "/INI=C:\\Program Files\\a.ini".to_string(),
+                "/S".to_string()
+            ]
         );
         assert!(split_command_args("").is_empty());
         assert!(split_command_args("   ").is_empty());

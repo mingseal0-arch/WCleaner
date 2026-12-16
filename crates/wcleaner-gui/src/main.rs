@@ -1,22 +1,24 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod helpers;
+mod modals;
+mod shell;
 mod theme;
 mod types;
-mod helpers;
-mod worker;
-mod shell;
-mod modals;
-mod view_cleaner;
-mod view_duplicates;
 mod view_ai_cache;
-mod view_uninstall;
-mod view_tweaks;
-mod view_disk;
-mod view_registry;
+mod view_cleaner;
 mod view_custom;
+mod view_disk;
+mod view_duplicates;
+mod view_registry;
 mod view_settings;
+mod view_tweaks;
+mod view_uninstall;
+mod worker;
 
-use eframe::egui::{self, Color32, Margin, Pos2, Rect, Rounding, Sense, Stroke, Vec2, ViewportCommand};
+use eframe::egui::{
+    self, Color32, Margin, Pos2, Rect, Rounding, Sense, Stroke, Vec2, ViewportCommand,
+};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
@@ -32,7 +34,9 @@ use wcleaner_core::ai_cache::{
 };
 use wcleaner_core::category::{localize_category, resolve_category};
 use wcleaner_core::detector::DetectionService;
-use wcleaner_core::disk_analyzer::{analyze_disk, list_available_drives, DiskNode, take_skipped_dir_count};
+use wcleaner_core::disk_analyzer::{
+    analyze_disk, list_available_drives, take_skipped_dir_count, DiskNode,
+};
 use wcleaner_core::duplicates::{
     delete_paths, scan_duplicates, smart_select_duplicates, DeleteMode, DeleteSummary,
     DuplicateGroup, DuplicateReason, DuplicateScanOptions,
@@ -41,26 +45,27 @@ use wcleaner_core::i18n::{fill, strings, Lang};
 use wcleaner_core::models::{format_bytes, CleanerEntry, ScanResult};
 use wcleaner_core::parser::Winapp2Parser;
 use wcleaner_core::process_guard::{
-    close_locking_apps, detect_running_locking_apps, LockingApp,
+    close_locking_apps, close_uninstall_processes, detect_running_locking_apps,
+    detect_uninstall_processes, LockingApp, UninstallProcess,
 };
 use wcleaner_core::reg_cleaner::{
     clean_registry_issues, scan_registry_issues, RegCleanSummary, RegIssue, RegIssueKind,
 };
 use wcleaner_core::scanner::CleaningService;
+use wcleaner_core::settings::{AppSettings, ThemeMode};
+use wcleaner_core::tweaks::{localize_tweak_category, TweakDatabase, TweakState};
 use wcleaner_core::uninstall::{
     clean_orphans, clean_residuals, launch_uninstaller, list_installed_apps, scan_orphans,
     scan_residuals, InstalledApp, OrphanCleanSummary, OrphanItem, OrphanKind, ResidualCleanupItem,
     ResidualKind,
 };
-use wcleaner_core::settings::{AppSettings, ThemeMode};
-use wcleaner_core::tweaks::{localize_tweak_category, TweakDatabase, TweakState};
 use wcleaner_core::{
     custom_rules_dir, ensure_dir, is_portable_mode, resolve_data_file, EMBEDDED_WINAPP2_INI,
     EMBEDDED_WINAPP_CN_INI,
 };
 
-use types::*;
 use helpers::*;
+use types::*;
 
 pub(crate) struct WCleanerApp {
     tab: ActiveTab,
@@ -238,7 +243,6 @@ impl WCleanerApp {
         app.start_load_entries();
         app
     }
-
 }
 
 impl eframe::App for WCleanerApp {
@@ -301,7 +305,11 @@ impl eframe::App for WCleanerApp {
         self.render_bottom_bar(ctx, pal);
 
         egui::CentralPanel::default()
-            .frame(egui::Frame::none().fill(pal.bg_page).inner_margin(Margin::same(0.0)))
+            .frame(
+                egui::Frame::none()
+                    .fill(pal.bg_page)
+                    .inner_margin(Margin::same(0.0)),
+            )
             .show(ctx, |ui| {
                 if !matches!(self.tab, ActiveTab::Settings | ActiveTab::Custom) {
                     self.render_summary_header(ui, pal);
@@ -313,7 +321,8 @@ impl eframe::App for WCleanerApp {
                         ToastKind::Success => pal.green,
                         ToastKind::Warning => pal.orange,
                     };
-                    let bg = Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 20);
+                    let bg =
+                        Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 20);
                     egui::Frame::none()
                         .fill(bg)
                         .stroke(Stroke::new(
@@ -335,11 +344,14 @@ impl eframe::App for WCleanerApp {
                                         .wrap(),
                                     );
                                 });
-                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                    if compact_pill_button(ui, pal, "×", false).clicked() {
-                                        self.toast = None;
-                                    }
-                                });
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        if compact_pill_button(ui, pal, "×", false).clicked() {
+                                            self.toast = None;
+                                        }
+                                    },
+                                );
                             });
                         });
                 }
@@ -377,13 +389,15 @@ impl eframe::App for WCleanerApp {
                 .default_width(460.0)
                 .show(ctx, |ui| {
                     let mut text = src;
-                    egui::ScrollArea::vertical().max_height(340.0).show(ui, |ui| {
-                        ui.add(
-                            egui::TextEdit::multiline(&mut text)
-                                .code_editor()
-                                .desired_width(f32::INFINITY),
-                        );
-                    });
+                    egui::ScrollArea::vertical()
+                        .max_height(340.0)
+                        .show(ui, |ui| {
+                            ui.add(
+                                egui::TextEdit::multiline(&mut text)
+                                    .code_editor()
+                                    .desired_width(f32::INFINITY),
+                            );
+                        });
                     ui.add_space(10.0);
                     ui.horizontal(|ui| {
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {

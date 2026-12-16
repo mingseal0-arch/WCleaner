@@ -10,7 +10,7 @@ impl WCleanerApp {
         // Row 1: Filter segmented pills (consistent with all other tabs)
         egui::Frame::none()
             .fill(pal.bg_page)
-            .inner_margin(Margin::symmetric(14.0, 8.0))
+            .inner_margin(Margin::symmetric(16.0, 8.0))
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
                     let filter_opts = [(false, s.disk_filter_all), (true, s.disk_filter_dirs)];
@@ -39,7 +39,7 @@ impl WCleanerApp {
         // Row 2: Vertically aligned Drive selector + Custom folder button
         egui::Frame::none()
             .fill(pal.bg_page)
-            .inner_margin(Margin::symmetric(14.0, 8.0))
+            .inner_margin(Margin::symmetric(16.0, 8.0))
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
                     let drives = self.disk_drives.clone();
@@ -159,9 +159,19 @@ impl WCleanerApp {
                     if ratio > 0.002 {
                         let bar_w = (rect.width() * ratio).max(3.0);
                         let fill_col = if child.is_dir {
-                            Color32::from_rgba_unmultiplied(pal.accent.r(), pal.accent.g(), pal.accent.b(), 20)
+                            Color32::from_rgba_unmultiplied(
+                                pal.accent.r(),
+                                pal.accent.g(),
+                                pal.accent.b(),
+                                20,
+                            )
                         } else {
-                            Color32::from_rgba_unmultiplied(pal.orange.r(), pal.orange.g(), pal.orange.b(), 18)
+                            Color32::from_rgba_unmultiplied(
+                                pal.orange.r(),
+                                pal.orange.g(),
+                                pal.orange.b(),
+                                18,
+                            )
                         };
                         ui.painter().rect_filled(
                             Rect::from_min_size(rect.left_top(), Vec2::new(bar_w, row_h)),
@@ -180,7 +190,10 @@ impl WCleanerApp {
                     }
 
                     ui.painter().line_segment(
-                        [Pos2::new(rect.left(), rect.bottom()), Pos2::new(rect.right(), rect.bottom())],
+                        [
+                            Pos2::new(rect.left(), rect.bottom()),
+                            Pos2::new(rect.right(), rect.bottom()),
+                        ],
                         Stroke::new(1.0_f32, pal.border_light),
                     );
 
@@ -222,11 +235,7 @@ impl WCleanerApp {
                         .truncate(),
                     );
                     if child.is_dir && child.has_subdirs() {
-                        left_ui.label(
-                            egui::RichText::new("›")
-                                .size(14.0)
-                                .color(pal.text_muted),
-                        );
+                        left_ui.label(egui::RichText::new("›").size(14.0).color(pal.text_muted));
                     }
 
                     let mut right_ui = ui.new_child(
