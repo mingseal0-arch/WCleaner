@@ -8,7 +8,7 @@ impl WCleanerApp {
 
         egui::Frame::none()
             .fill(pal.bg_page)
-            .inner_margin(Margin::symmetric(14.0, 8.0))
+            .inner_margin(Margin::symmetric(16.0, 8.0))
             .show(ui, |ui| {
                 ui.horizontal_wrapped(|ui| {
                     let opts = [
@@ -30,8 +30,7 @@ impl WCleanerApp {
                         self.load_installed_apps();
                     }
                     if self.uninstall_loaded
-                        && compact_pill_button(ui, pal, s.uninstall_residual_scan, false)
-                            .clicked()
+                        && compact_pill_button(ui, pal, s.uninstall_residual_scan, false).clicked()
                         && !self.busy
                     {
                         let picked: Vec<InstalledApp> = self
@@ -41,10 +40,8 @@ impl WCleanerApp {
                             .cloned()
                             .collect();
                         if picked.is_empty() {
-                            self.toast = Some((
-                                s.uninstall_need_selection.to_string(),
-                                ToastKind::Info,
-                            ));
+                            self.toast =
+                                Some((s.uninstall_need_selection.to_string(), ToastKind::Info));
                         } else {
                             self.scan_residuals_for(picked);
                         }
@@ -60,17 +57,14 @@ impl WCleanerApp {
 
         egui::Frame::none()
             .fill(pal.bg_page)
-            .inner_margin(Margin::symmetric(14.0, 8.0))
+            .inner_margin(Margin::symmetric(16.0, 8.0))
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
                     let count = self.uninstall_apps.len();
                     ui.label(
-                        egui::RichText::new(fill(
-                            s.uninstall_heading,
-                            &[&count.to_string()],
-                        ))
-                        .size(13.5)
-                        .strong(),
+                        egui::RichText::new(fill(s.uninstall_heading, &[&count.to_string()]))
+                            .size(13.5)
+                            .strong(),
                     );
 
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -85,7 +79,11 @@ impl WCleanerApp {
                             && visible_ids
                                 .iter()
                                 .all(|id| self.uninstall_selected.contains(id));
-                        let sel_label = if all_selected { s.select_none } else { s.select_all };
+                        let sel_label = if all_selected {
+                            s.select_none
+                        } else {
+                            s.select_all
+                        };
                         if compact_pill_button(ui, pal, sel_label, false).clicked() {
                             if all_selected {
                                 for id in &visible_ids {
@@ -143,16 +141,7 @@ impl WCleanerApp {
                     format!("{}  {}", app.name, app.version)
                 };
                 let resp = render_flat_row(
-                    ui,
-                    pal,
-                    selected,
-                    true,
-                    tag_code,
-                    tag_col,
-                    &title,
-                    &pill,
-                    &metric,
-                    metric_col,
+                    ui, pal, selected, true, tag_code, tag_col, &title, &pill, &metric, metric_col,
                 );
                 if resp.clicked() {
                     if selected {

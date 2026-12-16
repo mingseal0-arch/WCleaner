@@ -95,6 +95,10 @@ pub(crate) enum ConfirmAction {
     ElevateForClean(usize),
     CleanRegistry(Vec<RegIssue>),
     Uninstall(Vec<InstalledApp>),
+    CloseUninstallProcesses {
+        apps: Vec<InstalledApp>,
+        processes: Vec<UninstallProcess>,
+    },
 }
 
 pub(crate) enum WorkerEvent {
@@ -127,7 +131,19 @@ pub(crate) enum WorkerEvent {
         apps: Vec<InstalledApp>,
         residuals: Vec<ResidualCleanupItem>,
     },
-    ResidualsCleaned { cleaned: usize, failed: usize },
+    UninstallProcessesDetected {
+        apps: Vec<InstalledApp>,
+        processes: Vec<UninstallProcess>,
+    },
+    UninstallProcessesClosed {
+        apps: Vec<InstalledApp>,
+        failed: Vec<String>,
+        remaining: Vec<UninstallProcess>,
+    },
+    ResidualsCleaned {
+        cleaned: usize,
+        failed: usize,
+    },
     OrphansScanned(Vec<OrphanItem>),
     OrphansCleaned(OrphanCleanSummary),
     AiCacheCleaned {

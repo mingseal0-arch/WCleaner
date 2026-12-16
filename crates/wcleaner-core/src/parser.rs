@@ -151,4 +151,16 @@ ExcludeKey1=FILE|%LocalAppData%\DemoApp\Cache|keep.dat
         assert!(!e.file_keys[0].flags.remove_self);
         assert_eq!(e.exclude_keys.len(), 1);
     }
+
+    #[test]
+    fn warning_text_is_preserved_for_gui_localization() {
+        let entries = Winapp2Parser::parse(
+            "[Demo]\nWarning=Close the browser first.\nDetectFile=%Temp%\\Demo\nFileKey1=%Temp%\\Demo|*",
+            "test.ini",
+        );
+        assert_eq!(
+            entries[0].warning.as_deref(),
+            Some("Close the browser first.")
+        );
+    }
 }

@@ -16,6 +16,7 @@ pub struct Palette {
     pub text_secondary: Color32,
     pub text_muted: Color32,
     pub accent: Color32,
+    pub accent_hover: Color32,
     pub accent_soft: Color32,
     pub accent_border: Color32,
     pub seg_active_bg: Color32,
@@ -43,6 +44,7 @@ impl Palette {
             text_secondary: Color32::from_rgb(71, 85, 105),
             text_muted: Color32::from_rgb(148, 163, 184),
             accent: Color32::from_rgb(37, 99, 235),
+            accent_hover: Color32::from_rgb(29, 78, 216),
             accent_soft: Color32::from_rgb(239, 246, 255),
             accent_border: Color32::from_rgb(147, 197, 253),
             seg_active_bg: Color32::from_rgb(15, 23, 42),
@@ -70,6 +72,7 @@ impl Palette {
             text_secondary: Color32::from_rgb(166, 178, 198),
             text_muted: Color32::from_rgb(108, 120, 140),
             accent: Color32::from_rgb(59, 130, 246),
+            accent_hover: Color32::from_rgb(96, 165, 250),
             accent_soft: Color32::from_rgb(29, 46, 78),
             accent_border: Color32::from_rgb(59, 130, 246),
             seg_active_bg: Color32::from_rgb(241, 245, 249),
@@ -115,7 +118,7 @@ pub fn apply_theme(ctx: &egui::Context, mode: ThemeMode) {
     };
     visuals.faint_bg_color = pal.bg_surface;
     visuals.override_text_color = Some(pal.text_primary);
-    visuals.window_rounding = Rounding::same(12.0);
+    visuals.window_rounding = Rounding::same(8.0);
     visuals.window_stroke = Stroke::new(1.0_f32, pal.border);
     visuals.selection.bg_fill = pal.accent_soft;
     visuals.selection.stroke = Stroke::new(1.0_f32, pal.accent);
@@ -171,7 +174,8 @@ pub fn build_app_icon() -> egui::IconData {
                 rgba[idx + 2] = 235;
                 rgba[idx + 3] = 255;
             } else if dist <= outer_r {
-                let alpha = ((outer_r - dist) / (outer_r - inner_r) * 140.0).clamp(0.0, 255.0) as u8;
+                let alpha =
+                    ((outer_r - dist) / (outer_r - inner_r) * 140.0).clamp(0.0, 255.0) as u8;
                 rgba[idx] = 96;
                 rgba[idx + 1] = 165;
                 rgba[idx + 2] = 250;
@@ -269,7 +273,10 @@ pub fn draw_vec_icon(painter: &egui::Painter, rect: Rect, icon: VecIcon, color: 
             for i in 0..6 {
                 let a = (i as f32 / 6.0) * TAU;
                 painter.line_segment(
-                    [c + Vec2::angled(a) * (r * 0.70), c + Vec2::angled(a) * (r * 1.05)],
+                    [
+                        c + Vec2::angled(a) * (r * 0.70),
+                        c + Vec2::angled(a) * (r * 1.05),
+                    ],
                     Stroke::new(1.6_f32, color),
                 );
             }
@@ -278,15 +285,24 @@ pub fn draw_vec_icon(painter: &egui::Painter, rect: Rect, icon: VecIcon, color: 
             let doc = Rect::from_center_size(c, Vec2::new(r * 1.45, r * 1.75));
             painter.rect_stroke(doc, Rounding::same(2.0), st);
             painter.line_segment(
-                [c + Vec2::new(-r * 0.42, -r * 0.32), c + Vec2::new(r * 0.42, -r * 0.32)],
+                [
+                    c + Vec2::new(-r * 0.42, -r * 0.32),
+                    c + Vec2::new(r * 0.42, -r * 0.32),
+                ],
                 Stroke::new(1.3_f32, color),
             );
             painter.line_segment(
-                [c + Vec2::new(-r * 0.42, 0.05), c + Vec2::new(r * 0.42, 0.05)],
+                [
+                    c + Vec2::new(-r * 0.42, 0.05),
+                    c + Vec2::new(r * 0.42, 0.05),
+                ],
                 Stroke::new(1.3_f32, color),
             );
             painter.line_segment(
-                [c + Vec2::new(-r * 0.42, r * 0.42), c + Vec2::new(r * 0.15, r * 0.42)],
+                [
+                    c + Vec2::new(-r * 0.42, r * 0.42),
+                    c + Vec2::new(r * 0.15, r * 0.42),
+                ],
                 Stroke::new(1.3_f32, color),
             );
         }
@@ -294,23 +310,44 @@ pub fn draw_vec_icon(painter: &egui::Painter, rect: Rect, icon: VecIcon, color: 
             let gc = c + Vec2::new(-r * 0.18, -r * 0.18);
             painter.circle_stroke(gc, r * 0.62, st);
             painter.line_segment(
-                [gc + Vec2::new(r * 0.45, r * 0.45), c + Vec2::new(r * 0.95, r * 0.95)],
+                [
+                    gc + Vec2::new(r * 0.45, r * 0.45),
+                    c + Vec2::new(r * 0.95, r * 0.95),
+                ],
                 Stroke::new(1.7_f32, color),
             );
         }
         VecIcon::Sliders => {
             for (y_off, dot_x) in [(-r * 0.46, -r * 0.25), (r * 0.46, r * 0.3)] {
                 painter.line_segment(
-                    [c + Vec2::new(-r * 0.85, y_off), c + Vec2::new(r * 0.85, y_off)],
+                    [
+                        c + Vec2::new(-r * 0.85, y_off),
+                        c + Vec2::new(r * 0.85, y_off),
+                    ],
                     st,
                 );
                 painter.circle_filled(c + Vec2::new(dot_x, y_off), 2.3, color);
             }
         }
         VecIcon::Sort => {
-            painter.line_segment([c + Vec2::new(-r * 0.75, -r * 0.5), c + Vec2::new(r * 0.75, -r * 0.5)], st);
-            painter.line_segment([c + Vec2::new(-r * 0.75, 0.0), c + Vec2::new(r * 0.35, 0.0)], st);
-            painter.line_segment([c + Vec2::new(-r * 0.75, r * 0.5), c + Vec2::new(0.0, r * 0.5)], st);
+            painter.line_segment(
+                [
+                    c + Vec2::new(-r * 0.75, -r * 0.5),
+                    c + Vec2::new(r * 0.75, -r * 0.5),
+                ],
+                st,
+            );
+            painter.line_segment(
+                [c + Vec2::new(-r * 0.75, 0.0), c + Vec2::new(r * 0.35, 0.0)],
+                st,
+            );
+            painter.line_segment(
+                [
+                    c + Vec2::new(-r * 0.75, r * 0.5),
+                    c + Vec2::new(0.0, r * 0.5),
+                ],
+                st,
+            );
         }
         VecIcon::Shield => {
             let pts = vec![
@@ -323,11 +360,17 @@ pub fn draw_vec_icon(painter: &egui::Painter, rect: Rect, icon: VecIcon, color: 
             ];
             painter.add(egui::Shape::closed_line(pts, st));
             painter.line_segment(
-                [c + Vec2::new(-r * 0.28, r * 0.02), c + Vec2::new(-r * 0.04, r * 0.28)],
+                [
+                    c + Vec2::new(-r * 0.28, r * 0.02),
+                    c + Vec2::new(-r * 0.04, r * 0.28),
+                ],
                 st,
             );
             painter.line_segment(
-                [c + Vec2::new(-r * 0.04, r * 0.28), c + Vec2::new(r * 0.36, -r * 0.24)],
+                [
+                    c + Vec2::new(-r * 0.04, r * 0.28),
+                    c + Vec2::new(r * 0.36, -r * 0.24),
+                ],
                 st,
             );
         }
@@ -340,17 +383,26 @@ pub fn draw_vec_icon(painter: &egui::Painter, rect: Rect, icon: VecIcon, color: 
                 st,
             );
             painter.line_segment(
-                [c + Vec2::new(-w * 0.25, h * 1.4), c + Vec2::new(w * 0.88, h * 1.4)],
+                [
+                    c + Vec2::new(-w * 0.25, h * 1.4),
+                    c + Vec2::new(w * 0.88, h * 1.4),
+                ],
                 st,
             );
             painter.line_segment(
-                [c + Vec2::new(w * 0.88, h * 1.4), c + Vec2::new(w * 0.88, -h * 0.35)],
+                [
+                    c + Vec2::new(w * 0.88, h * 1.4),
+                    c + Vec2::new(w * 0.88, -h * 0.35),
+                ],
                 st,
             );
         }
         VecIcon::Wrench => {
             painter.line_segment(
-                [c + Vec2::new(-r * 0.72, r * 0.72), c + Vec2::new(r * 0.38, -r * 0.38)],
+                [
+                    c + Vec2::new(-r * 0.72, r * 0.72),
+                    c + Vec2::new(r * 0.38, -r * 0.38),
+                ],
                 Stroke::new(2.0_f32, color),
             );
             painter.circle_stroke(c + Vec2::new(r * 0.46, -r * 0.46), r * 0.36, st);
@@ -368,14 +420,29 @@ pub fn draw_vec_icon(painter: &egui::Painter, rect: Rect, icon: VecIcon, color: 
             for i in 0..8 {
                 let a = (i as f32 / 8.0) * TAU;
                 painter.line_segment(
-                    [c + Vec2::angled(a) * (r * 0.68), c + Vec2::angled(a) * (r * 0.98)],
+                    [
+                        c + Vec2::angled(a) * (r * 0.68),
+                        c + Vec2::angled(a) * (r * 0.98),
+                    ],
                     Stroke::new(1.3_f32, color),
                 );
             }
         }
         VecIcon::Trash => {
-            painter.line_segment([c + Vec2::new(-r * 0.75, -r * 0.55), c + Vec2::new(r * 0.75, -r * 0.55)], st);
-            painter.line_segment([c + Vec2::new(-r * 0.28, -r * 0.85), c + Vec2::new(r * 0.28, -r * 0.85)], st);
+            painter.line_segment(
+                [
+                    c + Vec2::new(-r * 0.75, -r * 0.55),
+                    c + Vec2::new(r * 0.75, -r * 0.55),
+                ],
+                st,
+            );
+            painter.line_segment(
+                [
+                    c + Vec2::new(-r * 0.28, -r * 0.85),
+                    c + Vec2::new(r * 0.28, -r * 0.85),
+                ],
+                st,
+            );
             painter.rect_stroke(
                 Rect::from_center_size(c + Vec2::new(0.0, r * 0.16), Vec2::new(r * 1.15, r * 1.28)),
                 Rounding::same(2.0),
@@ -400,37 +467,112 @@ pub fn draw_vec_icon(painter: &egui::Painter, rect: Rect, icon: VecIcon, color: 
                 st,
             );
             painter.line_segment(
-                [c + Vec2::new(-r * 0.8, -r * 0.42), c + Vec2::new(-r * 0.12, -r * 0.42)],
+                [
+                    c + Vec2::new(-r * 0.8, -r * 0.42),
+                    c + Vec2::new(-r * 0.12, -r * 0.42),
+                ],
                 Stroke::new(2.0_f32, color),
             );
         }
         VecIcon::Back => {
-            painter.line_segment([c + Vec2::new(r * 0.75, 0.0), c + Vec2::new(-r * 0.65, 0.0)], st);
-            painter.line_segment([c + Vec2::new(-r * 0.65, 0.0), c + Vec2::new(-r * 0.05, -r * 0.58)], st);
-            painter.line_segment([c + Vec2::new(-r * 0.65, 0.0), c + Vec2::new(-r * 0.05, r * 0.58)], st);
+            painter.line_segment(
+                [c + Vec2::new(r * 0.75, 0.0), c + Vec2::new(-r * 0.65, 0.0)],
+                st,
+            );
+            painter.line_segment(
+                [
+                    c + Vec2::new(-r * 0.65, 0.0),
+                    c + Vec2::new(-r * 0.05, -r * 0.58),
+                ],
+                st,
+            );
+            painter.line_segment(
+                [
+                    c + Vec2::new(-r * 0.65, 0.0),
+                    c + Vec2::new(-r * 0.05, r * 0.58),
+                ],
+                st,
+            );
         }
         VecIcon::Ban => {
             painter.circle_stroke(c, r * 0.82, st);
             painter.line_segment(
-                [c + Vec2::new(-r * 0.55, -r * 0.55), c + Vec2::new(r * 0.55, r * 0.55)],
+                [
+                    c + Vec2::new(-r * 0.55, -r * 0.55),
+                    c + Vec2::new(r * 0.55, r * 0.55),
+                ],
                 st,
             );
         }
         VecIcon::Check => {
-            painter.line_segment([c + Vec2::new(-r * 0.6, 0.0), c + Vec2::new(-r * 0.12, r * 0.5)], Stroke::new(1.8_f32, color));
-            painter.line_segment([c + Vec2::new(-r * 0.12, r * 0.5), c + Vec2::new(r * 0.65, -r * 0.48)], Stroke::new(1.8_f32, color));
+            painter.line_segment(
+                [
+                    c + Vec2::new(-r * 0.6, 0.0),
+                    c + Vec2::new(-r * 0.12, r * 0.5),
+                ],
+                Stroke::new(1.8_f32, color),
+            );
+            painter.line_segment(
+                [
+                    c + Vec2::new(-r * 0.12, r * 0.5),
+                    c + Vec2::new(r * 0.65, -r * 0.48),
+                ],
+                Stroke::new(1.8_f32, color),
+            );
         }
         VecIcon::Export => {
-            painter.line_segment([c + Vec2::new(0.0, r * 0.45), c + Vec2::new(0.0, -r * 0.75)], st);
-            painter.line_segment([c + Vec2::new(0.0, -r * 0.75), c + Vec2::new(-r * 0.45, -r * 0.25)], st);
-            painter.line_segment([c + Vec2::new(0.0, -r * 0.75), c + Vec2::new(r * 0.45, -r * 0.25)], st);
-            painter.line_segment([c + Vec2::new(-r * 0.7, r * 0.72), c + Vec2::new(r * 0.7, r * 0.72)], st);
+            painter.line_segment(
+                [c + Vec2::new(0.0, r * 0.45), c + Vec2::new(0.0, -r * 0.75)],
+                st,
+            );
+            painter.line_segment(
+                [
+                    c + Vec2::new(0.0, -r * 0.75),
+                    c + Vec2::new(-r * 0.45, -r * 0.25),
+                ],
+                st,
+            );
+            painter.line_segment(
+                [
+                    c + Vec2::new(0.0, -r * 0.75),
+                    c + Vec2::new(r * 0.45, -r * 0.25),
+                ],
+                st,
+            );
+            painter.line_segment(
+                [
+                    c + Vec2::new(-r * 0.7, r * 0.72),
+                    c + Vec2::new(r * 0.7, r * 0.72),
+                ],
+                st,
+            );
         }
         VecIcon::Import => {
-            painter.line_segment([c + Vec2::new(0.0, -r * 0.75), c + Vec2::new(0.0, r * 0.45)], st);
-            painter.line_segment([c + Vec2::new(0.0, r * 0.45), c + Vec2::new(-r * 0.45, -r * 0.05)], st);
-            painter.line_segment([c + Vec2::new(0.0, r * 0.45), c + Vec2::new(r * 0.45, -r * 0.05)], st);
-            painter.line_segment([c + Vec2::new(-r * 0.7, r * 0.72), c + Vec2::new(r * 0.7, r * 0.72)], st);
+            painter.line_segment(
+                [c + Vec2::new(0.0, -r * 0.75), c + Vec2::new(0.0, r * 0.45)],
+                st,
+            );
+            painter.line_segment(
+                [
+                    c + Vec2::new(0.0, r * 0.45),
+                    c + Vec2::new(-r * 0.45, -r * 0.05),
+                ],
+                st,
+            );
+            painter.line_segment(
+                [
+                    c + Vec2::new(0.0, r * 0.45),
+                    c + Vec2::new(r * 0.45, -r * 0.05),
+                ],
+                st,
+            );
+            painter.line_segment(
+                [
+                    c + Vec2::new(-r * 0.7, r * 0.72),
+                    c + Vec2::new(r * 0.7, r * 0.72),
+                ],
+                st,
+            );
         }
         VecIcon::WinMin => {
             painter.line_segment(
@@ -466,7 +608,8 @@ pub fn icon_button(
     let (rect, resp) = ui.allocate_exact_size(Vec2::splat(30.0), Sense::click());
     let hovered = resp.hovered();
     if active {
-        ui.painter().rect_filled(rect, Rounding::same(7.0), pal.accent_soft);
+        ui.painter()
+            .rect_filled(rect, Rounding::same(7.0), pal.accent_soft);
     } else if hovered {
         let bg = if danger_hover {
             Color32::from_rgba_unmultiplied(pal.red.r(), pal.red.g(), pal.red.b(), 28)
@@ -495,19 +638,25 @@ pub fn primary_cta_button(
     enabled: bool,
 ) -> egui::Response {
     let bg = if !enabled { pal.bg_subtle } else { pal.accent };
-    let fg = if !enabled { pal.text_muted } else { Color32::WHITE };
-    let galley = ui.painter().layout_no_wrap(
-        label.to_string(),
-        egui::FontId::proportional(13.5),
-        fg,
-    );
+    let fg = if !enabled {
+        pal.text_muted
+    } else {
+        Color32::WHITE
+    };
+    let galley =
+        ui.painter()
+            .layout_no_wrap(label.to_string(), egui::FontId::proportional(13.5), fg);
     let extra_w = if icon.is_some() { 38.0 } else { 28.0 };
     let desired = Vec2::new(galley.size().x + extra_w, 34.0);
-    let sense = if enabled { Sense::click() } else { Sense::hover() };
+    let sense = if enabled {
+        Sense::click()
+    } else {
+        Sense::hover()
+    };
     let (rect, resp) = ui.allocate_exact_size(desired, sense);
 
     let fill = if enabled && resp.hovered() {
-        Color32::from_rgb(29, 78, 216)
+        pal.accent_hover
     } else {
         bg
     };
@@ -582,7 +731,11 @@ pub fn action_pill_button(
     );
     let extra_w = if icon.is_some() { 32.0 } else { 22.0 };
     let desired = Vec2::new(galley.size().x + extra_w, 28.0);
-    let sense = if enabled { Sense::click() } else { Sense::hover() };
+    let sense = if enabled {
+        Sense::click()
+    } else {
+        Sense::hover()
+    };
     let (rect, resp) = ui.allocate_exact_size(desired, sense);
 
     let fill = if enabled && resp.hovered() && !highlighted && !danger {
@@ -590,8 +743,17 @@ pub fn action_pill_button(
     } else {
         bg
     };
-    ui.painter()
-        .rect(rect, Rounding::same(8.0), fill, Stroke::new(1.0_f32, border));
+    let border = if enabled && resp.hovered() && !highlighted && !danger {
+        pal.accent_border
+    } else {
+        border
+    };
+    ui.painter().rect(
+        rect,
+        Rounding::same(8.0),
+        fill,
+        Stroke::new(1.0_f32, border),
+    );
 
     if let Some((ic, ic_col)) = icon {
         let icon_rect = Rect::from_center_size(
@@ -629,15 +791,21 @@ pub fn compact_pill_button(
     label: &str,
     active: bool,
 ) -> egui::Response {
-    let fg = if active { pal.accent } else { pal.text_secondary };
+    let fg = if active {
+        pal.accent
+    } else {
+        pal.text_secondary
+    };
     let bg = if active { pal.accent_soft } else { pal.bg_page };
-    let border = if active { pal.accent_border } else { pal.border };
+    let border = if active {
+        pal.accent_border
+    } else {
+        pal.border
+    };
 
-    let galley = ui.painter().layout_no_wrap(
-        label.to_string(),
-        egui::FontId::proportional(11.8),
-        fg,
-    );
+    let galley =
+        ui.painter()
+            .layout_no_wrap(label.to_string(), egui::FontId::proportional(11.8), fg);
     let desired = Vec2::new(galley.size().x + 16.0, 23.0);
     let (rect, resp) = ui.allocate_exact_size(desired, Sense::click());
     let fill = if resp.hovered() && !active {
@@ -645,8 +813,17 @@ pub fn compact_pill_button(
     } else {
         bg
     };
-    ui.painter()
-        .rect(rect, Rounding::same(6.0), fill, Stroke::new(1.0_f32, border));
+    let border = if resp.hovered() && !active {
+        pal.accent_border
+    } else {
+        border
+    };
+    ui.painter().rect(
+        rect,
+        Rounding::same(8.0),
+        fill,
+        Stroke::new(1.0_f32, border),
+    );
     ui.painter().galley(
         Pos2::new(rect.left() + 8.0, rect.center().y - galley.size().y * 0.5),
         galley,
@@ -665,8 +842,8 @@ pub fn segmented_pills<T: Copy + PartialEq>(
     let mut changed = false;
     egui::Frame::none()
         .fill(pal.bg_subtle)
-        .rounding(Rounding::same(9.0))
-        .inner_margin(Margin::same(3.0))
+        .rounding(Rounding::same(8.0))
+        .inner_margin(Margin::same(4.0))
         .show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 2.0;
@@ -717,20 +894,29 @@ pub fn section_card(pal: Palette) -> egui::Frame {
     egui::Frame::none()
         .fill(pal.bg_surface)
         .stroke(Stroke::new(1.0_f32, pal.border))
-        .rounding(Rounding::same(10.0))
-        .inner_margin(Margin::symmetric(14.0, 12.0))
+        .rounding(Rounding::same(8.0))
+        .inner_margin(Margin::symmetric(16.0, 12.0))
 }
 
 /// Clickable row with crisp vector checkbox + truncated label.
-pub fn vector_checkbox_row(ui: &mut egui::Ui, pal: Palette, checked: &mut bool, label: &str) -> bool {
+pub fn vector_checkbox_row(
+    ui: &mut egui::Ui,
+    pal: Palette,
+    checked: &mut bool,
+    label: &str,
+) -> bool {
     let mut changed = false;
     ui.horizontal(|ui| {
         let (rect, resp) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::click());
         draw_vector_checkbox_in_rect(ui.painter(), rect, pal, *checked);
         let text_resp = ui.add(
-            egui::Label::new(egui::RichText::new(label).size(13.0).color(pal.text_primary))
-                .truncate()
-                .sense(Sense::click()),
+            egui::Label::new(
+                egui::RichText::new(label)
+                    .size(13.0)
+                    .color(pal.text_primary),
+            )
+            .truncate()
+            .sense(Sense::click()),
         );
         if resp.clicked() || text_resp.clicked() {
             *checked = !*checked;
@@ -785,7 +971,8 @@ pub fn draw_subtle_tag(ui: &mut egui::Ui, pal: Palette, text: &str) {
     );
     let desired = Vec2::new(galley.size().x + 12.0, 20.0);
     let (rect, _) = ui.allocate_exact_size(desired, Sense::hover());
-    ui.painter().rect_filled(rect, Rounding::same(5.0), pal.bg_subtle);
+    ui.painter()
+        .rect_filled(rect, Rounding::same(5.0), pal.bg_subtle);
     ui.painter().galley(
         Pos2::new(rect.left() + 6.0, rect.center().y - galley.size().y * 0.5),
         galley,

@@ -3,7 +3,12 @@
 use super::*;
 
 impl WCleanerApp {
-    pub(crate) fn render_settings_view(&mut self, _ctx: &egui::Context, ui: &mut egui::Ui, pal: Palette) {
+    pub(crate) fn render_settings_view(
+        &mut self,
+        _ctx: &egui::Context,
+        ui: &mut egui::Ui,
+        pal: Palette,
+    ) {
         let lang = self.settings.language;
         let s = strings(lang);
         egui::ScrollArea::vertical().show(ui, |ui| {
@@ -31,14 +36,28 @@ impl WCleanerApp {
                     // Card 1: Databases (vertically centered label + right-aligned Browse)
                     section_card(pal).show(ui, |ui| {
                         ui.set_min_width(ui.available_width());
-                        ui.label(egui::RichText::new(s.settings_databases).size(14.5).strong());
+                        ui.label(
+                            egui::RichText::new(s.settings_databases)
+                                .size(14.5)
+                                .strong(),
+                        );
                         ui.add_space(6.0);
                         let mut db_changed = false;
-                        if vector_checkbox_row(ui, pal, &mut self.settings.enable_winapp_cn, s.settings_winapp_cn) {
+                        if vector_checkbox_row(
+                            ui,
+                            pal,
+                            &mut self.settings.enable_winapp_cn,
+                            s.settings_winapp_cn,
+                        ) {
                             db_changed = true;
                         }
                         ui.add_space(3.0);
-                        if vector_checkbox_row(ui, pal, &mut self.settings.enable_winapp2, s.settings_winapp2) {
+                        if vector_checkbox_row(
+                            ui,
+                            pal,
+                            &mut self.settings.enable_winapp2,
+                            s.settings_winapp2,
+                        ) {
                             db_changed = true;
                         }
                         ui.add_space(8.0);
@@ -78,14 +97,17 @@ impl WCleanerApp {
                                     )
                                     .clicked()
                                     {
-                                        if let Some(p) = pick_ini_file_windows_sta(s.settings_pick_db) {
+                                        if let Some(p) =
+                                            pick_ini_file_windows_sta(s.settings_pick_db)
+                                        {
                                             self.settings.custom_database_path =
                                                 Some(p.to_string_lossy().to_string());
                                             db_changed = true;
                                         }
                                     }
                                     if self.settings.custom_database_path.is_some()
-                                        && compact_pill_button(ui, pal, s.settings_clear, false).clicked()
+                                        && compact_pill_button(ui, pal, s.settings_clear, false)
+                                            .clicked()
                                     {
                                         self.settings.custom_database_path = None;
                                         db_changed = true;
@@ -128,49 +150,55 @@ impl WCleanerApp {
                                 .size(14.5)
                                 .strong(),
                             );
-                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                if sel_ex_count > 0
-                                    && action_pill_button(
-                                        ui,
-                                        pal,
-                                        Some((VecIcon::Trash, pal.red)),
-                                        &format!("{} ({})", s.settings_remove_selected, sel_ex_count),
-                                        false,
-                                        true,
-                                        true,
-                                    )
-                                    .clicked()
-                                {
-                                    self.settings
-                                        .global_exclusions
-                                        .retain(|r| !self.selected_exclusions.contains(r));
-                                    self.selected_exclusions.clear();
-                                    let _ = self.settings.save();
-                                }
-
-                                if total_ex > 0 {
-                                    let all_sel = sel_ex_count == total_ex;
-                                    if compact_pill_button(
-                                        ui,
-                                        pal,
-                                        if all_sel { s.select_none } else { s.select_all },
-                                        false,
-                                    )
-                                    .clicked()
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    if sel_ex_count > 0
+                                        && action_pill_button(
+                                            ui,
+                                            pal,
+                                            Some((VecIcon::Trash, pal.red)),
+                                            &format!(
+                                                "{} ({})",
+                                                s.settings_remove_selected, sel_ex_count
+                                            ),
+                                            false,
+                                            true,
+                                            true,
+                                        )
+                                        .clicked()
                                     {
-                                        if all_sel {
-                                            self.selected_exclusions.clear();
-                                        } else {
-                                            self.selected_exclusions = self
-                                                .settings
-                                                .global_exclusions
-                                                .iter()
-                                                .cloned()
-                                                .collect();
+                                        self.settings
+                                            .global_exclusions
+                                            .retain(|r| !self.selected_exclusions.contains(r));
+                                        self.selected_exclusions.clear();
+                                        let _ = self.settings.save();
+                                    }
+
+                                    if total_ex > 0 {
+                                        let all_sel = sel_ex_count == total_ex;
+                                        if compact_pill_button(
+                                            ui,
+                                            pal,
+                                            if all_sel { s.select_none } else { s.select_all },
+                                            false,
+                                        )
+                                        .clicked()
+                                        {
+                                            if all_sel {
+                                                self.selected_exclusions.clear();
+                                            } else {
+                                                self.selected_exclusions = self
+                                                    .settings
+                                                    .global_exclusions
+                                                    .iter()
+                                                    .cloned()
+                                                    .collect();
+                                            }
                                         }
                                     }
-                                }
-                            });
+                                },
+                            );
                         });
 
                         ui.add_space(6.0);
@@ -213,14 +241,15 @@ impl WCleanerApp {
                                             })
                                             .stroke(Stroke::new(1.0_f32, pal.border_light))
                                             .rounding(Rounding::same(6.0))
-                                            .inner_margin(Margin::symmetric(10.0, 6.0))
+                                            .inner_margin(Margin::symmetric(12.0, 8.0))
                                             .show(ui, |ui| {
                                                 ui.set_min_width(card_w - 20.0);
                                                 ui.horizontal_top(|ui| {
-                                                    let (cb_rect, cb_resp) = ui.allocate_exact_size(
-                                                        Vec2::splat(16.0),
-                                                        Sense::click(),
-                                                    );
+                                                    let (cb_rect, cb_resp) = ui
+                                                        .allocate_exact_size(
+                                                            Vec2::splat(16.0),
+                                                            Sense::click(),
+                                                        );
                                                     let p = ui.painter();
                                                     if checked {
                                                         p.rect_filled(
@@ -229,13 +258,20 @@ impl WCleanerApp {
                                                             pal.accent,
                                                         );
                                                         let c = cb_rect.center();
-                                                        let st = Stroke::new(1.8_f32, Color32::WHITE);
+                                                        let st =
+                                                            Stroke::new(1.8_f32, Color32::WHITE);
                                                         p.line_segment(
-                                                            [c + Vec2::new(-3.8, 0.2), c + Vec2::new(-1.0, 3.0)],
+                                                            [
+                                                                c + Vec2::new(-3.8, 0.2),
+                                                                c + Vec2::new(-1.0, 3.0),
+                                                            ],
                                                             st,
                                                         );
                                                         p.line_segment(
-                                                            [c + Vec2::new(-1.0, 3.0), c + Vec2::new(4.2, -3.0)],
+                                                            [
+                                                                c + Vec2::new(-1.0, 3.0),
+                                                                c + Vec2::new(4.2, -3.0),
+                                                            ],
                                                             st,
                                                         );
                                                     } else {
@@ -281,14 +317,23 @@ impl WCleanerApp {
                             if is_portable_mode() {
                                 draw_subtle_tag(ui, pal, "Portable");
                             }
-                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                if !self.settings.clean_history.is_empty()
-                                    && compact_pill_button(ui, pal, s.settings_clear_history, false).clicked()
-                                {
-                                    self.settings.clean_history.clear();
-                                    let _ = self.settings.save();
-                                }
-                            });
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    if !self.settings.clean_history.is_empty()
+                                        && compact_pill_button(
+                                            ui,
+                                            pal,
+                                            s.settings_clear_history,
+                                            false,
+                                        )
+                                        .clicked()
+                                    {
+                                        self.settings.clean_history.clear();
+                                        let _ = self.settings.save();
+                                    }
+                                },
+                            );
                         });
                         ui.add_space(6.0);
                         if self.settings.clean_history.is_empty() {
@@ -309,7 +354,7 @@ impl WCleanerApp {
                                             .fill(pal.bg_page)
                                             .stroke(Stroke::new(1.0_f32, pal.border_light))
                                             .rounding(Rounding::same(6.0))
-                                            .inner_margin(Margin::symmetric(10.0, 6.0))
+                                            .inner_margin(Margin::symmetric(12.0, 8.0))
                                             .show(ui, |ui| {
                                                 ui.set_min_width(card_w - 20.0);
                                                 ui.horizontal(|ui| {
@@ -327,8 +372,10 @@ impl WCleanerApp {
                                                             egui::Align::Center,
                                                         ),
                                                         |ui| {
-                                                            let items_lbl =
-                                                                fill(s.count_items, &[&h.items_removed.to_string()]);
+                                                            let items_lbl = fill(
+                                                                s.count_items,
+                                                                &[&h.items_removed.to_string()],
+                                                            );
                                                             draw_subtle_tag(ui, pal, &items_lbl);
                                                             ui.add_space(6.0);
                                                             ui.label(

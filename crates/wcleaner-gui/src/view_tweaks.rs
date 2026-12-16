@@ -9,7 +9,7 @@ impl WCleanerApp {
 
         egui::Frame::none()
             .fill(pal.bg_page)
-            .inner_margin(Margin::symmetric(14.0, 8.0))
+            .inner_margin(Margin::symmetric(16.0, 8.0))
             .show(ui, |ui| {
                 let opts = [
                     (TweakFilter::All, s.tweaks_filter_all),
@@ -22,7 +22,7 @@ impl WCleanerApp {
 
         egui::Frame::none()
             .fill(pal.bg_page)
-            .inner_margin(Margin::symmetric(14.0, 8.0))
+            .inner_margin(Margin::symmetric(16.0, 8.0))
             .show(ui, |ui| {
                 ui.horizontal_wrapped(|ui| {
                     if compact_pill_button(
@@ -31,7 +31,8 @@ impl WCleanerApp {
                         s.tweaks_btn_apply,
                         !self.tweak_selected.is_empty(),
                     )
-                    .clicked() && !self.busy
+                    .clicked()
+                        && !self.busy
                     {
                         self.start_tweak_action(true);
                     }

@@ -9,7 +9,7 @@ impl WCleanerApp {
 
         egui::Frame::none()
             .fill(pal.bg_page)
-            .inner_margin(Margin::symmetric(14.0, 8.0))
+            .inner_margin(Margin::symmetric(16.0, 8.0))
             .show(ui, |ui| {
                 ui.horizontal_wrapped(|ui| {
                     if compact_pill_button(ui, pal, s.ai_add_project, false).clicked() {
@@ -46,10 +46,8 @@ impl WCleanerApp {
                                 }
                                 self.ai_path_input.clear();
                             } else {
-                                self.toast = Some((
-                                    fill(s.path_not_found, &[raw]),
-                                    ToastKind::Warning,
-                                ));
+                                self.toast =
+                                    Some((fill(s.path_not_found, &[raw]), ToastKind::Warning));
                             }
                         }
                     }
@@ -138,7 +136,11 @@ impl WCleanerApp {
                     &group_name,
                     &count_tag,
                     &format_bytes(group_bytes),
-                    if sel_count > 0 { pal.green } else { pal.text_secondary },
+                    if sel_count > 0 {
+                        pal.green
+                    } else {
+                        pal.text_secondary
+                    },
                 );
                 if resp.clicked() {
                     self.expanded_ai_group = if expanded { None } else { Some(group_key) };
@@ -148,7 +150,7 @@ impl WCleanerApp {
                     egui::Frame::none()
                         .fill(pal.bg_surface)
                         .stroke(Stroke::new(1.0_f32, pal.border_light))
-                        .rounding(Rounding::same(8.0))
+                        .rounding(Rounding::same(6.0))
                         .outer_margin(Margin::symmetric(10.0, 4.0))
                         .inner_margin(Margin::symmetric(12.0, 6.0))
                         .show(ui, |ui| {
