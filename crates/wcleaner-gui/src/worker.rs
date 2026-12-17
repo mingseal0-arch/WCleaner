@@ -937,7 +937,11 @@ impl WCleanerApp {
                     self.entries = detected;
                 }
                 WorkerEvent::ScanFinished(results) => {
-                    let total_bytes: u64 = results.iter().map(|r| r.total_bytes).sum();
+                    let total_bytes: u64 = results
+                        .iter()
+                        .flat_map(|r| r.files.iter())
+                        .map(|f| f.size)
+                        .sum();
                     let total_files: usize = results.iter().map(|r| r.files.len()).sum();
                     self.scan_selected_files = results
                         .iter()
