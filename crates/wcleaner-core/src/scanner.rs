@@ -110,12 +110,10 @@ impl CleaningService {
                         {
                             return;
                         }
-                        // Filter out files currently locked by Windows OS/drivers/services
-                        // (which cannot be deleted even as Administrator), while keeping
-                        // files belonging to user apps that our pre-clean dialog can close.
-                        if !can_delete_file_now(path) && !is_closeable_app_path(&path_str) {
-                            return;
-                        }
+                        // Note: We no longer filter out locked files during scanning.
+                        // This matches the behavior of other cleaning tools (CCleaner, Wise Clean)
+                        // and shows users the theoretical reclaimable space. Files that cannot
+                        // be deleted will be skipped during cleanup with a count reported.
                         let key = path_str.to_ascii_lowercase();
                         if seen_files.insert(key) {
                             result.total_bytes = result.total_bytes.saturating_add(size);
