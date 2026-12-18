@@ -149,9 +149,24 @@ impl WCleanerApp {
             for g in visible {
                 let expanded = self.expanded_dup_group.as_deref() == Some(g.id.as_str());
                 let (code, col) = match g.reason {
-                    DuplicateReason::SameContent | DuplicateReason::SameSize => ("SHA", pal.red),
+                    DuplicateReason::SameContent => ("SHA", pal.red),
+                    // Size-only grouping (hash verification off) is NOT a content
+                    // match; showing "SHA" there would be misleading.
+                    DuplicateReason::SameSize => ("SIZE", pal.orange),
                     DuplicateReason::SameName => ("NAM", pal.accent),
                     DuplicateReason::NumberedCopy => ("NUM", pal.purple),
+                };
+                // When a content-verified group mixes different file names (e.g.
+                // runtime DLLs shipped under both generic and versioned names),
+                // surface the reason inline so the grouping is self-explanatory.
+                let mut names: Vec<&str> =
+                    g.files.iter().map(|f| f.file_name.as_str()).collect();
+                names.sort();
+                names.dedup();
+                let title = if names.len() > 1 {
+                    format!("{} · {}", g.label, g.reason.label(lang))
+                } else {
+                    g.label.clone()
                 };
                 let resp = render_flat_row(
                     ui,
@@ -160,11 +175,12 @@ impl WCleanerApp {
                     false,
                     code,
                     col,
-                    &g.label,
+                    &title,
                     &fill(s.dup_copies, &[&g.files.len().to_string()]),
                     &format_bytes(g.reclaimable_bytes),
                     pal.green,
-                );
+                )
+                .on_hover_text(g.reason.label(lang));
                 if resp.clicked() {
                     self.expanded_dup_group = if expanded { None } else { Some(g.id.clone()) };
                 }
