@@ -1,5 +1,5 @@
 use crate::i18n::Lang;
-use crate::models::ExcludeKeyEntry;
+use crate::models::{CleanMode, ExcludeKeyEntry};
 use crate::{app_data_dir, ensure_dir};
 use anyhow::Result;
 use chrono::{DateTime, Local};
@@ -37,6 +37,10 @@ pub struct AppSettings {
     pub global_exclusions: Vec<String>,
     pub clean_history_enabled: bool,
     pub clean_history: Vec<CleanHistoryItem>,
+    /// How rule-based cleaning removes files: quarantine (default, reversible)
+    /// or immediate deletion. Older settings files fall back to the default.
+    #[serde(default)]
+    pub clean_mode: CleanMode,
 }
 
 impl Default for AppSettings {
@@ -51,6 +55,7 @@ impl Default for AppSettings {
             global_exclusions: Vec::new(),
             clean_history_enabled: true,
             clean_history: Vec::new(),
+            clean_mode: CleanMode::default(),
         }
     }
 }

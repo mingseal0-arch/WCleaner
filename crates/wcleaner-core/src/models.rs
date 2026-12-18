@@ -194,6 +194,15 @@ impl ScanResult {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum CleanMode {
+    /// Move cleaned items into the same-volume quarantine (reversible).
+    #[default]
+    Quarantine,
+    /// Delete immediately (current legacy behavior).
+    Delete,
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct CleanResult {
     pub entry_name: String,
@@ -203,6 +212,11 @@ pub struct CleanResult {
     pub skipped_files: usize,
     pub skipped_bytes: u64,
     pub permission_denied_files: usize,
+    /// Items moved into the quarantine instead of deleted (Quarantine mode).
+    pub quarantined_files: usize,
+    pub quarantined_bytes: u64,
+    /// Items refused by the system-path admission policy (never cleaned).
+    pub protected_files: usize,
 }
 
 pub fn format_bytes(bytes: u64) -> String {

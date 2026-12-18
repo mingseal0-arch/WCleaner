@@ -220,6 +220,7 @@ impl WCleanerApp {
         self.cancel_flag = Arc::new(AtomicBool::new(false));
 
         let exclusions = self.settings.parsed_exclusions();
+        let mode = self.settings.clean_mode;
         let cancel = self.cancel_flag.clone();
         let stage = self.clean_stage.clone();
         let (tx, rx) = mpsc::channel();
@@ -243,12 +244,16 @@ impl WCleanerApp {
                 0
             };
             let svc = CleaningService::new(exclusions);
-            let cleaned = svc.clean_scan_results_with_progress(&scans, &cancel, &progress_done);
+            let cleaned =
+                svc.clean_scan_results_with_mode(&scans, &cancel, &progress_done, mode);
             let freed_bytes = cleaned.iter().map(|c| c.freed_bytes).sum();
             let deleted_items = cleaned
                 .iter()
                 .map(|c| c.deleted_files + c.deleted_reg_keys)
                 .sum();
+            let quarantined_files = cleaned.iter().map(|c| c.quarantined_files).sum();
+            let quarantined_bytes = cleaned.iter().map(|c| c.quarantined_bytes).sum();
+            let protected_files = cleaned.iter().map(|c| c.protected_files).sum();
             let skipped_files = cleaned.iter().map(|c| c.skipped_files).sum();
             let permission_denied_files = cleaned.iter().map(|c| c.permission_denied_files).sum();
             let mut skipped_entries: Vec<(String, usize)> = cleaned
@@ -275,6 +280,75 @@ impl WCleanerApp {
                 skipped_entries,
                 closed_apps,
                 sys_cleaner_ran,
+                quarantined_files,
+                quarantined_bytes,
+                protected_files,
+            });
+            ctx.request_repaint();
+        });
+    }
+
+    /// Opens the quarantine manager modal with a freshly loaded batch list.
+    pub(crate) fn open_quarantine_manager(&mut self) {
+        self.quarantine_batches = wcleaner_core::quarantine::list_batches();
+        self.quarantine_modal_open = true;
+    }
+
+    /// Restores a quarantine batch on a worker thread; the result arrives as
+    /// [`WorkerEvent::QuarantineRestored`].
+    pub(crate) fn start_restore_batch(&mut self, batch_id: String) {
+        if self.busy {
+            return;
+        }
+        self.busy = true;
+        let (tx, rx) = mpsc::channel();
+        let ctx = self.egui_ctx.clone();
+        self.rx = Some(rx);
+        std::thread::spawn(move || {
+            let outcome = wcleaner_core::quarantine::restore_batch(&batch_id);
+            let _ = tx.send(WorkerEvent::QuarantineRestored {
+                restored: outcome.restored,
+                failed: outcome.failed.len() + outcome.conflicts.len(),
+            });
+            ctx.request_repaint();
+        });
+    }
+
+    /// Permanently deletes one quarantine batch on a worker thread. Callers
+    /// must have asked the user for confirmation first.
+    pub(crate) fn start_purge_batch(&mut self, batch_id: String) {
+        if self.busy {
+            return;
+        }
+        self.busy = true;
+        let (tx, rx) = mpsc::channel();
+        let ctx = self.egui_ctx.clone();
+        self.rx = Some(rx);
+        std::thread::spawn(move || {
+            let outcome = wcleaner_core::quarantine::purge_batch(&batch_id);
+            let _ = tx.send(WorkerEvent::QuarantinePurged {
+                batches: if outcome.purged > 0 { 1 } else { 0 },
+                freed_bytes: outcome.purged_bytes,
+            });
+            ctx.request_repaint();
+        });
+    }
+
+    /// Permanently deletes every quarantine batch on a worker thread.
+    pub(crate) fn start_purge_all(&mut self) {
+        if self.busy {
+            return;
+        }
+        self.busy = true;
+        let (tx, rx) = mpsc::channel();
+        let ctx = self.egui_ctx.clone();
+        self.rx = Some(rx);
+        std::thread::spawn(move || {
+            let batches = wcleaner_core::quarantine::list_batches().len();
+            let outcome = wcleaner_core::quarantine::purge_all();
+            let _ = tx.send(WorkerEvent::QuarantinePurged {
+                batches,
+                freed_bytes: outcome.purged_bytes,
             });
             ctx.request_repaint();
         });
@@ -981,12 +1055,18 @@ impl WCleanerApp {
                     skipped_entries,
                     closed_apps,
                     sys_cleaner_ran,
+                    quarantined_files,
+                    quarantined_bytes,
+                    protected_files,
                 } => {
                     self.scan_results.clear();
                     self.scan_selected_files.clear();
                     self.expanded_scan_entry = None;
                     self.cleaner_filter = CleanerFilter::DefaultClean;
-                    self.settings.record_clean(freed_bytes, deleted_items);
+                    // Quarantined items count as cleaned for history purposes;
+                    // freed bytes stay honest (0 until the quarantine is purged).
+                    self.settings
+                        .record_clean(freed_bytes, deleted_items + quarantined_files);
                     let s = strings(self.settings.language);
                     let mut extras = Vec::new();
                     if closed_apps > 0 {
@@ -1011,7 +1091,32 @@ impl WCleanerApp {
                     } else {
                         String::new()
                     };
-                    let msg = if skipped_files > 0 {
+                    let msg = if quarantined_files > 0 {
+                        let mut m = fill(
+                            s.clean_quarantined,
+                            &[
+                                &extra_note,
+                                &quarantined_files.to_string(),
+                                &format_bytes(quarantined_bytes),
+                            ],
+                        );
+                        if skipped_files > 0 {
+                            m.push('，');
+                            m.push_str(&fill(
+                                s.clean_skipped_count,
+                                &[&skipped_files.to_string()],
+                            ));
+                        }
+                        if protected_files > 0 {
+                            m.push('，');
+                            m.push_str(&fill(
+                                s.clean_skipped_count,
+                                &[&protected_files.to_string()],
+                            ));
+                        }
+                        m.push_str(&detail);
+                        m
+                    } else if skipped_files > 0 {
                         fill(
                             s.clean_skipped,
                             &[
@@ -1039,6 +1144,32 @@ impl WCleanerApp {
                         self.confirm_modal =
                             Some(ConfirmAction::ElevateForClean(permission_denied_files));
                     }
+                }
+                WorkerEvent::QuarantineRestored { restored, failed } => {
+                    let s = strings(self.settings.language);
+                    self.toast = Some((
+                        fill(s.quarantine_restored, &[&restored.to_string(), &failed.to_string()]),
+                        if failed > 0 {
+                            ToastKind::Warning
+                        } else {
+                            ToastKind::Success
+                        },
+                    ));
+                    self.quarantine_batches = wcleaner_core::quarantine::list_batches();
+                }
+                WorkerEvent::QuarantinePurged {
+                    batches,
+                    freed_bytes,
+                } => {
+                    let s = strings(self.settings.language);
+                    self.toast = Some((
+                        fill(
+                            s.quarantine_purged,
+                            &[&batches.to_string(), &format_bytes(freed_bytes)],
+                        ),
+                        ToastKind::Success,
+                    ));
+                    self.quarantine_batches = wcleaner_core::quarantine::list_batches();
                 }
                 WorkerEvent::DuplicatesScanned(groups) => {
                     let total_reclaim: u64 = groups.iter().map(|g| g.reclaimable_bytes).sum();

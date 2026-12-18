@@ -42,7 +42,8 @@ use wcleaner_core::duplicates::{
     DuplicateGroup, DuplicateReason, DuplicateScanOptions,
 };
 use wcleaner_core::i18n::{fill, strings, Lang};
-use wcleaner_core::models::{format_bytes, CleanerEntry, ScanResult};
+use wcleaner_core::models::{format_bytes, CleanerEntry, CleanMode, ScanResult};
+use wcleaner_core::quarantine::QuarantineBatchSummary;
 use wcleaner_core::parser::Winapp2Parser;
 use wcleaner_core::process_guard::{
     close_locking_apps, close_uninstall_processes, detect_running_locking_apps,
@@ -142,6 +143,13 @@ pub(crate) struct WCleanerApp {
     // Confirmation modal
     confirm_modal: Option<ConfirmAction>,
 
+    // Quarantine manager modal state
+    quarantine_modal_open: bool,
+    /// Batch summaries loaded when the modal opens / after restore/purge ops.
+    quarantine_batches: Vec<QuarantineBatchSummary>,
+    /// Batch id armed for the two-step purge confirmation, if any.
+    quarantine_purge_armed: Option<String>,
+
     // Async worker state
     egui_ctx: egui::Context,
     busy: bool,
@@ -228,6 +236,9 @@ impl WCleanerApp {
             new_exclusion_input: String::new(),
             selected_exclusions: HashSet::new(),
             confirm_modal: None,
+            quarantine_modal_open: false,
+            quarantine_batches: Vec::new(),
+            quarantine_purge_armed: None,
             egui_ctx: cc.egui_ctx.clone(),
             busy: false,
             clean_stage: Arc::new(AtomicU8::new(0)),
@@ -357,13 +368,10 @@ impl eframe::App for WCleanerApp {
                 }
 
                 match self.tab {
-                    ActiveTab::Cleaner => {
-                        if self.cleaner_filter == CleanerFilter::AiCaches {
-                            self.render_ai_cache_view(ui, pal);
-                        } else {
-                            self.render_cleaner_body(ui, pal);
-                        }
-                    }
+                    // Always go through render_cleaner_body: it draws the
+                    // filter pills (the only way back from the AI-caches
+                    // filter view) and delegates to the AI view internally.
+                    ActiveTab::Cleaner => self.render_cleaner_body(ui, pal),
                     ActiveTab::Duplicates => self.render_duplicates_body(ui, pal),
                     ActiveTab::Uninstall => self.render_uninstall_body(ui, pal),
                     ActiveTab::Disk => self.render_disk_body(ui, pal),
@@ -377,6 +385,7 @@ impl eframe::App for WCleanerApp {
         self.render_confirm_modal(ctx, pal);
         self.render_residual_modal(ctx, pal);
         self.render_orphan_modal(ctx, pal);
+        self.render_quarantine_modal(ctx, pal);
 
         if let Some((title, src)) = self.source_modal.clone() {
             let mut open = true;
@@ -432,6 +441,14 @@ impl eframe::App for WCleanerApp {
 }
 
 fn main() -> eframe::Result<()> {
+    // Single-instance guard. The admin-relaunch flow passes
+    // --admin-relaunch and skips it, because the outgoing instance may not
+    // have fully exited (and released the mutex) when the elevated one starts.
+    let admin_relaunch = std::env::args().any(|a| a == "--admin-relaunch");
+    if !admin_relaunch && !ensure_single_instance() {
+        return Ok(());
+    }
+
     let native_options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("WCleaner")

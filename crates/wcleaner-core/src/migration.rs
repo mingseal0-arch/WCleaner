@@ -1,0 +1,903 @@
+//! Seamless folder migration: copy a directory to another volume, then leave a
+//! junction at the original path so every app keeps seeing the same location.
+//!
+//! Design reference: ShiftSpace (MIT License)
+//! https://github.com/zhao-wuyan/ShiftSpaceTool — `MigrationCore/Services/MigrationService.cs`
+//!
+//! Transaction model (simplified but rollback-safe):
+//! 1. pre-check (volume, space, collisions, locking processes)
+//! 2. copy source → `<target>\<name>` and verify file/byte counts
+//! 3. atomically rename the source aside (`<name>~wcmigrating`)
+//! 4. create the junction at the original path and verify it resolves
+//! 5. delete the renamed original
+//!
+//! Any failure after step 3 renames everything back, so the disk is never left
+//! in a state where the user's folder is unreachable.
+//!
+//! Junctions (not symlinks) are used because they require no administrator
+//! rights or Developer Mode and are followed transparently by all Windows APIs.
+
+use crate::{app_data_dir, ensure_dir, extended_path, quarantine::volume_root};
+use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+
+const RECORDS_FILE: &str = "migration_records.json";
+const SWAP_SUFFIX: &str = "~wcmigrating";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MigPhase {
+    Precheck,
+    Measure,
+    Copy,
+    Verify,
+    Swap,
+    Link,
+    Cleanup,
+    Done,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct MigProgress {
+    pub phase: MigPhase,
+    pub files_done: u64,
+    pub bytes_done: u64,
+    pub files_total: u64,
+    pub bytes_total: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PrecheckIssue {
+    SourceMissing,
+    SourceNotDirectory,
+    SourceIsReparsePoint,
+    TargetMissing,
+    TargetNotDirectory,
+    SameVolume,
+    /// Target root is an ancestor or descendant of the source folder.
+    PathsOverlap,
+    /// `<target>\<name>` already exists — migration never overwrites.
+    TargetAlreadyExists,
+    InsufficientSpace {
+        needed: u64,
+        available: u64,
+    },
+    LockedByProcesses(Vec<String>),
+}
+
+#[derive(Debug, Clone)]
+pub struct PrecheckReport {
+    pub source_size: u64,
+    pub source_files: u64,
+    pub target_free: Option<u64>,
+    pub issues: Vec<PrecheckIssue>,
+}
+
+impl PrecheckReport {
+    pub fn ok(&self) -> bool {
+        self.issues.is_empty()
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum RecordStatus {
+    #[default]
+    Active,
+    Restored,
+    /// Junction or target no longer matches the record (manual interference).
+    Invalid,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MigrationRecord {
+    pub id: String,
+    pub source: String,
+    pub target: String,
+    /// Unix seconds.
+    pub created_at: i64,
+    pub size_bytes: u64,
+    pub file_count: u64,
+    pub status: RecordStatus,
+    /// Non-fatal warnings (e.g. a leftover directory the swap could not delete).
+    pub note: Option<String>,
+}
+
+#[derive(Debug)]
+pub enum MigrationError {
+    Precheck(Vec<PrecheckIssue>),
+    Cancelled,
+    CopyFailed(String),
+    VerifyMismatch {
+        expected_files: u64,
+        got_files: u64,
+        expected_bytes: u64,
+        got_bytes: u64,
+    },
+    /// The atomic rename-aside failed (files open without share-delete).
+    SourceLocked(String),
+    LinkFailed(String),
+    RecordNotFound,
+    RestoreLinkMissing,
+    RestoreFailed(String),
+}
+
+// ---------------------------------------------------------------------------
+// Win32 FFI (kept minimal; no external crate needed)
+// ---------------------------------------------------------------------------
+
+#[cfg(windows)]
+mod ffi {
+    use std::os::windows::ffi::OsStrExt;
+    use std::path::Path;
+
+    pub fn wide(s: &str) -> Vec<u16> {
+        std::ffi::OsStr::new(s)
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect()
+    }
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        pub fn GetDiskFreeSpaceExW(
+            lpDirectoryName: *const u16,
+            lpFreeBytesAvailableToCaller: *mut u64,
+            lpTotalNumberOfBytes: *mut u64,
+            lpTotalNumberOfFreeBytes: *mut u64,
+        ) -> i32;
+        pub fn SetFileAttributesW(lpFileName: *const u16, dwFileAttributes: u32) -> i32;
+    }
+
+    /// Free bytes available to the current user on the volume containing `root`.
+    pub fn free_space(root: &Path) -> Option<u64> {
+        let path = wide(&root.to_string_lossy());
+        let mut free = 0u64;
+        let mut total = 0u64;
+        let mut total_free = 0u64;
+        let ok = unsafe {
+            GetDiskFreeSpaceExW(
+                path.as_ptr(),
+                &mut free,
+                &mut total,
+                &mut total_free,
+            )
+        };
+        if ok != 0 {
+            Some(free)
+        } else {
+            None
+        }
+    }
+
+    /// Best-effort attribute preservation; ignores FILE_ATTRIBUTE_REPARSE_POINT
+    /// and FILE_ATTRIBUTE_DIRECTORY (the latter is derived for directories).
+    pub fn copy_attributes(dst: &Path, attrs: u32) {
+        const STRIP: u32 = 0x0400 | 0x0010; // REPARSE_POINT | DIRECTORY
+        let clean = attrs & !STRIP;
+        if clean == 0 {
+            return;
+        }
+        let name = wide(&dst.to_string_lossy());
+        unsafe {
+            SetFileAttributesW(name.as_ptr(), clean);
+        }
+    }
+
+    pub fn file_attributes(path: &Path) -> Option<u32> {
+        use std::os::windows::fs::MetadataExt;
+        std::fs::symlink_metadata(path)
+            .ok()
+            .map(|m| m.file_attributes())
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Walking & copying
+// ---------------------------------------------------------------------------
+
+fn is_reparse(meta: &std::fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+        (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = meta;
+        false
+    }
+}
+
+/// Iteratively counts files and bytes under `root`, skipping reparse points so
+/// counts stay consistent with [`copy_tree`] (which skips them too).
+pub fn measure(root: &Path) -> (u64, u64) {
+    let mut files = 0u64;
+    let mut bytes = 0u64;
+    let mut stack = vec![extended_path(root)];
+    while let Some(dir) = stack.pop() {
+        let Ok(rd) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in rd.flatten() {
+            let Ok(ft) = entry.file_type() else { continue };
+            let path = entry.path();
+            if ft.is_dir() {
+                if let Ok(m) = std::fs::symlink_metadata(&path) {
+                    if !is_reparse(&m) {
+                        stack.push(extended_path(&path));
+                    }
+                }
+            } else if ft.is_file() {
+                files += 1;
+                bytes += entry.metadata().map(|m| m.len()).unwrap_or(0);
+            }
+        }
+    }
+    (files, bytes)
+}
+
+#[derive(Debug, Default, Clone, Copy)]
+pub struct CopyStats {
+    pub files: u64,
+    pub bytes: u64,
+    /// Symlinks/junctions found inside the source; left behind on purpose.
+    pub skipped_reparse: u64,
+}
+
+/// Copies `src` into `dst` iteratively (deep trees cannot overflow the stack),
+/// preserving file attributes and skipping reparse points. Reports progress per
+/// file and aborts early when `cancel` is set.
+pub fn copy_tree(
+    src: &Path,
+    dst: &Path,
+    cancel: &AtomicBool,
+    mut on_file: impl FnMut(u64 /*files_done*/, u64 /*bytes_done*/),
+) -> Result<CopyStats, (CopyStats, std::io::Error)> {
+    let mut stats = CopyStats::default();
+    ensure_dir(dst).map_err(|e| (stats, e))?;
+    copy_attrs(src, dst);
+
+    let mut stack: Vec<(PathBuf, PathBuf)> = vec![(extended_path(src), extended_path(dst))];
+    while let Some((sdir, ddir)) = stack.pop() {
+        if cancel.load(Ordering::Relaxed) {
+            return Err((stats, std::io::Error::new(std::io::ErrorKind::Interrupted, "cancelled")));
+        }
+        let rd = std::fs::read_dir(&sdir).map_err(|e| (stats, e))?;
+        for entry in rd.flatten() {
+            let path = entry.path();
+            let meta = match std::fs::symlink_metadata(&path) {
+                Ok(m) => m,
+                Err(_) => continue,
+            };
+            let name = ddir.join(
+                path.file_name()
+                    .unwrap_or(std::ffi::OsStr::new("_")),
+            );
+            if meta.is_dir() {
+                if is_reparse(&meta) {
+                    stats.skipped_reparse += 1;
+                    continue;
+                }
+                ensure_dir(&name).map_err(|e| (stats, e))?;
+                copy_attrs(&path, &name);
+                stack.push((extended_path(&path), extended_path(&name)));
+            } else if meta.is_file() {
+                std::fs::copy(extended_path(&path), extended_path(&name))
+                    .map_err(|e| (stats, e))?;
+                copy_attrs(&path, &name);
+                stats.files += 1;
+                stats.bytes = stats.bytes.saturating_add(meta.len());
+                on_file(stats.files, stats.bytes);
+            }
+        }
+    }
+    Ok(stats)
+}
+
+/// Best-effort attribute preservation (hidden / read-only flags).
+#[cfg(windows)]
+fn copy_attrs(src: &Path, dst: &Path) {
+    if let Some(attrs) = ffi::file_attributes(src) {
+        ffi::copy_attributes(dst, attrs);
+    }
+}
+
+#[cfg(not(windows))]
+fn copy_attrs(_src: &Path, _dst: &Path) {}
+
+// ---------------------------------------------------------------------------
+// Junctions
+// ---------------------------------------------------------------------------
+
+/// Creates a directory junction `link -> target` via PowerShell
+/// (`New-Item -ItemType Junction`), which needs no administrator rights.
+/// Mirrors the escaping conventions of `process_guard.rs`.
+#[cfg(windows)]
+pub fn create_junction(link: &Path, target: &Path) -> Result<(), String> {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+    let esc = |p: &Path| p.to_string_lossy().replace('\'', "''");
+    // Newlines would break out of the -Command argument entirely.
+    for p in [link, target] {
+        let s = p.to_string_lossy();
+        if s.contains('\n') || s.contains('\r') {
+            return Err("path contains a newline".into());
+        }
+    }
+    let script = format!(
+        "$ErrorActionPreference='Stop'; New-Item -ItemType Junction -Path '{}' -Target '{}' | Out-Null",
+        esc(link),
+        esc(target)
+    );
+    let output = std::process::Command::new("powershell.exe")
+        .args(["-NoProfile", "-NonInteractive", "-Command", &script])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output();
+    match output {
+        Ok(o) if o.status.success() => Ok(()),
+        Ok(o) => Err(format!(
+            "powershell exit {}: {}",
+            o.status,
+            String::from_utf8_lossy(&o.stderr).trim()
+        )),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+#[cfg(not(windows))]
+pub fn create_junction(_link: &Path, _target: &Path) -> Result<(), String> {
+    Err("junctions are only supported on Windows".into())
+}
+
+/// Verifies `link` is a reparse point that resolves to `target`.
+fn verify_junction(link: &Path, target: &Path) -> Result<(), String> {
+    let meta = std::fs::symlink_metadata(link)
+        .map_err(|e| format!("link metadata: {e}"))?;
+    if !is_reparse(&meta) {
+        return Err("link is not a reparse point".into());
+    }
+    let a = std::fs::canonicalize(link).map_err(|e| format!("canonicalize link: {e}"))?;
+    let b = std::fs::canonicalize(target).map_err(|e| format!("canonicalize target: {e}"))?;
+    if !a.to_string_lossy().eq_ignore_ascii_case(&b.to_string_lossy()) {
+        return Err(format!("link resolves to {} instead of {b:?}", a.display()));
+    }
+    // The link must actually serve directory listings.
+    std::fs::read_dir(link)
+        .map(|_| ())
+        .map_err(|e| format!("link not readable: {e}"))?;
+    Ok(())
+}
+
+/// Removes the junction itself (never the target contents) and double-checks
+/// the target survived, because a junction gone wrong must be reported loudly.
+fn remove_junction(link: &Path, target: &Path) -> Result<(), String> {
+    std::fs::remove_dir(extended_path(link)).map_err(|e| format!("remove junction: {e}"))?;
+    if !target.is_dir() {
+        return Err("target directory disappeared after unlink".into());
+    }
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Locking-process pre-check
+// ---------------------------------------------------------------------------
+
+/// Returns process names whose executable lives under `source` (same detection
+/// strategy as `process_guard::detect_uninstall_processes`).
+#[cfg(windows)]
+fn detect_locking_processes(source: &Path) -> Vec<String> {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let root = {
+        let s = source.to_string_lossy().to_string();
+        s.trim_end_matches(['\\', '/']).to_string() + "\\"
+    };
+    let root_literal = root.replace('\'', "''");
+    let script = format!(
+        "Get-CimInstance Win32_Process | Where-Object {{ $_.ExecutablePath -and $_.ExecutablePath.StartsWith('{}',[StringComparison]::OrdinalIgnoreCase) }} | ForEach-Object {{ $_.Name }} | Sort-Object -Unique",
+        root_literal
+    );
+    let output = std::process::Command::new("powershell.exe")
+        .args(["-NoProfile", "-NonInteractive", "-Command", &script])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output();
+    match output {
+        Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout)
+            .lines()
+            .map(|l| l.trim().to_string())
+            .filter(|l| !l.is_empty())
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+#[cfg(not(windows))]
+fn detect_locking_processes(_source: &Path) -> Vec<String> {
+    Vec::new()
+}
+
+// ---------------------------------------------------------------------------
+// Pre-check
+// ---------------------------------------------------------------------------
+
+pub fn precheck(source: &Path, target_root: &Path) -> PrecheckReport {
+    let mut issues = Vec::new();
+    let (source_size, source_files) = if source.is_dir() {
+        measure(source)
+    } else {
+        (0, 0)
+    };
+
+    if !source.exists() {
+        issues.push(PrecheckIssue::SourceMissing);
+    } else if !source.is_dir() {
+        issues.push(PrecheckIssue::SourceNotDirectory);
+    } else if let Ok(m) = std::fs::symlink_metadata(source) {
+        if is_reparse(&m) {
+            issues.push(PrecheckIssue::SourceIsReparsePoint);
+        }
+    }
+
+    if !target_root.exists() {
+        issues.push(PrecheckIssue::TargetMissing);
+    } else if !target_root.is_dir() {
+        issues.push(PrecheckIssue::TargetNotDirectory);
+    }
+
+    let same_vol = match (volume_root(source), volume_root(target_root)) {
+        (Some(a), Some(b)) => {
+            a.to_string_lossy().eq_ignore_ascii_case(&b.to_string_lossy())
+        }
+        _ => false,
+    };
+    if source.exists() && target_root.exists() && same_vol {
+        issues.push(PrecheckIssue::SameVolume);
+    }
+
+    // Overlap: moving a folder into its own subtree would recurse forever.
+    // This is a structural property of the two paths: it applies even when the
+    // target path does not exist yet, because it would then be created inside
+    // the source subtree.
+    if source.exists() {
+        let s = source.to_string_lossy().to_lowercase();
+        let t = target_root.to_string_lossy().to_lowercase();
+        let t_prefix = if t.ends_with('\\') { t.clone() } else { format!("{t}\\") };
+        let s_prefix = if s.ends_with('\\') { s.clone() } else { format!("{s}\\") };
+        if s == t || s.starts_with(&t_prefix) || t.starts_with(&s_prefix) {
+            issues.push(PrecheckIssue::PathsOverlap);
+        }
+    }
+
+    let target_dir = target_root.join(
+        source
+            .file_name()
+            .unwrap_or(std::ffi::OsStr::new("migrated")),
+    );
+    if target_dir.exists() {
+        issues.push(PrecheckIssue::TargetAlreadyExists);
+    }
+
+    let target_free = if target_root.exists() {
+        cfg_free_space(target_root)
+    } else {
+        None
+    };
+    if let Some(free) = target_free {
+        let needed = source_size.saturating_add(source_size / 10).saturating_add(1 << 30);
+        if free < needed {
+            issues.push(PrecheckIssue::InsufficientSpace { needed, available: free });
+        }
+    }
+
+    if source.is_dir() && !same_vol {
+        let lockers = detect_locking_processes(source);
+        if !lockers.is_empty() {
+            issues.push(PrecheckIssue::LockedByProcesses(lockers));
+        }
+    }
+
+    PrecheckReport {
+        source_size,
+        source_files,
+        target_free,
+        issues,
+    }
+}
+
+#[cfg(windows)]
+fn cfg_free_space(root: &Path) -> Option<u64> {
+    ffi::free_space(root)
+}
+
+#[cfg(not(windows))]
+fn cfg_free_space(_root: &Path) -> Option<u64> {
+    None
+}
+
+// ---------------------------------------------------------------------------
+// Execute (migrate)
+// ---------------------------------------------------------------------------
+
+fn records_path() -> PathBuf {
+    app_data_dir().join(RECORDS_FILE)
+}
+
+fn load_records() -> Vec<MigrationRecord> {
+    std::fs::read(records_path())
+        .ok()
+        .and_then(|b| serde_json::from_slice::<Vec<MigrationRecord>>(&b).ok())
+        .unwrap_or_default()
+}
+
+fn save_records(records: &[MigrationRecord]) {
+    let path = records_path();
+    let _ = ensure_dir(path.parent().unwrap_or(Path::new(".")));
+    let tmp = path.with_extension("json.tmp");
+    if let Ok(bytes) = serde_json::to_vec_pretty(records) {
+        let _ = std::fs::write(&tmp, bytes);
+        let _ = std::fs::rename(&tmp, &path);
+    }
+}
+
+/// Runs the full migration transaction. Returns the persisted record on success.
+pub fn execute(
+    source: &Path,
+    target_root: &Path,
+    cancel: &AtomicBool,
+    mut on_progress: impl FnMut(MigProgress),
+) -> Result<MigrationRecord, MigrationError> {
+    let mut emit = |phase: MigPhase, fd: u64, bd: u64, ft: u64, bt: u64| {
+        on_progress(MigProgress {
+            phase,
+            files_done: fd,
+            bytes_done: bd,
+            files_total: ft,
+            bytes_total: bt,
+        });
+    };
+
+    emit(MigPhase::Precheck, 0, 0, 0, 0);
+    let pre = precheck(source, target_root);
+    if !pre.ok() {
+        return Err(MigrationError::Precheck(pre.issues));
+    }
+    if cancel.load(Ordering::Relaxed) {
+        return Err(MigrationError::Cancelled);
+    }
+
+    let (total_files, total_bytes) = (pre.source_files, pre.source_size);
+    emit(MigPhase::Measure, total_files, total_bytes, total_files, total_bytes);
+
+    let name = source
+        .file_name()
+        .unwrap_or(std::ffi::OsStr::new("migrated"));
+    let target_dir = target_root.join(name);
+    let target_ext = extended_path(&target_dir);
+
+    // --- copy + verify -------------------------------------------------------
+    emit(MigPhase::Copy, 0, 0, total_files, total_bytes);
+    let stats = match copy_tree(source, &target_dir, cancel, |fd, bd| {
+        emit(MigPhase::Copy, fd, bd, total_files, total_bytes);
+    }) {
+        Ok(s) => s,
+        Err((_, e)) if e.kind() == std::io::ErrorKind::Interrupted => {
+            let _ = std::fs::remove_dir_all(&target_ext);
+            return Err(MigrationError::Cancelled);
+        }
+        Err((_, e)) => {
+            let _ = std::fs::remove_dir_all(&target_ext);
+            return Err(MigrationError::CopyFailed(e.to_string()));
+        }
+    };
+
+    emit(MigPhase::Verify, stats.files, stats.bytes, total_files, total_bytes);
+    let (v_files, v_bytes) = measure(&target_dir);
+    if v_files != stats.files || v_bytes != stats.bytes {
+        let _ = std::fs::remove_dir_all(&target_ext);
+        return Err(MigrationError::VerifyMismatch {
+            expected_files: stats.files,
+            got_files: v_files,
+            expected_bytes: stats.bytes,
+            got_bytes: v_bytes,
+        });
+    }
+
+    // --- atomic swap ----------------------------------------------------------
+    if cancel.load(Ordering::Relaxed) {
+        let _ = std::fs::remove_dir_all(&target_ext);
+        return Err(MigrationError::Cancelled);
+    }
+    emit(MigPhase::Swap, stats.files, stats.bytes, total_files, total_bytes);
+    let swap_path = PathBuf::from(format!(
+        "{}{SWAP_SUFFIX}",
+        source.to_string_lossy()
+    ));
+    let swap_ext = extended_path(&swap_path);
+    if let Err(e) = std::fs::rename(extended_path(source), &swap_ext) {
+        let _ = std::fs::remove_dir_all(&target_ext);
+        return Err(MigrationError::SourceLocked(e.to_string()));
+    }
+
+    // --- link -----------------------------------------------------------------
+    emit(MigPhase::Link, stats.files, stats.bytes, total_files, total_bytes);
+    if let Err(e) = create_junction(source, &target_dir) {
+        // Roll back: restore the original folder, drop the fresh copy.
+        let _ = std::fs::rename(&swap_ext, extended_path(source));
+        let _ = std::fs::remove_dir_all(&target_ext);
+        return Err(MigrationError::LinkFailed(e));
+    }
+    if let Err(e) = verify_junction(source, &target_dir) {
+        let _ = remove_junction(source, &target_dir);
+        let _ = std::fs::rename(&swap_ext, extended_path(source));
+        let _ = std::fs::remove_dir_all(&target_ext);
+        return Err(MigrationError::LinkFailed(e));
+    }
+
+    // --- cleanup original -------------------------------------------------------
+    emit(MigPhase::Cleanup, stats.files, stats.bytes, total_files, total_bytes);
+    let mut note = None;
+    if let Err(e) = std::fs::remove_dir_all(&swap_ext) {
+        // The junction already works; the leftover only wastes space. Report it
+        // instead of rolling back a functioning migration.
+        note = Some(format!("leftover: {} ({e})", swap_path.display()));
+    }
+    if stats.skipped_reparse > 0 {
+        let extra = format!(
+            "{} skipped reparse point(s) inside the source",
+            stats.skipped_reparse
+        );
+        note = Some(match note {
+            Some(n) => format!("{n}; {extra}"),
+            None => extra,
+        });
+    }
+
+    let record = MigrationRecord {
+        id: format!("m-{}", chrono::Utc::now().timestamp()),
+        source: source.to_string_lossy().to_string(),
+        target: target_dir.to_string_lossy().to_string(),
+        created_at: chrono::Utc::now().timestamp(),
+        size_bytes: stats.bytes,
+        file_count: stats.files,
+        status: RecordStatus::Active,
+        note,
+    };
+    let mut records = load_records();
+    records.push(record.clone());
+    save_records(&records);
+
+    emit(MigPhase::Done, stats.files, stats.bytes, total_files, total_bytes);
+    Ok(record)
+}
+
+// ---------------------------------------------------------------------------
+// Records & restore
+// ---------------------------------------------------------------------------
+
+/// Loads records, refreshing `Active` ones whose junction/target vanished.
+pub fn list_records() -> Vec<MigrationRecord> {
+    let mut records = load_records();
+    let mut changed = false;
+    for r in records.iter_mut() {
+        if r.status != RecordStatus::Active {
+            continue;
+        }
+        let source = Path::new(&r.source);
+        let target = Path::new(&r.target);
+        let healthy = std::fs::symlink_metadata(source)
+            .map(|m| is_reparse(&m))
+            .unwrap_or(false)
+            && target.is_dir()
+            && match (std::fs::canonicalize(source), std::fs::canonicalize(target)) {
+                (Ok(a), Ok(b)) => a.to_string_lossy().eq_ignore_ascii_case(&b.to_string_lossy()),
+                _ => false,
+            };
+        if !healthy {
+            r.status = RecordStatus::Invalid;
+            changed = true;
+        }
+    }
+    if changed {
+        save_records(&records);
+    }
+    records.sort_by_key(|r| std::cmp::Reverse(r.created_at));
+    records
+}
+
+/// Reverses a migration: removes the junction, copies the data back to the
+/// original path, verifies, then deletes the migrated copy.
+pub fn restore_record(
+    id: &str,
+    cancel: &AtomicBool,
+    mut on_progress: impl FnMut(MigProgress),
+) -> Result<(), MigrationError> {
+    let mut records = load_records();
+    let Some(idx) = records.iter().position(|r| r.id == id) else {
+        return Err(MigrationError::RecordNotFound);
+    };
+    if records[idx].status != RecordStatus::Active {
+        return Err(MigrationError::RestoreLinkMissing);
+    }
+    let record = records[idx].clone();
+    let source = PathBuf::from(&record.source);
+    let target = PathBuf::from(&record.target);
+
+    // The junction must still be in place and pointing at the record's target.
+    let meta_ok = std::fs::symlink_metadata(&source)
+        .map(|m| is_reparse(&m))
+        .unwrap_or(false);
+    if !meta_ok {
+        return Err(MigrationError::RestoreLinkMissing);
+    }
+    if let Err(e) = verify_junction(&source, &target) {
+        return Err(MigrationError::RestoreFailed(format!(
+            "junction no longer matches: {e}"
+        )));
+    }
+
+    on_progress(MigProgress {
+        phase: MigPhase::Swap,
+        files_done: 0,
+        bytes_done: 0,
+        files_total: record.file_count,
+        bytes_total: record.size_bytes,
+    });
+    if let Err(e) = remove_junction(&source, &target) {
+        return Err(MigrationError::RestoreFailed(e));
+    }
+
+    // Copy back. Measure the target first so verification reflects post-migration
+    // changes (the user may have added files through the junction).
+    let (t_files, t_bytes) = measure(&target);
+    let stats = match copy_tree(&target, &source, cancel, |fd, bd| {
+        on_progress(MigProgress {
+            phase: MigPhase::Copy,
+            files_done: fd,
+            bytes_done: bd,
+            files_total: t_files,
+            bytes_total: t_bytes,
+        });
+    }) {
+        Ok(s) => s,
+        Err((_, e)) if e.kind() == std::io::ErrorKind::Interrupted => {
+            return Err(MigrationError::RestoreFailed(
+                "cancelled — partial data was copied back to the source path".into(),
+            ));
+        }
+        Err((_, e)) => {
+            return Err(MigrationError::RestoreFailed(format!(
+                "copy-back failed: {e} — partial data at {}",
+                source.display()
+            )));
+        }
+    };
+
+    let (b_files, b_bytes) = measure(&source);
+    if b_files != stats.files || b_bytes != stats.bytes {
+        return Err(MigrationError::RestoreFailed(format!(
+            "verify mismatch after copy-back ({} vs {} files); both copies kept",
+            b_files, stats.files
+        )));
+    }
+
+    if cancel.load(Ordering::Relaxed) {
+        return Err(MigrationError::RestoreFailed(
+            "cancelled before deleting the migrated copy — both copies exist".into(),
+        ));
+    }
+    on_progress(MigProgress {
+        phase: MigPhase::Cleanup,
+        files_done: stats.files,
+        bytes_done: stats.bytes,
+        files_total: t_files,
+        bytes_total: t_bytes,
+    });
+    if let Err(e) = std::fs::remove_dir_all(extended_path(&target)) {
+        return Err(MigrationError::RestoreFailed(format!(
+            "restored, but migrated copy could not be deleted: {e}"
+        )));
+    }
+
+    records[idx].status = RecordStatus::Restored;
+    save_records(&records);
+    on_progress(MigProgress {
+        phase: MigPhase::Done,
+        files_done: stats.files,
+        bytes_done: stats.bytes,
+        files_total: t_files,
+        bytes_total: t_bytes,
+    });
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_tree(label: &str) -> PathBuf {
+        let dir = std::env::temp_dir()
+            .join(format!("wcleaner_mig_test_{label}_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn build_sample(root: &Path) {
+        std::fs::create_dir_all(root.join("sub\\deep")).unwrap();
+        std::fs::write(root.join("a.txt"), b"alpha").unwrap();
+        std::fs::write(root.join("sub\\b.txt"), b"beta!").unwrap();
+        std::fs::write(root.join("sub\\deep\\c.bin"), vec![7u8; 1024]).unwrap();
+    }
+
+    #[test]
+    fn measure_and_copy_round_trip() {
+        let dir = temp_tree("copy");
+        let src = dir.join("src");
+        std::fs::create_dir_all(&src).unwrap();
+        build_sample(&src);
+
+        let (files, bytes) = measure(&src);
+        assert_eq!(files, 3);
+        assert_eq!(bytes, 5 + 5 + 1024);
+
+        let dst = dir.join("dst");
+        let cancel = AtomicBool::new(false);
+        let stats = copy_tree(&src, &dst, &cancel, |_, _| {}).unwrap();
+        assert_eq!(stats.files, 3);
+        assert_eq!(stats.bytes, bytes);
+        let (vf, vb) = measure(&dst);
+        assert_eq!((vf, vb), (files, bytes));
+        assert_eq!(std::fs::read(dst.join("sub\\deep\\c.bin")).unwrap(), vec![7u8; 1024]);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn junction_lifecycle() {
+        let dir = temp_tree("junction");
+        let target = dir.join("moved");
+        std::fs::create_dir_all(&target).unwrap();
+        std::fs::write(target.join("x.txt"), b"data").unwrap();
+
+        let link = dir.join("link");
+        create_junction(&link, &target).expect("create junction");
+        verify_junction(&link, &target).expect("verify junction");
+        assert_eq!(std::fs::read(link.join("x.txt")).unwrap(), b"data");
+
+        remove_junction(&link, &target).expect("remove junction");
+        assert!(target.is_dir(), "target must survive junction removal");
+        assert!(!link.exists());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn precheck_flags_missing_inputs() {
+        let dir = temp_tree("precheck");
+        let report = precheck(&dir.join("nope"), &dir.join("alsonope"));
+        assert!(report
+            .issues
+            .contains(&PrecheckIssue::SourceMissing));
+        assert!(report
+            .issues
+            .contains(&PrecheckIssue::TargetMissing));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn precheck_flags_same_volume_and_overlap() {
+        let dir = temp_tree("overlap");
+        let a = dir.join("a");
+        let b = dir.join("b");
+        std::fs::create_dir_all(&a).unwrap();
+        std::fs::create_dir_all(&b).unwrap();
+        // Same volume by construction; overlap when target is under source.
+        let report = precheck(&a, &a.join("inner"));
+        assert!(report.issues.contains(&PrecheckIssue::PathsOverlap));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

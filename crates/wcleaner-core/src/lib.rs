@@ -4,10 +4,12 @@ pub mod detector;
 pub mod disk_analyzer;
 pub mod duplicates;
 pub mod i18n;
+pub mod migration;
 pub mod models;
 pub mod parser;
 pub mod path_expander;
 pub mod process_guard;
+pub mod quarantine;
 pub mod reg_cleaner;
 pub mod registry;
 pub mod scanner;
@@ -77,6 +79,28 @@ pub fn ensure_dir(path: &Path) -> std::io::Result<()> {
         std::fs::create_dir_all(path)?;
     }
     Ok(())
+}
+
+/// Converts a path to its `\\?\` extended-length form on Windows so file
+/// operations survive the 260-char MAX_PATH limit. UNC paths become `\\?\UNC\`.
+/// No-op on other platforms.
+pub fn extended_path(path: &Path) -> PathBuf {
+    #[cfg(windows)]
+    {
+        let s = path.to_string_lossy();
+        if s.len() >= 240 && !s.starts_with(r"\\?\") {
+            if let Some(unc) = s.strip_prefix(r"\\") {
+                return PathBuf::from(format!(r"\\?\UNC\{unc}"));
+            }
+            return PathBuf::from(format!(r"\\?\{s}"));
+        }
+        path.to_path_buf()
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = path;
+        path.to_path_buf()
+    }
 }
 
 #[cfg(test)]

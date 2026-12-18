@@ -577,4 +577,187 @@ impl WCleanerApp {
             self.confirm_modal = None;
         }
     }
+
+    /// Quarantine manager: lists same-volume quarantine batches with one-click
+    /// restore and a two-step (arm → confirm) purge. Purging is destructive,
+    /// so nothing is deleted without an explicit second click.
+    pub(crate) fn render_quarantine_modal(&mut self, ctx: &egui::Context, pal: Palette) {
+        if !self.quarantine_modal_open {
+            return;
+        }
+        use chrono::TimeZone;
+        let s = strings(self.settings.language);
+
+        let mut open = true;
+        let mut close = false;
+        let mut restore_req: Option<String> = None;
+        let mut purge_req: Option<String> = None;
+        let mut arm_req: Option<String> = None;
+        let mut purge_all_req = false;
+        let mut arm_all_req = false;
+
+        // Snapshot so the window closure only touches local variables.
+        let batches = self.quarantine_batches.clone();
+        let armed = self.quarantine_purge_armed.clone();
+
+        egui::Window::new(s.quarantine_title)
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+            .show(ctx, |ui| {
+                ui.set_min_width(560.0);
+                ui.add(
+                    egui::Label::new(
+                        egui::RichText::new(s.quarantine_hint)
+                            .size(11.8)
+                            .color(pal.text_secondary),
+                    )
+                    .wrap(),
+                );
+                ui.add_space(8.0);
+
+                if batches.is_empty() {
+                    render_empty_state(ui, pal, s.quarantine_empty);
+                } else {
+                    egui::ScrollArea::vertical()
+                        .max_height(300.0)
+                        .show(ui, |ui| {
+                            for b in &batches {
+                                let when = chrono::Local
+                                    .timestamp_opt(b.created_at, 0)
+                                    .single()
+                                    .map(|d| d.format("%Y-%m-%d %H:%M").to_string())
+                                    .unwrap_or_default();
+                                let mut meta = format!(
+                                    "{} · {} · {}",
+                                    b.item_count,
+                                    format_bytes(b.total_bytes),
+                                    when
+                                );
+                                if !b.exists {
+                                    meta.push_str(&format!(" · {}", s.quarantine_batch_missing));
+                                }
+                                let is_armed = armed.as_deref() == Some(b.batch_id.as_str());
+
+                                egui::Frame::none()
+                                    .fill(pal.bg_surface)
+                                    .stroke(Stroke::new(
+                                        1.0_f32,
+                                        if is_armed { pal.red } else { pal.border_light },
+                                    ))
+                                    .rounding(Rounding::same(8.0))
+                                    .inner_margin(Margin::symmetric(10.0, 6.0))
+                                    .show(ui, |ui| {
+                                        ui.horizontal(|ui| {
+                                            ui.add(
+                                                egui::Label::new(
+                                                    egui::RichText::new(&meta)
+                                                        .size(12.0)
+                                                        .color(pal.text_primary),
+                                                )
+                                                .wrap(),
+                                            );
+                                            ui.with_layout(
+                                                egui::Layout::right_to_left(
+                                                    egui::Align::Center,
+                                                ),
+                                                |ui| {
+                                                    if compact_pill_button(
+                                                        ui,
+                                                        pal,
+                                                        s.quarantine_purge,
+                                                        is_armed,
+                                                    )
+                                                    .clicked()
+                                                    {
+                                                        if is_armed {
+                                                            purge_req =
+                                                                Some(b.batch_id.clone());
+                                                        } else {
+                                                            arm_req =
+                                                                Some(b.batch_id.clone());
+                                                        }
+                                                    }
+                                                    if compact_pill_button(
+                                                        ui,
+                                                        pal,
+                                                        s.quarantine_restore,
+                                                        false,
+                                                    )
+                                                    .clicked()
+                                                    {
+                                                        restore_req =
+                                                            Some(b.batch_id.clone());
+                                                    }
+                                                },
+                                            );
+                                        });
+                                        if is_armed {
+                                            ui.add_space(2.0);
+                                            ui.label(
+                                                egui::RichText::new(s.quarantine_purge_confirm)
+                                                    .size(11.0)
+                                                    .color(pal.red),
+                                            );
+                                        }
+                                    });
+                                ui.add_space(4.0);
+                            }
+                        });
+                }
+
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    if !batches.is_empty() {
+                        let all_armed = armed.as_deref() == Some(PURGE_ALL_ARMED);
+                        if compact_pill_button(ui, pal, s.quarantine_purge_all, all_armed)
+                            .clicked()
+                        {
+                            if all_armed {
+                                purge_all_req = true;
+                            } else {
+                                arm_all_req = true;
+                            }
+                        }
+                        if all_armed {
+                            ui.label(
+                                egui::RichText::new(s.quarantine_purge_all_confirm)
+                                    .size(11.0)
+                                    .color(pal.red),
+                            );
+                        }
+                    }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if compact_pill_button(ui, pal, s.btn_close, false).clicked() {
+                            close = true;
+                        }
+                    });
+                });
+            });
+
+        if !open || close {
+            self.quarantine_modal_open = false;
+            self.quarantine_purge_armed = None;
+        }
+        if let Some(id) = arm_req {
+            self.quarantine_purge_armed = Some(id);
+        }
+        if arm_all_req {
+            self.quarantine_purge_armed = Some(PURGE_ALL_ARMED.to_string());
+        }
+        if let Some(id) = restore_req {
+            self.start_restore_batch(id);
+        }
+        if let Some(id) = purge_req {
+            self.start_purge_batch(id);
+        }
+        if purge_all_req {
+            self.start_purge_all();
+        }
+    }
 }
+
+/// Sentinel stored in `quarantine_purge_armed` when the "purge all" button is
+/// armed (a real batch id can never equal this string).
+const PURGE_ALL_ARMED: &str = "__purge_all__";

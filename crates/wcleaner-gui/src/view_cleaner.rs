@@ -32,6 +32,35 @@ impl WCleanerApp {
             return;
         }
 
+        // Clean-mode selector (quarantine vs. immediate delete) + quarantine
+        // manager entry point. Applies to every rule-based clean flow.
+        egui::Frame::none()
+            .fill(pal.bg_page)
+            .inner_margin(Margin::symmetric(16.0, 4.0))
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(
+                        egui::RichText::new(s.clean_mode_label)
+                            .size(12.0)
+                            .color(pal.text_secondary),
+                    );
+                    let mode_opts = [
+                        (CleanMode::Quarantine, s.clean_mode_quarantine),
+                        (CleanMode::Delete, s.clean_mode_delete),
+                    ];
+                    let mut mode = self.settings.clean_mode;
+                    if segmented_pills(ui, pal, &mut mode, &mode_opts) {
+                        self.settings.clean_mode = mode;
+                        let _ = self.settings.save();
+                    }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if compact_pill_button(ui, pal, s.btn_quarantine, false).clicked() {
+                            self.open_quarantine_manager();
+                        }
+                    });
+                });
+            });
+
         let query = self.search_query.to_lowercase();
         let filtered_indices: Vec<usize> = self
             .entries

@@ -115,6 +115,18 @@ pub(crate) enum WorkerEvent {
         skipped_entries: Vec<(String, usize)>,
         closed_apps: usize,
         sys_cleaner_ran: bool,
+        /// Items moved into the same-volume quarantine (Quarantine mode).
+        quarantined_files: usize,
+        quarantined_bytes: u64,
+        /// Files refused by the system-path admission policy.
+        protected_files: usize,
+    },
+    /// A quarantine batch was restored to the original paths.
+    QuarantineRestored { restored: usize, failed: usize },
+    /// Quarantine batch(es) were permanently deleted.
+    QuarantinePurged {
+        batches: usize,
+        freed_bytes: u64,
     },
     DuplicatesScanned(Vec<DuplicateGroup>),
     DuplicatesDeleted {

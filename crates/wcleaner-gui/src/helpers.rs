@@ -355,7 +355,13 @@ pub(crate) fn relaunch_as_admin() -> bool {
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         if let Ok(exe) = std::env::current_exe() {
             let exe_str = exe.to_string_lossy().replace('\'', "''");
-            let script = format!("Start-Process -FilePath '{}' -Verb RunAs", exe_str);
+            // Pass --admin-relaunch so the new elevated instance skips the
+            // single-instance guard: the outgoing instance closes its window
+            // right after spawning this, so the mutex may still be held.
+            let script = format!(
+                "Start-Process -FilePath '{}' -Verb RunAs -ArgumentList '--admin-relaunch'",
+                exe_str
+            );
             return std::process::Command::new("powershell.exe")
                 .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &script])
                 .creation_flags(CREATE_NO_WINDOW)
@@ -367,6 +373,72 @@ pub(crate) fn relaunch_as_admin() -> bool {
     #[cfg(not(windows))]
     {
         false
+    }
+}
+
+/// Ensures only one GUI instance runs per user session.
+///
+/// Returns `false` when another instance already holds the single-instance
+/// mutex; in that case the existing window is restored and brought to the
+/// foreground so the user gets feedback instead of a silent no-op.
+pub(crate) fn ensure_single_instance() -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+
+        const ERROR_ALREADY_EXISTS: u32 = 183;
+        const SW_RESTORE: i32 = 9;
+
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn CreateMutexW(
+                lpMutexAttributes: *const std::ffi::c_void,
+                bInitialOwner: i32,
+                lpName: *const u16,
+            ) -> *mut std::ffi::c_void;
+            fn GetLastError() -> u32;
+            fn FindWindowW(
+                lpClassName: *const u16,
+                lpWindowName: *const u16,
+            ) -> *mut std::ffi::c_void;
+            fn ShowWindow(hWnd: *mut std::ffi::c_void, nCmdShow: i32) -> i32;
+            fn SetForegroundWindow(hWnd: *mut std::ffi::c_void) -> i32;
+        }
+
+        fn wide(s: &str) -> Vec<u16> {
+            std::ffi::OsStr::new(s)
+                .encode_wide()
+                .chain(std::iter::once(0))
+                .collect()
+        }
+
+        let name = wide("Local\\WCleaner.SingleInstance");
+        let handle = unsafe { CreateMutexW(std::ptr::null(), 0, name.as_ptr()) };
+        if handle.is_null() {
+            // Never block startup because the guard itself failed.
+            return true;
+        }
+        if unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
+            // Another instance is running: try to focus its window.
+            let title = wide("WCleaner");
+            let hwnd = unsafe { FindWindowW(std::ptr::null(), title.as_ptr()) };
+            if !hwnd.is_null() {
+                unsafe {
+                    ShowWindow(hwnd, SW_RESTORE);
+                    SetForegroundWindow(hwnd);
+                }
+            }
+            return false;
+        }
+        // The mutex handle is intentionally never closed: it stays open for
+        // the lifetime of the process (released by the OS on exit), which is
+        // exactly what keeps the single-instance guard in place.
+        let _keep_alive = handle;
+        true
+    }
+    #[cfg(not(windows))]
+    {
+        true
     }
 }
 

@@ -1,8 +1,9 @@
 use crate::models::{
-    CleanResult, CleanerEntry, ExcludeKeyEntry, ExcludeType, FoundFile, ScanResult,
+    CleanMode, CleanResult, CleanerEntry, ExcludeKeyEntry, ExcludeType, FoundFile, ScanResult,
 };
 use crate::path_expander::{wildcard_match, PathExpander};
 use crate::registry;
+use crate::{app_data_dir, quarantine};
 use rayon::prelude::*;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -16,6 +17,59 @@ const PROTECTED_PATH_FRAGMENTS: &[&str] = &[
     r"\indexeddb\chrome-extension_",
     r"\storage\default\moz-extension+++",
 ];
+
+/// Subpaths under `%WinDir%` that built-in rules legitimately clean — Windows
+/// re-downloads or recreates what these rules remove, so they are safe by design.
+const WIN_SAFE_SUBPATHS: &[&str] = &[
+    r"\softwaredistribution\download\",
+    r"\softwaredistribution\deliveryoptimization\",
+    r"\temp\",
+    r"\minidump\",
+    r"\livekernelreports\",
+];
+
+/// True for paths the cleaner must never touch: everything under the Windows
+/// directory except known-safe cache subpaths, plus WCleaner's own settings,
+/// migration records and quarantine directories.
+///
+/// Design reference: ShiftSpace (MIT) L0–L3 admission policy
+/// (https://github.com/zhao-wuyan/ShiftSpaceTool).
+pub fn is_system_critical_path(path: &Path) -> bool {
+    #[cfg(windows)]
+    {
+        let lower = path.to_string_lossy().replace('/', "\\").to_lowercase();
+        let windir = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
+        let win = windir.to_lowercase().trim_end_matches('\\').to_string();
+        if let Some(rest) = lower.strip_prefix(&win) {
+            // Match only at a path boundary (`C:\WindowsX` is not `C:\Windows`).
+            if rest.is_empty() || rest.starts_with('\\') {
+                let rest = if rest.is_empty() {
+                    "\\".to_string()
+                } else {
+                    rest.to_string()
+                };
+                return !WIN_SAFE_SUBPATHS.iter().any(|p| rest.starts_with(p));
+            }
+        }
+        // Never let a rule sweep WCleaner's own data directory.
+        let own = app_data_dir().to_string_lossy().to_lowercase();
+        if lower.starts_with(&own) {
+            return true;
+        }
+        if let Ok(local) = std::env::var("LOCALAPPDATA") {
+            let q = format!("{}\\WCleaner\\", local.to_lowercase());
+            if lower.starts_with(&q) {
+                return true;
+            }
+        }
+        false
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = path;
+        false
+    }
+}
 
 pub struct CleaningService {
     expander: PathExpander,
@@ -106,6 +160,7 @@ impl CleaningService {
                         }
                         let path_str = path.to_string_lossy().to_string();
                         if is_protected_path(&path_str)
+                            || is_system_critical_path(path)
                             || is_file_excluded(path, &path_str, &all_exclusions)
                         {
                             return;
@@ -167,6 +222,20 @@ impl CleaningService {
         cancel: &AtomicBool,
         done: &AtomicU64,
     ) -> Vec<CleanResult> {
+        self.clean_scan_results_with_mode(scans, cancel, done, CleanMode::Delete)
+    }
+
+    /// Cleans scan results in the requested mode. [`CleanMode::Quarantine`]
+    /// moves files into the same-volume quarantine (reversible) instead of
+    /// deleting them; registry keys are always deleted because they cannot be
+    /// quarantined.
+    pub fn clean_scan_results_with_mode(
+        &self,
+        scans: &[ScanResult],
+        cancel: &AtomicBool,
+        done: &AtomicU64,
+        mode: CleanMode,
+    ) -> Vec<CleanResult> {
         use std::sync::Mutex;
 
         // Deduplicate file paths across multiple ScanResults so a file deleted by one rule
@@ -185,6 +254,10 @@ impl CleaningService {
                     return res;
                 }
 
+                // Quarantine mode collects movable files first, then moves them
+                // in a single batch call per scan result.
+                let mut quarantine_pending: Vec<&FoundFile> = Vec::new();
+
                 for file in &scan.files {
                     if cancel.load(Ordering::Relaxed) {
                         break;
@@ -196,6 +269,17 @@ impl CleaningService {
                             done.fetch_add(1, Ordering::Relaxed);
                             continue;
                         }
+                    }
+
+                    if mode == CleanMode::Quarantine {
+                        // Admission policy: system-critical paths are never moved.
+                        if is_system_critical_path(Path::new(&file.path)) {
+                            res.protected_files += 1;
+                            done.fetch_add(1, Ordering::Relaxed);
+                            continue;
+                        }
+                        quarantine_pending.push(file);
+                        continue;
                     }
 
                     let outcome = force_remove_file(Path::new(&file.path));
@@ -216,6 +300,26 @@ impl CleaningService {
                             }
                         }
                     }
+                }
+
+                // Quarantine mode: move all claimed files in one batch call
+                // (the store groups them by volume and writes one manifest).
+                if mode == CleanMode::Quarantine && !quarantine_pending.is_empty() {
+                    let paths: Vec<PathBuf> =
+                        quarantine_pending.iter().map(|f| PathBuf::from(&f.path)).collect();
+                    let size_of: std::collections::HashMap<&str, u64> = quarantine_pending
+                        .iter()
+                        .map(|f| (f.path.as_str(), f.size))
+                        .collect();
+                    let outcome = quarantine::quarantine_paths(&paths, cancel, done);
+                    res.quarantined_files = outcome.moved;
+                    res.quarantined_bytes = outcome.moved_bytes;
+                    res.skipped_files += outcome.failed.len();
+                    res.skipped_bytes += outcome
+                        .failed
+                        .iter()
+                        .filter_map(|(p, _)| size_of.get(p.as_str()).copied())
+                        .sum::<u64>();
                 }
 
                 let all_exclusions = self.resolve_exclusions(&global_exclusions);
