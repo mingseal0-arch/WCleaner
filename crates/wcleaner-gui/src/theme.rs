@@ -21,6 +21,8 @@ pub struct Palette {
     pub accent_border: Color32,
     pub seg_active_bg: Color32,
     pub seg_active_text: Color32,
+    pub seg_track_bg: Color32,
+    pub seg_track_border: Color32,
     pub green: Color32,
     pub orange: Color32,
     pub red: Color32,
@@ -49,6 +51,10 @@ impl Palette {
             accent_border: Color32::from_rgb(147, 197, 253),
             seg_active_bg: Color32::from_rgb(15, 23, 42),
             seg_active_text: Color32::WHITE,
+            // Visible-but-soft track so the segmented control reads as one unit
+            // on the white page (bg_subtle alone is invisible there).
+            seg_track_bg: Color32::from_rgb(236, 240, 246),
+            seg_track_border: Color32::from_rgb(222, 228, 238),
             green: Color32::from_rgb(22, 163, 74),
             orange: Color32::from_rgb(234, 88, 12),
             red: Color32::from_rgb(220, 38, 38),
@@ -77,6 +83,8 @@ impl Palette {
             accent_border: Color32::from_rgb(59, 130, 246),
             seg_active_bg: Color32::from_rgb(241, 245, 249),
             seg_active_text: Color32::from_rgb(15, 23, 42),
+            seg_track_bg: Color32::from_rgb(31, 36, 48),
+            seg_track_border: Color32::from_rgb(46, 53, 68),
             green: Color32::from_rgb(52, 211, 153),
             orange: Color32::from_rgb(251, 146, 60),
             red: Color32::from_rgb(248, 113, 113),
@@ -647,7 +655,7 @@ pub fn primary_cta_button(
         ui.painter()
             .layout_no_wrap(label.to_string(), egui::FontId::proportional(13.5), fg);
     let extra_w = if icon.is_some() { 38.0 } else { 28.0 };
-    let desired = Vec2::new(galley.size().x + extra_w, 34.0);
+    let desired = Vec2::new(galley.size().x + extra_w, 28.0);
     let sense = if enabled {
         Sense::click()
     } else {
@@ -806,7 +814,7 @@ pub fn compact_pill_button(
     let galley =
         ui.painter()
             .layout_no_wrap(label.to_string(), egui::FontId::proportional(11.8), fg);
-    let desired = Vec2::new(galley.size().x + 16.0, 23.0);
+    let desired = Vec2::new(galley.size().x + 16.0, 28.0);
     let (rect, resp) = ui.allocate_exact_size(desired, Sense::click());
     let fill = if resp.hovered() && !active {
         pal.bg_subtle
@@ -841,9 +849,10 @@ pub fn segmented_pills<T: Copy + PartialEq>(
 ) -> bool {
     let mut changed = false;
     egui::Frame::none()
-        .fill(pal.bg_subtle)
+        .fill(pal.seg_track_bg)
+        .stroke(Stroke::new(1.0_f32, pal.seg_track_border))
         .rounding(Rounding::same(8.0))
-        .inner_margin(Margin::same(4.0))
+        .inner_margin(Margin::same(3.0))
         .show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 2.0;
@@ -859,7 +868,7 @@ pub fn segmented_pills<T: Copy + PartialEq>(
                         egui::FontId::proportional(12.4),
                         text_col,
                     );
-                    let desired = Vec2::new(galley.size().x + 16.0, 26.0);
+                    let desired = Vec2::new(galley.size().x + 16.0, 24.0);
                     let (rect, resp) = ui.allocate_exact_size(desired, Sense::click());
                     if active {
                         ui.painter()
