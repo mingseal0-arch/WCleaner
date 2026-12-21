@@ -66,7 +66,8 @@ mod win {
     }
 
     pub fn delete_reg_entry(entry: &RegKeyEntry) -> Result<bool> {
-        let hive = parse_hive(&entry.hive).ok_or_else(|| anyhow!("Unknown hive: {}", entry.hive))?;
+        let hive =
+            parse_hive(&entry.hive).ok_or_else(|| anyhow!("Unknown hive: {}", entry.hive))?;
         let root = RegKey::predef(hive);
         if let Some(val) = &entry.value_name {
             let key = root.open_subkey_with_flags(&entry.sub_key, KEY_SET_VALUE)?;
@@ -86,7 +87,11 @@ mod win {
         let (hive, sub_key) = split_hive_and_subkey(path)?;
         let root = RegKey::predef(hive);
         let key = root.open_subkey_with_flags(sub_key, KEY_READ).ok()?;
-        let name = if value_name == "(Default)" { "" } else { value_name };
+        let name = if value_name == "(Default)" {
+            ""
+        } else {
+            value_name
+        };
         let raw = key.get_raw_value(name).ok()?;
         match raw.vtype {
             REG_DWORD if raw.bytes.len() >= 4 => {
@@ -110,11 +115,15 @@ mod win {
     }
 
     pub fn write_value(path: &str, value_name: &str, data: &RegValueData) -> Result<()> {
-        let (hive, sub_key) =
-            split_hive_and_subkey(path).ok_or_else(|| anyhow!("Invalid registry path: {}", path))?;
+        let (hive, sub_key) = split_hive_and_subkey(path)
+            .ok_or_else(|| anyhow!("Invalid registry path: {}", path))?;
         let root = RegKey::predef(hive);
         let (key, _) = root.create_subkey(sub_key)?;
-        let name = if value_name == "(Default)" { "" } else { value_name };
+        let name = if value_name == "(Default)" {
+            ""
+        } else {
+            value_name
+        };
         match data {
             RegValueData::Dword(v) => key.set_value(name, v)?,
             RegValueData::Qword(v) => key.set_value(name, v)?,
@@ -145,12 +154,16 @@ mod win {
     }
 
     pub fn delete_value(path: &str, value_name: &str) -> Result<()> {
-        let (hive, sub_key) =
-            split_hive_and_subkey(path).ok_or_else(|| anyhow!("Invalid registry path: {}", path))?;
+        let (hive, sub_key) = split_hive_and_subkey(path)
+            .ok_or_else(|| anyhow!("Invalid registry path: {}", path))?;
         let root = RegKey::predef(hive);
         match root.open_subkey_with_flags(sub_key, KEY_SET_VALUE) {
             Ok(key) => {
-                let name = if value_name == "(Default)" { "" } else { value_name };
+                let name = if value_name == "(Default)" {
+                    ""
+                } else {
+                    value_name
+                };
                 match key.delete_value(name) {
                     Ok(()) => Ok(()),
                     Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
@@ -163,8 +176,8 @@ mod win {
     }
 
     pub fn delete_key_tree(path: &str) -> Result<()> {
-        let (hive, sub_key) =
-            split_hive_and_subkey(path).ok_or_else(|| anyhow!("Invalid registry path: {}", path))?;
+        let (hive, sub_key) = split_hive_and_subkey(path)
+            .ok_or_else(|| anyhow!("Invalid registry path: {}", path))?;
         let root = RegKey::predef(hive);
         match root.delete_subkey_all(sub_key) {
             Ok(()) => Ok(()),
@@ -187,18 +200,34 @@ mod win {
 pub use win::*;
 
 #[cfg(not(windows))]
-pub fn key_or_value_exists(_: &str) -> bool { false }
+pub fn key_or_value_exists(_: &str) -> bool {
+    false
+}
 #[cfg(not(windows))]
-pub fn reg_entry_exists(_: &RegKeyEntry) -> bool { false }
+pub fn reg_entry_exists(_: &RegKeyEntry) -> bool {
+    false
+}
 #[cfg(not(windows))]
-pub fn delete_reg_entry(_: &RegKeyEntry) -> Result<bool> { Ok(false) }
+pub fn delete_reg_entry(_: &RegKeyEntry) -> Result<bool> {
+    Ok(false)
+}
 #[cfg(not(windows))]
-pub fn read_value(_: &str, _: &str) -> Option<RegValueData> { None }
+pub fn read_value(_: &str, _: &str) -> Option<RegValueData> {
+    None
+}
 #[cfg(not(windows))]
-pub fn write_value(_: &str, _: &str, _: &RegValueData) -> Result<()> { Ok(()) }
+pub fn write_value(_: &str, _: &str, _: &RegValueData) -> Result<()> {
+    Ok(())
+}
 #[cfg(not(windows))]
-pub fn delete_value(_: &str, _: &str) -> Result<()> { Ok(()) }
+pub fn delete_value(_: &str, _: &str) -> Result<()> {
+    Ok(())
+}
 #[cfg(not(windows))]
-pub fn delete_key_tree(_: &str) -> Result<()> { Ok(()) }
+pub fn delete_key_tree(_: &str) -> Result<()> {
+    Ok(())
+}
 #[cfg(not(windows))]
-pub fn key_exists(_: &str) -> bool { false }
+pub fn key_exists(_: &str) -> bool {
+    false
+}

@@ -159,8 +159,7 @@ impl WCleanerApp {
                 // When a content-verified group mixes different file names (e.g.
                 // runtime DLLs shipped under both generic and versioned names),
                 // surface the reason inline so the grouping is self-explanatory.
-                let mut names: Vec<&str> =
-                    g.files.iter().map(|f| f.file_name.as_str()).collect();
+                let mut names: Vec<&str> = g.files.iter().map(|f| f.file_name.as_str()).collect();
                 names.sort();
                 names.dedup();
                 let title = if names.len() > 1 {

@@ -171,7 +171,9 @@ fn save_index(entries: &[QuarantineBatchSummary]) {
 }
 
 fn load_batch(batch: &QuarantineBatchSummary) -> Option<QuarantineBatch> {
-    let manifest = Path::new(&batch.root).join(&batch.batch_id).join(MANIFEST_NAME);
+    let manifest = Path::new(&batch.root)
+        .join(&batch.batch_id)
+        .join(MANIFEST_NAME);
     std::fs::read(&manifest)
         .ok()
         .and_then(|b| serde_json::from_slice::<QuarantineBatch>(&b).ok())
@@ -605,7 +607,10 @@ mod tests {
 
     #[test]
     fn volume_root_parsing() {
-        assert_eq!(volume_root(Path::new("C:\\Users\\X")).unwrap(), PathBuf::from("C:\\"));
+        assert_eq!(
+            volume_root(Path::new("C:\\Users\\X")).unwrap(),
+            PathBuf::from("C:\\")
+        );
         assert_eq!(
             volume_root(Path::new(r"\\?\C:\a\b")).unwrap(),
             PathBuf::from("C:\\")

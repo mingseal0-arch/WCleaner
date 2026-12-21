@@ -720,9 +720,19 @@ fn collect_ai_tool_cache_subdirs(
                 name_lower.as_str(),
                 "ebwebview" | "default" | "user data" | "service worker"
             ) {
-                collect_ai_tool_cache_subdirs(&path, tool_label, depth + 1, cancel, seen_paths, out);
+                collect_ai_tool_cache_subdirs(
+                    &path,
+                    tool_label,
+                    depth + 1,
+                    cancel,
+                    seen_paths,
+                    out,
+                );
             }
-        } else if ft.is_file() && depth == 0 && (name_lower.ends_with(".log") || name_lower.ends_with(".tmp")) {
+        } else if ft.is_file()
+            && depth == 0
+            && (name_lower.ends_with(".log") || name_lower.ends_with(".tmp"))
+        {
             let size = entry.metadata().map(|m| m.len()).unwrap_or(0);
             if size >= 4096 {
                 let key = path.to_string_lossy().to_ascii_lowercase();
@@ -731,8 +741,16 @@ fn collect_ai_tool_cache_subdirs(
                         id: format!("dyn_ai_file:{}", key),
                         name_zh: format!("{} 缓存与临时文件", tool_label),
                         name_en: format!("{} Cache & Temp", tool_label),
-                        desc_zh: format!("{} 日志/临时文件 ({})", tool_label, path.to_string_lossy()),
-                        desc_en: format!("{} log/temp file ({})", tool_label, path.to_string_lossy()),
+                        desc_zh: format!(
+                            "{} 日志/临时文件 ({})",
+                            tool_label,
+                            path.to_string_lossy()
+                        ),
+                        desc_en: format!(
+                            "{} log/temp file ({})",
+                            tool_label,
+                            path.to_string_lossy()
+                        ),
                         kind: AiCacheKind::AiTools,
                         path,
                         size,
@@ -808,12 +826,7 @@ fn clean_directory_contents_best_effort(dir: &Path, mode: DeleteMode) -> DeleteS
     summary
 }
 
-fn scan_project_dir(
-    dir: &Path,
-    depth: usize,
-    cancel: &AtomicBool,
-    out: &mut Vec<AiCacheItem>,
-) {
+fn scan_project_dir(dir: &Path, depth: usize, cancel: &AtomicBool, out: &mut Vec<AiCacheItem>) {
     if depth > 6 || cancel.load(Ordering::Relaxed) {
         return;
     }
@@ -919,19 +932,33 @@ fn classify_build_cache_dir(
 ) -> Option<(&'static str, &'static str, bool)> {
     let parent = path.parent();
     match lower_name {
-        "__pycache__" => Some(("Python 字节码缓存 (__pycache__)", "Python Bytecode (__pycache__)", true)),
-        ".pytest_cache" | ".mypy_cache" | ".ruff_cache" => {
-            Some(("Python 工具缓存 (pytest/mypy/ruff)", "Python Tool Cache", true))
-        }
-        ".ipynb_checkpoints" => {
-            Some(("Jupyter 自动检查点 (.ipynb_checkpoints)", "Jupyter Checkpoints", true))
-        }
-        ".turbo" | ".vite" | ".parcel-cache" | ".nuxt" | ".svelte-kit" => {
-            Some(("前端构建缓存 (.vite/.turbo/.nuxt)", "Frontend Build Cache", true))
-        }
+        "__pycache__" => Some((
+            "Python 字节码缓存 (__pycache__)",
+            "Python Bytecode (__pycache__)",
+            true,
+        )),
+        ".pytest_cache" | ".mypy_cache" | ".ruff_cache" => Some((
+            "Python 工具缓存 (pytest/mypy/ruff)",
+            "Python Tool Cache",
+            true,
+        )),
+        ".ipynb_checkpoints" => Some((
+            "Jupyter 自动检查点 (.ipynb_checkpoints)",
+            "Jupyter Checkpoints",
+            true,
+        )),
+        ".turbo" | ".vite" | ".parcel-cache" | ".nuxt" | ".svelte-kit" => Some((
+            "前端构建缓存 (.vite/.turbo/.nuxt)",
+            "Frontend Build Cache",
+            true,
+        )),
         ".next" => {
             // Only flag .next if it's a Next.js cache dir
-            Some(("Next.js 构建缓存 (.next)", "Next.js Build Cache (.next)", true))
+            Some((
+                "Next.js 构建缓存 (.next)",
+                "Next.js Build Cache (.next)",
+                true,
+            ))
         }
         "cmakefiles" => Some(("CMake 编译缓存 (CMakeFiles)", "CMake Build Cache", true)),
         "target" => {
@@ -940,7 +967,11 @@ fn classify_build_cache_dir(
                 .map(|p| p.join("Cargo.toml").exists() || p.join("pom.xml").exists())
                 .unwrap_or(false);
             if is_rust_or_maven {
-                Some(("Rust/Maven 编译产物 (target)", "Rust/Maven Build Target", false))
+                Some((
+                    "Rust/Maven 编译产物 (target)",
+                    "Rust/Maven Build Target",
+                    false,
+                ))
             } else {
                 None
             }
@@ -956,7 +987,11 @@ fn classify_build_cache_dir(
                 })
                 .unwrap_or(false);
             if is_dotnet {
-                Some((".NET 中间编译目录 (obj)", ".NET Intermediate Build (obj)", true))
+                Some((
+                    ".NET 中间编译目录 (obj)",
+                    ".NET Intermediate Build (obj)",
+                    true,
+                ))
             } else {
                 None
             }

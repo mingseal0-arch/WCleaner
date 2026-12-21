@@ -129,7 +129,13 @@ pub fn extract_local_exe_path(raw: &str, expander: &PathExpander) -> Option<Stri
 
     // Strip optional icon index suffix like `,0` or `,-1`
     let candidate = match candidate.rfind(',') {
-        Some(idx) if candidate[idx + 1..].trim().trim_start_matches('-').chars().all(|c| c.is_ascii_digit()) => {
+        Some(idx)
+            if candidate[idx + 1..]
+                .trim()
+                .trim_start_matches('-')
+                .chars()
+                .all(|c| c.is_ascii_digit()) =>
+        {
             candidate[..idx].trim().to_string()
         }
         _ => candidate,
@@ -216,7 +222,8 @@ pub fn scan_registry_issues(cancel: &AtomicBool) -> Vec<RegIssue> {
     // 1. Invalid MUI Cache (HKCU)
     if !cancel.load(Ordering::Relaxed) {
         let mui_key = r"Software\Classes\Local Settings\Software\Microsoft\Windows\Shell\MuiCache";
-        if let Ok(key) = RegKey::predef(HKEY_CURRENT_USER).open_subkey_with_flags(mui_key, KEY_READ) {
+        if let Ok(key) = RegKey::predef(HKEY_CURRENT_USER).open_subkey_with_flags(mui_key, KEY_READ)
+        {
             for item in key.enum_values().flatten() {
                 if cancel.load(Ordering::Relaxed) {
                     break;
@@ -306,10 +313,26 @@ pub fn scan_registry_issues(cancel: &AtomicBool) -> Vec<RegIssue> {
 
     // 3. Invalid Startup Entries (Run / RunOnce)
     let run_keys: &[(&str, HKEY, &str)] = &[
-        ("HKCU", HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Run"),
-        ("HKCU", HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\RunOnce"),
-        ("HKLM", HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\Windows\CurrentVersion\Run"),
-        ("HKLM", HKEY_LOCAL_MACHINE, r"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Run"),
+        (
+            "HKCU",
+            HKEY_CURRENT_USER,
+            r"Software\Microsoft\Windows\CurrentVersion\Run",
+        ),
+        (
+            "HKCU",
+            HKEY_CURRENT_USER,
+            r"Software\Microsoft\Windows\CurrentVersion\RunOnce",
+        ),
+        (
+            "HKLM",
+            HKEY_LOCAL_MACHINE,
+            r"SOFTWARE\Microsoft\Windows\CurrentVersion\Run",
+        ),
+        (
+            "HKLM",
+            HKEY_LOCAL_MACHINE,
+            r"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Run",
+        ),
     ];
     for &(hive_name, hive, sub_key) in run_keys {
         if cancel.load(Ordering::Relaxed) {
@@ -344,8 +367,16 @@ pub fn scan_registry_issues(cancel: &AtomicBool) -> Vec<RegIssue> {
 
     // 4. Invalid App Paths
     let app_paths_keys: &[(&str, HKEY, &str)] = &[
-        ("HKCU", HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\App Paths"),
-        ("HKLM", HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths"),
+        (
+            "HKCU",
+            HKEY_CURRENT_USER,
+            r"Software\Microsoft\Windows\CurrentVersion\App Paths",
+        ),
+        (
+            "HKLM",
+            HKEY_LOCAL_MACHINE,
+            r"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths",
+        ),
     ];
     for &(hive_name, hive, base_key) in app_paths_keys {
         if cancel.load(Ordering::Relaxed) {
@@ -381,9 +412,21 @@ pub fn scan_registry_issues(cancel: &AtomicBool) -> Vec<RegIssue> {
 
     // 5. Invalid Uninstall Entries
     let uninstall_keys: &[(&str, HKEY, &str)] = &[
-        ("HKCU", HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Uninstall"),
-        ("HKLM", HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall"),
-        ("HKLM", HKEY_LOCAL_MACHINE, r"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall"),
+        (
+            "HKCU",
+            HKEY_CURRENT_USER,
+            r"Software\Microsoft\Windows\CurrentVersion\Uninstall",
+        ),
+        (
+            "HKLM",
+            HKEY_LOCAL_MACHINE,
+            r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall",
+        ),
+        (
+            "HKLM",
+            HKEY_LOCAL_MACHINE,
+            r"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall",
+        ),
     ];
     for &(hive_name, hive, base_key) in uninstall_keys {
         if cancel.load(Ordering::Relaxed) {
@@ -432,7 +475,9 @@ pub fn scan_registry_issues(cancel: &AtomicBool) -> Vec<RegIssue> {
     // 6. Invalid SharedDLLs (HKLM)
     if !cancel.load(Ordering::Relaxed) {
         let dll_key = r"SOFTWARE\Microsoft\Windows\CurrentVersion\SharedDLLs";
-        if let Ok(key) = RegKey::predef(HKEY_LOCAL_MACHINE).open_subkey_with_flags(dll_key, KEY_READ) {
+        if let Ok(key) =
+            RegKey::predef(HKEY_LOCAL_MACHINE).open_subkey_with_flags(dll_key, KEY_READ)
+        {
             for item in key.enum_values().flatten() {
                 if cancel.load(Ordering::Relaxed) {
                     break;
@@ -485,7 +530,8 @@ pub fn scan_registry_issues(cancel: &AtomicBool) -> Vec<RegIssue> {
         if cancel.load(Ordering::Relaxed) {
             break;
         }
-        if let Ok(key) = RegKey::predef(HKEY_CURRENT_USER).open_subkey_with_flags(sub_key, KEY_READ) {
+        if let Ok(key) = RegKey::predef(HKEY_CURRENT_USER).open_subkey_with_flags(sub_key, KEY_READ)
+        {
             for item in key.enum_values().flatten() {
                 let (val_name, _) = item;
                 if val_name.eq_ignore_ascii_case("MRUList") {
@@ -509,7 +555,9 @@ pub fn scan_registry_issues(cancel: &AtomicBool) -> Vec<RegIssue> {
 
     // 8. Invalid Registered Applications (HKCR\Applications\*\shell\open\command)
     if !cancel.load(Ordering::Relaxed) {
-        if let Ok(apps_root) = RegKey::predef(HKEY_CLASSES_ROOT).open_subkey_with_flags("Applications", KEY_READ) {
+        if let Ok(apps_root) =
+            RegKey::predef(HKEY_CLASSES_ROOT).open_subkey_with_flags("Applications", KEY_READ)
+        {
             for app_name in apps_root.enum_keys().flatten() {
                 if cancel.load(Ordering::Relaxed) {
                     break;
@@ -541,7 +589,8 @@ pub fn scan_registry_issues(cancel: &AtomicBool) -> Vec<RegIssue> {
     // 9. Invalid Windows Firewall Rules pointing to deleted executables
     if !cancel.load(Ordering::Relaxed) {
         let fw_key = r"SYSTEM\CurrentControlSet\Services\SharedAccess\Parameters\FirewallPolicy\FirewallRules";
-        if let Ok(key) = RegKey::predef(HKEY_LOCAL_MACHINE).open_subkey_with_flags(fw_key, KEY_READ) {
+        if let Ok(key) = RegKey::predef(HKEY_LOCAL_MACHINE).open_subkey_with_flags(fw_key, KEY_READ)
+        {
             for item in key.enum_values().flatten() {
                 if cancel.load(Ordering::Relaxed) {
                     break;
@@ -661,7 +710,12 @@ fn format_reg_value(name: &str, value: &winreg::RegValue) -> Option<String> {
             Some(format!("{}=\"{}\"", key, escape_reg_text(&text)))
         }
         REG_DWORD if value.bytes.len() >= 4 => {
-            let val = u32::from_le_bytes([value.bytes[0], value.bytes[1], value.bytes[2], value.bytes[3]]);
+            let val = u32::from_le_bytes([
+                value.bytes[0],
+                value.bytes[1],
+                value.bytes[2],
+                value.bytes[3],
+            ]);
             Some(format!("{}=dword:{:08x}", key, val))
         }
         // .reg has no literal for QWORD / MULTI_SZ: export byte-exact hex and note
@@ -682,12 +736,19 @@ fn format_reg_value(name: &str, value: &winreg::RegValue) -> Option<String> {
 
 /// Recursively emit a subkey (its values and nested subkeys) as .reg sections.
 #[cfg(windows)]
-pub(crate) fn export_subkey_tree(label: &str, full_sub_key: &str, root: winreg::HKEY, out: &mut String, depth: usize) {
+pub(crate) fn export_subkey_tree(
+    label: &str,
+    full_sub_key: &str,
+    root: winreg::HKEY,
+    out: &mut String,
+    depth: usize,
+) {
     if depth > 8 {
         return;
     }
     use winreg::enums::*;
-    let Ok(key) = winreg::RegKey::predef(root).open_subkey_with_flags(full_sub_key, KEY_READ) else {
+    let Ok(key) = winreg::RegKey::predef(root).open_subkey_with_flags(full_sub_key, KEY_READ)
+    else {
         return;
     };
     out.push_str(&format!("[{}\\{}]\n", label, full_sub_key));
@@ -699,7 +760,13 @@ pub(crate) fn export_subkey_tree(label: &str, full_sub_key: &str, root: winreg::
         }
     }
     for sub in key.enum_keys().flatten() {
-        export_subkey_tree(label, &format!("{}\\{}", full_sub_key, sub), root, out, depth + 1);
+        export_subkey_tree(
+            label,
+            &format!("{}\\{}", full_sub_key, sub),
+            root,
+            out,
+            depth + 1,
+        );
     }
     out.push('\n');
 }
@@ -724,7 +791,8 @@ fn build_reg_backup(issues: &[RegIssue]) -> Option<PathBuf> {
         let Some((root, label)) = hive_to_reg(&item.hive) else {
             continue;
         };
-        let Ok(key) = winreg::RegKey::predef(root).open_subkey_with_flags(&item.sub_key, KEY_READ) else {
+        let Ok(key) = winreg::RegKey::predef(root).open_subkey_with_flags(&item.sub_key, KEY_READ)
+        else {
             continue;
         };
         match &item.value_name {
@@ -829,7 +897,10 @@ mod tests {
     #[test]
     fn reg_backup_formatting() {
         assert_eq!(escape_reg_text(r#"C:\foo"bar"#), r#"C:\\foo\"bar"#);
-        assert_eq!(decode_wide_string(&[0x61, 0, 0x62, 0, 0x63, 0, 0, 0]), "abc");
+        assert_eq!(
+            decode_wide_string(&[0x61, 0, 0x62, 0, 0x63, 0, 0, 0]),
+            "abc"
+        );
         assert_eq!(hex_bytes(&[0x01, 0xAB]), "01,ab");
     }
 
@@ -837,9 +908,18 @@ mod tests {
     #[test]
     fn format_reg_value_dword_and_string() {
         use winreg::enums::*;
-        let dword = winreg::RegValue { bytes: vec![1, 0, 0, 0], vtype: REG_DWORD };
-        assert_eq!(format_reg_value("Count", &dword).unwrap(), "\"Count\"=dword:00000001");
-        let sz = winreg::RegValue { bytes: vec![0x61, 0, 0x62, 0, 0, 0], vtype: REG_SZ };
+        let dword = winreg::RegValue {
+            bytes: vec![1, 0, 0, 0],
+            vtype: REG_DWORD,
+        };
+        assert_eq!(
+            format_reg_value("Count", &dword).unwrap(),
+            "\"Count\"=dword:00000001"
+        );
+        let sz = winreg::RegValue {
+            bytes: vec![0x61, 0, 0x62, 0, 0, 0],
+            vtype: REG_SZ,
+        };
         assert_eq!(format_reg_value("Cmd", &sz).unwrap(), "\"Cmd\"=\"ab\"");
     }
 
@@ -847,18 +927,27 @@ mod tests {
     #[test]
     fn format_reg_value_keeps_qword_multi_sz_and_control_char_strings() {
         use winreg::enums::*;
-        let qword = winreg::RegValue { bytes: vec![1, 0, 0, 0, 0, 0, 0, 0], vtype: REG_QWORD };
+        let qword = winreg::RegValue {
+            bytes: vec![1, 0, 0, 0, 0, 0, 0, 0],
+            vtype: REG_QWORD,
+        };
         let out = format_reg_value("Big", &qword).unwrap();
         assert!(out.contains("REG_QWORD"));
         assert!(out.ends_with("\"Big\"=hex:01,00,00,00,00,00,00,00"));
 
-        let multi = winreg::RegValue { bytes: vec![0x61, 0, 0, 0], vtype: REG_MULTI_SZ };
+        let multi = winreg::RegValue {
+            bytes: vec![0x61, 0, 0, 0],
+            vtype: REG_MULTI_SZ,
+        };
         let out2 = format_reg_value("List", &multi).unwrap();
         assert!(out2.contains("REG_MULTI_SZ"));
         assert!(out2.ends_with("\"List\"=hex:61,00,00,00"));
 
         // REG_SZ containing a newline falls back to hex instead of corrupting the .reg file
-        let sz_nl = winreg::RegValue { bytes: vec![0x61, 0, 0x0a, 0, 0, 0], vtype: REG_SZ };
+        let sz_nl = winreg::RegValue {
+            bytes: vec![0x61, 0, 0x0a, 0, 0, 0],
+            vtype: REG_SZ,
+        };
         assert_eq!(
             format_reg_value("Odd", &sz_nl).unwrap(),
             "\"Odd\"=hex:61,00,0a,00,00,00"

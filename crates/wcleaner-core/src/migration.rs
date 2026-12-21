@@ -56,6 +56,8 @@ pub enum PrecheckIssue {
     SameVolume,
     /// Target root is an ancestor or descendant of the source folder.
     PathsOverlap,
+    /// Source contains hard links. Migration currently cannot prove or rebuild their topology.
+    HardLinksUnsupported,
     /// `<target>\<name>` already exists — migration never overwrites.
     TargetAlreadyExists,
     InsufficientSpace {
@@ -100,6 +102,33 @@ pub struct MigrationRecord {
     pub status: RecordStatus,
     /// Non-fatal warnings (e.g. a leftover directory the swap could not delete).
     pub note: Option<String>,
+    /// Durable transaction stage. Missing in legacy records means `Committed`.
+    #[serde(default)]
+    pub stage: TransactionStage,
+    /// The original source renamed aside after swap; retained until explicit verification.
+    #[serde(default)]
+    pub backup: Option<String>,
+    /// Whether recovery must be inspected manually; no automatic deletion is allowed.
+    #[serde(default)]
+    pub recovery_required: bool,
+    /// Stable migration schema for the next restore/repair action.
+    #[serde(default)]
+    pub original_bytes: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum TransactionStage {
+    #[default]
+    Prepared,
+    Copying,
+    CopyVerified,
+    SourceRenamed,
+    LinkCreated,
+    AwaitingVerification,
+    Committed,
+    Restored,
+    RecoveryRequired,
 }
 
 #[derive(Debug)]
@@ -115,6 +144,8 @@ pub enum MigrationError {
     },
     /// The atomic rename-aside failed (files open without share-delete).
     SourceLocked(String),
+    /// A journal snapshot could not be durably written before mutating the source.
+    JournalFailed(String),
     LinkFailed(String),
     RecordNotFound,
     RestoreLinkMissing,
@@ -137,6 +168,20 @@ mod ffi {
             .collect()
     }
 
+    #[repr(C)]
+    struct FileStandardInfo {
+        allocation_size: i64,
+        end_of_file: i64,
+        number_of_links: u32,
+        delete_pending: i32,
+        directory: i32,
+    }
+
+    const FILE_READ_ATTRIBUTES: u32 = 0x80;
+    const FILE_SHARE_ALL: u32 = 0x7;
+    const OPEN_EXISTING: u32 = 3;
+    const FILE_INFO_BY_HANDLE_CLASS_STANDARD: u32 = 1;
+
     #[link(name = "kernel32")]
     extern "system" {
         pub fn GetDiskFreeSpaceExW(
@@ -146,6 +191,59 @@ mod ffi {
             lpTotalNumberOfFreeBytes: *mut u64,
         ) -> i32;
         pub fn SetFileAttributesW(lpFileName: *const u16, dwFileAttributes: u32) -> i32;
+        fn CreateFileW(
+            name: *const u16,
+            access: u32,
+            share: u32,
+            security: *const std::ffi::c_void,
+            disposition: u32,
+            flags: u32,
+            template: *const std::ffi::c_void,
+        ) -> *mut std::ffi::c_void;
+        fn GetFileInformationByHandleEx(
+            handle: *mut std::ffi::c_void,
+            class: u32,
+            info: *mut std::ffi::c_void,
+            size: u32,
+        ) -> i32;
+        fn CloseHandle(handle: *mut std::ffi::c_void) -> i32;
+    }
+
+    pub fn hard_link_count(path: &Path) -> Option<u32> {
+        let name = wide(&path.to_string_lossy());
+        let handle = unsafe {
+            CreateFileW(
+                name.as_ptr(),
+                FILE_READ_ATTRIBUTES,
+                FILE_SHARE_ALL,
+                std::ptr::null(),
+                OPEN_EXISTING,
+                0,
+                std::ptr::null(),
+            )
+        };
+        if handle == (-1isize) as *mut std::ffi::c_void || handle.is_null() {
+            return None;
+        }
+        let mut info = FileStandardInfo {
+            allocation_size: 0,
+            end_of_file: 0,
+            number_of_links: 0,
+            delete_pending: 0,
+            directory: 0,
+        };
+        let ok = unsafe {
+            GetFileInformationByHandleEx(
+                handle,
+                FILE_INFO_BY_HANDLE_CLASS_STANDARD,
+                (&mut info as *mut FileStandardInfo).cast(),
+                std::mem::size_of::<FileStandardInfo>() as u32,
+            )
+        } != 0;
+        unsafe {
+            CloseHandle(handle);
+        }
+        ok.then_some(info.number_of_links)
     }
 
     /// Free bytes available to the current user on the volume containing `root`.
@@ -154,14 +252,8 @@ mod ffi {
         let mut free = 0u64;
         let mut total = 0u64;
         let mut total_free = 0u64;
-        let ok = unsafe {
-            GetDiskFreeSpaceExW(
-                path.as_ptr(),
-                &mut free,
-                &mut total,
-                &mut total_free,
-            )
-        };
+        let ok =
+            unsafe { GetDiskFreeSpaceExW(path.as_ptr(), &mut free, &mut total, &mut total_free) };
         if ok != 0 {
             Some(free)
         } else {
@@ -261,7 +353,10 @@ pub fn copy_tree(
     let mut stack: Vec<(PathBuf, PathBuf)> = vec![(extended_path(src), extended_path(dst))];
     while let Some((sdir, ddir)) = stack.pop() {
         if cancel.load(Ordering::Relaxed) {
-            return Err((stats, std::io::Error::new(std::io::ErrorKind::Interrupted, "cancelled")));
+            return Err((
+                stats,
+                std::io::Error::new(std::io::ErrorKind::Interrupted, "cancelled"),
+            ));
         }
         let rd = std::fs::read_dir(&sdir).map_err(|e| (stats, e))?;
         for entry in rd.flatten() {
@@ -270,10 +365,7 @@ pub fn copy_tree(
                 Ok(m) => m,
                 Err(_) => continue,
             };
-            let name = ddir.join(
-                path.file_name()
-                    .unwrap_or(std::ffi::OsStr::new("_")),
-            );
+            let name = ddir.join(path.file_name().unwrap_or(std::ffi::OsStr::new("_")));
             if meta.is_dir() {
                 if is_reparse(&meta) {
                     stats.skipped_reparse += 1;
@@ -353,14 +445,16 @@ pub fn create_junction(_link: &Path, _target: &Path) -> Result<(), String> {
 
 /// Verifies `link` is a reparse point that resolves to `target`.
 fn verify_junction(link: &Path, target: &Path) -> Result<(), String> {
-    let meta = std::fs::symlink_metadata(link)
-        .map_err(|e| format!("link metadata: {e}"))?;
+    let meta = std::fs::symlink_metadata(link).map_err(|e| format!("link metadata: {e}"))?;
     if !is_reparse(&meta) {
         return Err("link is not a reparse point".into());
     }
     let a = std::fs::canonicalize(link).map_err(|e| format!("canonicalize link: {e}"))?;
     let b = std::fs::canonicalize(target).map_err(|e| format!("canonicalize target: {e}"))?;
-    if !a.to_string_lossy().eq_ignore_ascii_case(&b.to_string_lossy()) {
+    if !a
+        .to_string_lossy()
+        .eq_ignore_ascii_case(&b.to_string_lossy())
+    {
         return Err(format!("link resolves to {} instead of {b:?}", a.display()));
     }
     // The link must actually serve directory listings.
@@ -422,6 +516,57 @@ fn detect_locking_processes(_source: &Path) -> Vec<String> {
 // Pre-check
 // ---------------------------------------------------------------------------
 
+/// Conservative hard-link detector. NTFS link count > 1 is enough to reject;
+/// identity correlation is unnecessary when the migration implementation cannot
+/// preserve any link topology. Metadata errors fail closed for Windows sources.
+fn contains_hardlinks(root: &Path) -> bool {
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        let entries = match std::fs::read_dir(&dir) {
+            Ok(entries) => entries,
+            Err(_) => return cfg!(windows),
+        };
+        for item in entries {
+            let entry = match item {
+                Ok(entry) => entry,
+                Err(_) => return cfg!(windows),
+            };
+            let kind = match entry.file_type() {
+                Ok(kind) => kind,
+                Err(_) => return cfg!(windows),
+            };
+            if kind.is_symlink() {
+                continue;
+            }
+            if kind.is_dir() {
+                stack.push(entry.path());
+                continue;
+            }
+            if !kind.is_file() {
+                continue;
+            }
+            #[cfg(windows)]
+            {
+                match ffi::hard_link_count(&entry.path()) {
+                    Some(count) if count > 1 => return true,
+                    Some(_) => {}
+                    None => return true,
+                }
+            }
+            #[cfg(not(windows))]
+            {
+                use std::os::unix::fs::MetadataExt;
+                match entry.metadata() {
+                    Ok(meta) if meta.nlink() > 1 => return true,
+                    Ok(_) => {}
+                    Err(_) => return true,
+                }
+            }
+        }
+    }
+    false
+}
+
 pub fn precheck(source: &Path, target_root: &Path) -> PrecheckReport {
     let mut issues = Vec::new();
     let (source_size, source_files) = if source.is_dir() {
@@ -447,9 +592,9 @@ pub fn precheck(source: &Path, target_root: &Path) -> PrecheckReport {
     }
 
     let same_vol = match (volume_root(source), volume_root(target_root)) {
-        (Some(a), Some(b)) => {
-            a.to_string_lossy().eq_ignore_ascii_case(&b.to_string_lossy())
-        }
+        (Some(a), Some(b)) => a
+            .to_string_lossy()
+            .eq_ignore_ascii_case(&b.to_string_lossy()),
         _ => false,
     };
     if source.exists() && target_root.exists() && same_vol {
@@ -463,8 +608,16 @@ pub fn precheck(source: &Path, target_root: &Path) -> PrecheckReport {
     if source.exists() {
         let s = source.to_string_lossy().to_lowercase();
         let t = target_root.to_string_lossy().to_lowercase();
-        let t_prefix = if t.ends_with('\\') { t.clone() } else { format!("{t}\\") };
-        let s_prefix = if s.ends_with('\\') { s.clone() } else { format!("{s}\\") };
+        let t_prefix = if t.ends_with('\\') {
+            t.clone()
+        } else {
+            format!("{t}\\")
+        };
+        let s_prefix = if s.ends_with('\\') {
+            s.clone()
+        } else {
+            format!("{s}\\")
+        };
         if s == t || s.starts_with(&t_prefix) || t.starts_with(&s_prefix) {
             issues.push(PrecheckIssue::PathsOverlap);
         }
@@ -485,13 +638,24 @@ pub fn precheck(source: &Path, target_root: &Path) -> PrecheckReport {
         None
     };
     if let Some(free) = target_free {
-        let needed = source_size.saturating_add(source_size / 10).saturating_add(1 << 30);
+        let needed = source_size
+            .saturating_add(source_size / 10)
+            .saturating_add(1 << 30);
         if free < needed {
-            issues.push(PrecheckIssue::InsufficientSpace { needed, available: free });
+            issues.push(PrecheckIssue::InsufficientSpace {
+                needed,
+                available: free,
+            });
         }
     }
 
     if source.is_dir() && !same_vol {
+        // Copying breaks hard-link topology: internal links get duplicated and
+        // external links lose their relationship to paths outside this tree.
+        // Until we can enumerate/recreate NTFS links safely, fail closed.
+        if contains_hardlinks(source) {
+            issues.push(PrecheckIssue::HardLinksUnsupported);
+        }
         let lockers = detect_locking_processes(source);
         if !lockers.is_empty() {
             issues.push(PrecheckIssue::LockedByProcesses(lockers));
@@ -532,13 +696,36 @@ fn load_records() -> Vec<MigrationRecord> {
 }
 
 fn save_records(records: &[MigrationRecord]) {
+    let _ = save_records_checked(records);
+}
+
+fn save_records_checked(records: &[MigrationRecord]) -> Result<(), String> {
     let path = records_path();
-    let _ = ensure_dir(path.parent().unwrap_or(Path::new(".")));
-    let tmp = path.with_extension("json.tmp");
-    if let Ok(bytes) = serde_json::to_vec_pretty(records) {
-        let _ = std::fs::write(&tmp, bytes);
-        let _ = std::fs::rename(&tmp, &path);
+    ensure_dir(path.parent().unwrap_or(Path::new("."))).map_err(|e| e.to_string())?;
+    let tmp = path.with_extension(format!("{}.tmp", uuid_v4_simple()));
+    let bytes = serde_json::to_vec_pretty(records).map_err(|e| e.to_string())?;
+    use std::io::Write;
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&tmp)
+        .map_err(|e| e.to_string())?;
+    file.write_all(&bytes)
+        .and_then(|_| file.sync_all())
+        .map_err(|e| e.to_string())?;
+    #[cfg(windows)]
+    if path.exists() {
+        std::fs::remove_file(&path).map_err(|e| e.to_string())?;
     }
+    std::fs::rename(&tmp, &path).map_err(|e| e.to_string())
+}
+
+fn uuid_v4_simple() -> String {
+    format!(
+        "{}-{}",
+        std::process::id(),
+        chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()
+    )
 }
 
 /// Runs the full migration transaction. Returns the persisted record on success.
@@ -568,7 +755,13 @@ pub fn execute(
     }
 
     let (total_files, total_bytes) = (pre.source_files, pre.source_size);
-    emit(MigPhase::Measure, total_files, total_bytes, total_files, total_bytes);
+    emit(
+        MigPhase::Measure,
+        total_files,
+        total_bytes,
+        total_files,
+        total_bytes,
+    );
 
     let name = source
         .file_name()
@@ -576,7 +769,33 @@ pub fn execute(
     let target_dir = target_root.join(name);
     let target_ext = extended_path(&target_dir);
 
+    let tx_id = format!(
+        "m-{}",
+        chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()
+    );
+    let mut journal = MigrationRecord {
+        id: tx_id,
+        source: source.to_string_lossy().to_string(),
+        target: target_dir.to_string_lossy().to_string(),
+        created_at: chrono::Utc::now().timestamp(),
+        size_bytes: total_bytes,
+        file_count: total_files,
+        status: RecordStatus::Active,
+        note: Some("migration transaction in progress".into()),
+        stage: TransactionStage::Prepared,
+        backup: None,
+        recovery_required: false,
+        original_bytes: total_bytes,
+    };
+    let mut records = load_records();
+    records.push(journal.clone());
+    save_records_checked(&records).map_err(MigrationError::JournalFailed)?;
+
     // --- copy + verify -------------------------------------------------------
+    journal.stage = TransactionStage::Copying;
+    records.pop();
+    records.push(journal.clone());
+    save_records_checked(&records).map_err(MigrationError::JournalFailed)?;
     emit(MigPhase::Copy, 0, 0, total_files, total_bytes);
     let stats = match copy_tree(source, &target_dir, cancel, |fd, bd| {
         emit(MigPhase::Copy, fd, bd, total_files, total_bytes);
@@ -584,18 +803,41 @@ pub fn execute(
         Ok(s) => s,
         Err((_, e)) if e.kind() == std::io::ErrorKind::Interrupted => {
             let _ = std::fs::remove_dir_all(&target_ext);
+            journal.stage = TransactionStage::Restored;
+            journal.status = RecordStatus::Restored;
+            records.pop();
+            records.push(journal.clone());
+            let _ = save_records_checked(&records);
             return Err(MigrationError::Cancelled);
         }
         Err((_, e)) => {
             let _ = std::fs::remove_dir_all(&target_ext);
+            journal.stage = TransactionStage::RecoveryRequired;
+            journal.recovery_required = true;
+            journal.note = Some(format!("copy failed: {e}"));
+            records.pop();
+            records.push(journal.clone());
+            let _ = save_records_checked(&records);
             return Err(MigrationError::CopyFailed(e.to_string()));
         }
     };
 
-    emit(MigPhase::Verify, stats.files, stats.bytes, total_files, total_bytes);
+    emit(
+        MigPhase::Verify,
+        stats.files,
+        stats.bytes,
+        total_files,
+        total_bytes,
+    );
     let (v_files, v_bytes) = measure(&target_dir);
     if v_files != stats.files || v_bytes != stats.bytes {
         let _ = std::fs::remove_dir_all(&target_ext);
+        journal.stage = TransactionStage::RecoveryRequired;
+        journal.recovery_required = true;
+        journal.note = Some("copy verification mismatch; inspect journal".into());
+        records.pop();
+        records.push(journal.clone());
+        let _ = save_records_checked(&records);
         return Err(MigrationError::VerifyMismatch {
             expected_files: stats.files,
             got_files: v_files,
@@ -604,44 +846,111 @@ pub fn execute(
         });
     }
 
+    journal.stage = TransactionStage::CopyVerified;
+    records.pop();
+    records.push(journal.clone());
+    save_records_checked(&records).map_err(MigrationError::JournalFailed)?;
+
     // --- atomic swap ----------------------------------------------------------
     if cancel.load(Ordering::Relaxed) {
         let _ = std::fs::remove_dir_all(&target_ext);
         return Err(MigrationError::Cancelled);
     }
-    emit(MigPhase::Swap, stats.files, stats.bytes, total_files, total_bytes);
-    let swap_path = PathBuf::from(format!(
-        "{}{SWAP_SUFFIX}",
-        source.to_string_lossy()
-    ));
+    emit(
+        MigPhase::Swap,
+        stats.files,
+        stats.bytes,
+        total_files,
+        total_bytes,
+    );
+    let swap_path = PathBuf::from(format!("{}{SWAP_SUFFIX}", source.to_string_lossy()));
     let swap_ext = extended_path(&swap_path);
     if let Err(e) = std::fs::rename(extended_path(source), &swap_ext) {
         let _ = std::fs::remove_dir_all(&target_ext);
         return Err(MigrationError::SourceLocked(e.to_string()));
     }
 
+    journal.stage = TransactionStage::SourceRenamed;
+    journal.backup = Some(swap_path.to_string_lossy().to_string());
+    records.pop();
+    records.push(journal.clone());
+    if let Err(e) = save_records_checked(&records) {
+        // Source is already safe at swap_path; keep the copied target, do not
+        // delete either copy when a durable stage update fails.
+        return Err(MigrationError::JournalFailed(e));
+    }
+
     // --- link -----------------------------------------------------------------
-    emit(MigPhase::Link, stats.files, stats.bytes, total_files, total_bytes);
+    emit(
+        MigPhase::Link,
+        stats.files,
+        stats.bytes,
+        total_files,
+        total_bytes,
+    );
     if let Err(e) = create_junction(source, &target_dir) {
-        // Roll back: restore the original folder, drop the fresh copy.
-        let _ = std::fs::rename(&swap_ext, extended_path(source));
-        let _ = std::fs::remove_dir_all(&target_ext);
+        let restored = std::fs::rename(&swap_ext, extended_path(source)).is_ok();
+        if restored {
+            let _ = std::fs::remove_dir_all(&target_ext);
+            journal.stage = TransactionStage::Restored;
+            journal.status = RecordStatus::Restored;
+        } else {
+            journal.stage = TransactionStage::RecoveryRequired;
+            journal.recovery_required = true;
+            journal.note = Some(format!(
+                "link creation and source rollback failed; backup: {}",
+                swap_path.display()
+            ));
+        }
+        records.pop();
+        records.push(journal.clone());
+        let _ = save_records_checked(&records);
         return Err(MigrationError::LinkFailed(e));
     }
     if let Err(e) = verify_junction(source, &target_dir) {
-        let _ = remove_junction(source, &target_dir);
-        let _ = std::fs::rename(&swap_ext, extended_path(source));
-        let _ = std::fs::remove_dir_all(&target_ext);
+        let unlinked = remove_junction(source, &target_dir).is_ok();
+        let restored = unlinked && std::fs::rename(&swap_ext, extended_path(source)).is_ok();
+        if restored {
+            let _ = std::fs::remove_dir_all(&target_ext);
+            journal.stage = TransactionStage::Restored;
+            journal.status = RecordStatus::Restored;
+        } else {
+            journal.stage = TransactionStage::RecoveryRequired;
+            journal.recovery_required = true;
+            journal.note = Some(format!(
+                "junction verification/rollback failed: {e}; backup: {}",
+                swap_path.display()
+            ));
+        }
+        records.pop();
+        records.push(journal.clone());
+        let _ = save_records_checked(&records);
         return Err(MigrationError::LinkFailed(e));
     }
 
-    // --- cleanup original -------------------------------------------------------
-    emit(MigPhase::Cleanup, stats.files, stats.bytes, total_files, total_bytes);
-    let mut note = None;
-    if let Err(e) = std::fs::remove_dir_all(&swap_ext) {
-        // The junction already works; the leftover only wastes space. Report it
-        // instead of rolling back a functioning migration.
-        note = Some(format!("leftover: {} ({e})", swap_path.display()));
+    // --- preserve backup ------------------------------------------------------
+    emit(
+        MigPhase::Cleanup,
+        stats.files,
+        stats.bytes,
+        total_files,
+        total_bytes,
+    );
+    let mut note = Some(format!(
+        "原始数据备份保留于 {}；验证迁移结果后方可手动处理。",
+        swap_path.display()
+    ));
+    journal.stage = TransactionStage::AwaitingVerification;
+    journal.backup = Some(swap_path.to_string_lossy().to_string());
+    journal.note = note.clone();
+    records.pop();
+    records.push(journal.clone());
+    save_records_checked(&records).map_err(MigrationError::JournalFailed)?;
+    /* Source backup intentionally remains until explicit user verification. */
+    if !swap_path.exists() {
+        note = Some("迁移已完成，但原始目录备份未找到；需要检查现场。".into());
+        journal.recovery_required = true;
+        journal.stage = TransactionStage::RecoveryRequired;
     }
     if stats.skipped_reparse > 0 {
         let extra = format!(
@@ -655,20 +964,42 @@ pub fn execute(
     }
 
     let record = MigrationRecord {
-        id: format!("m-{}", chrono::Utc::now().timestamp()),
+        id: journal.id.clone(),
         source: source.to_string_lossy().to_string(),
         target: target_dir.to_string_lossy().to_string(),
-        created_at: chrono::Utc::now().timestamp(),
+        created_at: journal.created_at,
         size_bytes: stats.bytes,
         file_count: stats.files,
         status: RecordStatus::Active,
         note,
+        stage: if journal.recovery_required {
+            TransactionStage::RecoveryRequired
+        } else if swap_path.exists() {
+            TransactionStage::AwaitingVerification
+        } else {
+            TransactionStage::Committed
+        },
+        backup: swap_path
+            .exists()
+            .then(|| swap_path.to_string_lossy().to_string()),
+        recovery_required: journal.recovery_required,
+        original_bytes: total_bytes,
     };
     let mut records = load_records();
-    records.push(record.clone());
-    save_records(&records);
+    if let Some(existing) = records.iter_mut().find(|r| r.id == journal.id) {
+        *existing = record.clone();
+    } else {
+        records.push(record.clone());
+    }
+    save_records_checked(&records).map_err(MigrationError::JournalFailed)?;
 
-    emit(MigPhase::Done, stats.files, stats.bytes, total_files, total_bytes);
+    emit(
+        MigPhase::Done,
+        stats.files,
+        stats.bytes,
+        total_files,
+        total_bytes,
+    );
     Ok(record)
 }
 
@@ -677,6 +1008,7 @@ pub fn execute(
 // ---------------------------------------------------------------------------
 
 /// Loads records, refreshing `Active` ones whose junction/target vanished.
+/// Records that stopped during a transaction remain visible and are never auto-deleted.
 pub fn list_records() -> Vec<MigrationRecord> {
     let mut records = load_records();
     let mut changed = false;
@@ -691,7 +1023,9 @@ pub fn list_records() -> Vec<MigrationRecord> {
             .unwrap_or(false)
             && target.is_dir()
             && match (std::fs::canonicalize(source), std::fs::canonicalize(target)) {
-                (Ok(a), Ok(b)) => a.to_string_lossy().eq_ignore_ascii_case(&b.to_string_lossy()),
+                (Ok(a), Ok(b)) => a
+                    .to_string_lossy()
+                    .eq_ignore_ascii_case(&b.to_string_lossy()),
                 _ => false,
             };
         if !healthy {
@@ -817,8 +1151,8 @@ mod tests {
     use super::*;
 
     fn temp_tree(label: &str) -> PathBuf {
-        let dir = std::env::temp_dir()
-            .join(format!("wcleaner_mig_test_{label}_{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("wcleaner_mig_test_{label}_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
@@ -849,7 +1183,10 @@ mod tests {
         assert_eq!(stats.bytes, bytes);
         let (vf, vb) = measure(&dst);
         assert_eq!((vf, vb), (files, bytes));
-        assert_eq!(std::fs::read(dst.join("sub\\deep\\c.bin")).unwrap(), vec![7u8; 1024]);
+        assert_eq!(
+            std::fs::read(dst.join("sub\\deep\\c.bin")).unwrap(),
+            vec![7u8; 1024]
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -878,12 +1215,8 @@ mod tests {
     fn precheck_flags_missing_inputs() {
         let dir = temp_tree("precheck");
         let report = precheck(&dir.join("nope"), &dir.join("alsonope"));
-        assert!(report
-            .issues
-            .contains(&PrecheckIssue::SourceMissing));
-        assert!(report
-            .issues
-            .contains(&PrecheckIssue::TargetMissing));
+        assert!(report.issues.contains(&PrecheckIssue::SourceMissing));
+        assert!(report.issues.contains(&PrecheckIssue::TargetMissing));
 
         let _ = std::fs::remove_dir_all(&dir);
     }

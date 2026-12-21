@@ -327,7 +327,9 @@ mod tests {
     static ANALYZE_DISK_TEST_LOCK: Mutex<()> = Mutex::new(());
 
     fn lock_analyze_disk_tests() -> std::sync::MutexGuard<'static, ()> {
-        ANALYZE_DISK_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner())
+        ANALYZE_DISK_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
     }
 
     #[test]

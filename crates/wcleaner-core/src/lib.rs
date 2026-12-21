@@ -4,6 +4,7 @@ pub mod detector;
 pub mod disk_analyzer;
 pub mod duplicates;
 pub mod i18n;
+pub mod mft_scan;
 pub mod migration;
 pub mod models;
 pub mod parser;
@@ -141,7 +142,10 @@ mod integration_tests {
                 .iter()
                 .find(|e| e.name.contains(needle))
                 .unwrap_or_else(|| panic!("missing update cache rule for {needle}"));
-            assert!(entry.default_selected, "{needle} should be default-selected");
+            assert!(
+                entry.default_selected,
+                "{needle} should be default-selected"
+            );
             assert_eq!(resolve_category(entry).key, "Windows");
             assert!(!entry.file_keys.is_empty());
             assert!(entry.file_keys.iter().all(|fk| fk.flags.recurse));

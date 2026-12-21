@@ -7,7 +7,10 @@ fn main() {
     {
         let mut res = winresource::WindowsResource::new();
         res.set("ProductName", "WCleaner")
-            .set("FileDescription", "WCleaner - Open-Source Windows Cleaner & Tweaker")
+            .set(
+                "FileDescription",
+                "WCleaner - Open-Source Windows Cleaner & Tweaker",
+            )
             .set("CompanyName", "WCleaner Open Source")
             .set("OriginalFilename", "WCleaner.exe")
             .set("InternalName", "WCleaner")

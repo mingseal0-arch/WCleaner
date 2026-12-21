@@ -18,7 +18,10 @@ impl PathExpander {
         let mut map: HashMap<String, String> = HashMap::new();
         let mut add = |name: &str, val: Option<PathBuf>| {
             if let Some(p) = val {
-                let s = p.to_string_lossy().trim_end_matches(['\\', '/']).to_string();
+                let s = p
+                    .to_string_lossy()
+                    .trim_end_matches(['\\', '/'])
+                    .to_string();
                 if !s.is_empty() {
                     map.insert(name.to_ascii_lowercase(), s);
                 }
@@ -55,11 +58,7 @@ impl PathExpander {
         if let Some(pd) = map.get("programdata").cloned() {
             map.entry("commonappdata".to_string()).or_insert(pd);
         }
-        if let Some(sr) = map
-            .get("systemroot")
-            .or_else(|| map.get("windir"))
-            .cloned()
-        {
+        if let Some(sr) = map.get("systemroot").or_else(|| map.get("windir")).cloned() {
             map.entry("windir".to_string()).or_insert(sr.clone());
             map.entry("systemroot".to_string()).or_insert(sr.clone());
             map.entry("system".to_string())
@@ -113,10 +112,7 @@ impl PathExpander {
         self.resolve_recursive(&self.expand_variables(raw_path), &mut seen, &mut out);
 
         // Winapp2 uses %ProgramFiles% for both 64-bit and 32-bit installs
-        if raw_path
-            .to_ascii_lowercase()
-            .contains("%programfiles%")
-        {
+        if raw_path.to_ascii_lowercase().contains("%programfiles%") {
             let alt = replace_ignore_ascii_case(raw_path, "%programfiles%", "%programfiles(x86)%");
             self.resolve_recursive(&self.expand_variables(&alt), &mut seen, &mut out);
         }
@@ -124,12 +120,7 @@ impl PathExpander {
         out
     }
 
-    fn resolve_recursive(
-        &self,
-        path: &str,
-        seen: &mut HashSet<String>,
-        out: &mut Vec<PathBuf>,
-    ) {
+    fn resolve_recursive(&self, path: &str, seen: &mut HashSet<String>, out: &mut Vec<PathBuf>) {
         let normalized = path.replace('/', "\\");
         let parts: Vec<&str> = normalized.split('\\').collect();
         let wc_idx = parts
@@ -248,8 +239,14 @@ mod tests {
             .to_string_lossy()
             .trim_end_matches(['\\', '/'])
             .to_string();
-        assert_eq!(exp.expand_variables("%TEMP%\\logs"), format!("{temp}\\logs"));
-        assert_eq!(exp.expand_variables("%temp%\\logs"), format!("{temp}\\logs"));
+        assert_eq!(
+            exp.expand_variables("%TEMP%\\logs"),
+            format!("{temp}\\logs")
+        );
+        assert_eq!(
+            exp.expand_variables("%temp%\\logs"),
+            format!("{temp}\\logs")
+        );
         // Unknown variables and unpaired percent signs stay literal
         assert_eq!(
             exp.expand_variables(r"%nosuchvar_xyz%\file"),

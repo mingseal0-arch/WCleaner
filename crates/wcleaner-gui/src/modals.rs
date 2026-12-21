@@ -279,17 +279,24 @@ impl WCleanerApp {
         if let ConfirmAction::CloseUninstallProcesses { apps, processes } = action {
             let mut open = true;
             egui::Window::new(s.modal_uninstall_proc_title)
-                .open(&mut open).collapsible(false).resizable(true)
+                .open(&mut open)
+                .collapsible(false)
+                .resizable(true)
                 .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
                 .show(ctx, |ui| {
                     ui.set_min_width(500.0);
                     ui.label(s.modal_uninstall_proc_body);
                     ui.add_space(8.0);
-                    egui::ScrollArea::vertical().max_height(220.0).show(ui, |ui| {
-                        for p in &processes {
-                            ui.label(format!("{}  PID {}\n{}\n{}", p.process_name, p.pid, p.app_name, p.executable_path));
-                        }
-                    });
+                    egui::ScrollArea::vertical()
+                        .max_height(220.0)
+                        .show(ui, |ui| {
+                            for p in &processes {
+                                ui.label(format!(
+                                    "{}  PID {}\n{}\n{}",
+                                    p.process_name, p.pid, p.app_name, p.executable_path
+                                ));
+                            }
+                        });
                     ui.add_space(10.0);
                     ui.horizontal(|ui| {
                         if primary_cta_button(ui, pal, None, s.modal_uninstall_proc_close, true)
@@ -306,7 +313,11 @@ impl WCleanerApp {
                                 let failed = close_uninstall_processes(&processes);
                                 std::thread::sleep(std::time::Duration::from_millis(600));
                                 let remaining = detect_uninstall_processes(&apps);
-                                let _ = tx.send(WorkerEvent::UninstallProcessesClosed { apps, failed, remaining });
+                                let _ = tx.send(WorkerEvent::UninstallProcessesClosed {
+                                    apps,
+                                    failed,
+                                    remaining,
+                                });
                                 ctx.request_repaint();
                             });
                         }
@@ -321,13 +332,25 @@ impl WCleanerApp {
                             self.busy = true;
                             std::thread::spawn(move || {
                                 let refreshed = list_installed_apps();
-                                let still_present: HashSet<String> = refreshed.iter().map(|a| a.id.clone()).collect();
-                                let mut residuals = Vec::new(); let mut seen = HashSet::new();
-                                for app in &apps { if !still_present.contains(&app.id) { collect_residuals(app, &mut residuals, &mut seen); } }
-                                let _ = tx.send(WorkerEvent::UninstallWatched { apps: refreshed, residuals }); ctx.request_repaint();
+                                let still_present: HashSet<String> =
+                                    refreshed.iter().map(|a| a.id.clone()).collect();
+                                let mut residuals = Vec::new();
+                                let mut seen = HashSet::new();
+                                for app in &apps {
+                                    if !still_present.contains(&app.id) {
+                                        collect_residuals(app, &mut residuals, &mut seen);
+                                    }
+                                }
+                                let _ = tx.send(WorkerEvent::UninstallWatched {
+                                    apps: refreshed,
+                                    residuals,
+                                });
+                                ctx.request_repaint();
                             });
                         }
-                        if compact_pill_button(ui, pal, s.btn_cancel, false).clicked() { self.confirm_modal = None; }
+                        if compact_pill_button(ui, pal, s.btn_cancel, false).clicked() {
+                            self.confirm_modal = None;
+                        }
                     });
                 });
             if !open {
@@ -659,9 +682,7 @@ impl WCleanerApp {
                                                 .wrap(),
                                             );
                                             ui.with_layout(
-                                                egui::Layout::right_to_left(
-                                                    egui::Align::Center,
-                                                ),
+                                                egui::Layout::right_to_left(egui::Align::Center),
                                                 |ui| {
                                                     if compact_pill_button(
                                                         ui,
@@ -672,11 +693,9 @@ impl WCleanerApp {
                                                     .clicked()
                                                     {
                                                         if is_armed {
-                                                            purge_req =
-                                                                Some(b.batch_id.clone());
+                                                            purge_req = Some(b.batch_id.clone());
                                                         } else {
-                                                            arm_req =
-                                                                Some(b.batch_id.clone());
+                                                            arm_req = Some(b.batch_id.clone());
                                                         }
                                                     }
                                                     if compact_pill_button(
@@ -687,8 +706,7 @@ impl WCleanerApp {
                                                     )
                                                     .clicked()
                                                     {
-                                                        restore_req =
-                                                            Some(b.batch_id.clone());
+                                                        restore_req = Some(b.batch_id.clone());
                                                     }
                                                 },
                                             );
@@ -711,8 +729,7 @@ impl WCleanerApp {
                 ui.horizontal(|ui| {
                     if !batches.is_empty() {
                         let all_armed = armed.as_deref() == Some(PURGE_ALL_ARMED);
-                        if compact_pill_button(ui, pal, s.quarantine_purge_all, all_armed)
-                            .clicked()
+                        if compact_pill_button(ui, pal, s.quarantine_purge_all, all_armed).clicked()
                         {
                             if all_armed {
                                 purge_all_req = true;

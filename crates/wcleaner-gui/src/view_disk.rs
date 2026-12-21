@@ -59,6 +59,24 @@ impl WCleanerApp {
             });
         draw_hairline(ui, pal);
 
+        // Report the actual backend capability; current tree scan remains a directory walk.
+        if let Some(capability) = &self.disk_capability {
+            egui::Frame::none()
+                .fill(pal.accent_soft)
+                .inner_margin(Margin::symmetric(16.0, 7.0))
+                .show(ui, |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(
+                            egui::RichText::new("目录遍历扫描")
+                                .strong()
+                                .color(pal.accent),
+                        );
+                        ui.label(egui::RichText::new(&capability.reason).color(pal.text_secondary));
+                    });
+                });
+            draw_hairline(ui, pal);
+        }
+
         // Breadcrumb trail
         if let Some(tree) = self.disk_tree.clone() {
             let mut crumbs: Vec<(String, usize)> = vec![(tree.name.clone(), 0)];
@@ -98,6 +116,45 @@ impl WCleanerApp {
                     });
                 });
             draw_hairline(ui, pal);
+        }
+
+        if !self.migration_records.is_empty() {
+            egui::CollapsingHeader::new("迁移事务与备份恢复")
+                .default_open(false)
+                .show(ui, |ui| {
+                    for record in &self.migration_records {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(format!(
+                                "{} · {:?} · {}",
+                                record.id, record.stage, record.source
+                            ));
+                            if let Some(backup) = &record.backup {
+                                ui.label(format!("备份：{}", backup));
+                            }
+                            if record.status == wcleaner_core::migration::RecordStatus::Active
+                                && ui.button("恢复原目录…").clicked()
+                            {
+                                self.migration_restore_id = Some(record.id.clone());
+                            }
+                        });
+                    }
+                });
+            if let Some(id) = self.migration_restore_id.clone() {
+                egui::Window::new("确认恢复迁移目录")
+                    .collapsible(false)
+                    .resizable(false)
+                    .show(ui.ctx(), |ui| {
+                        ui.label("将移除当前路径的 junction，并把目标目录复制回原路径。遇到失败时会保留副本供恢复。");
+                        ui.horizontal(|ui| {
+                            if ui.button("确认恢复").clicked() {
+                                self.start_restore_migration(id.clone());
+                            }
+                            if ui.button("取消").clicked() {
+                                self.migration_restore_id = None;
+                            }
+                        });
+                    });
+            }
         }
 
         self.render_search_bar(ui, pal, s.search_placeholder);

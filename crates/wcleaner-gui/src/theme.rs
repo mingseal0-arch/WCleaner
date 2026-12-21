@@ -38,22 +38,25 @@ impl Palette {
             bg_page: Color32::WHITE,
             bg_surface: Color32::from_rgb(248, 250, 252),
             bg_subtle: Color32::from_rgb(241, 244, 249),
-            bg_row_selected: Color32::from_rgb(239, 246, 255),
+            // Fluent-aligned palette (ref: ShiftSpaceTool FluentTheme.xaml):
+            // Microsoft blue primary, Slate-700 secondary text, soft-blue
+            // selection tint.
+            bg_row_selected: Color32::from_rgb(235, 245, 255),
             bg_row_hover: Color32::from_rgb(246, 248, 252),
             border: Color32::from_rgb(226, 232, 240),
             border_light: Color32::from_rgb(238, 242, 247),
             text_primary: Color32::from_rgb(15, 23, 42),
-            text_secondary: Color32::from_rgb(71, 85, 105),
+            text_secondary: Color32::from_rgb(51, 65, 85),
             text_muted: Color32::from_rgb(148, 163, 184),
-            accent: Color32::from_rgb(37, 99, 235),
-            accent_hover: Color32::from_rgb(29, 78, 216),
-            accent_soft: Color32::from_rgb(239, 246, 255),
-            accent_border: Color32::from_rgb(147, 197, 253),
+            accent: Color32::from_rgb(0, 120, 212),
+            accent_hover: Color32::from_rgb(0, 90, 158),
+            accent_soft: Color32::from_rgb(235, 245, 255),
+            accent_border: Color32::from_rgb(191, 219, 254),
             seg_active_bg: Color32::from_rgb(15, 23, 42),
             seg_active_text: Color32::WHITE,
             // Visible-but-soft track so the segmented control reads as one unit
             // on the white page (bg_subtle alone is invisible there).
-            seg_track_bg: Color32::from_rgb(236, 240, 246),
+            seg_track_bg: Color32::from_rgb(238, 242, 246),
             seg_track_border: Color32::from_rgb(222, 228, 238),
             green: Color32::from_rgb(22, 163, 74),
             orange: Color32::from_rgb(234, 88, 12),

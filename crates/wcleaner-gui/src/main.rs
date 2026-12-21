@@ -42,13 +42,14 @@ use wcleaner_core::duplicates::{
     DuplicateGroup, DuplicateReason, DuplicateScanOptions,
 };
 use wcleaner_core::i18n::{fill, strings, Lang};
-use wcleaner_core::models::{format_bytes, CleanerEntry, CleanMode, ScanResult};
-use wcleaner_core::quarantine::QuarantineBatchSummary;
+use wcleaner_core::mft_scan::VolumeScanCapability;
+use wcleaner_core::models::{format_bytes, CleanMode, CleanerEntry, ScanResult};
 use wcleaner_core::parser::Winapp2Parser;
 use wcleaner_core::process_guard::{
     close_locking_apps, close_uninstall_processes, detect_running_locking_apps,
     detect_uninstall_processes, LockingApp, UninstallProcess,
 };
+use wcleaner_core::quarantine::QuarantineBatchSummary;
 use wcleaner_core::reg_cleaner::{
     clean_registry_issues, scan_registry_issues, RegCleanSummary, RegIssue, RegIssueKind,
 };
@@ -124,6 +125,9 @@ pub(crate) struct WCleanerApp {
     disk_progress_files: Arc<AtomicU64>,
     disk_progress_bytes: Arc<AtomicU64>,
     disk_only_dirs: bool,
+    disk_capability: Option<VolumeScanCapability>,
+    migration_records: Vec<wcleaner_core::migration::MigrationRecord>,
+    migration_restore_id: Option<String>,
 
     // Tweaks state
     tweak_filter: TweakFilter,
@@ -226,6 +230,9 @@ impl WCleanerApp {
             disk_progress_files: Arc::new(AtomicU64::new(0)),
             disk_progress_bytes: Arc::new(AtomicU64::new(0)),
             disk_only_dirs: false,
+            disk_capability: None,
+            migration_records: wcleaner_core::migration::list_records(),
+            migration_restore_id: None,
             tweak_filter: TweakFilter::All,
             tweak_db,
             tweak_states: HashMap::new(),

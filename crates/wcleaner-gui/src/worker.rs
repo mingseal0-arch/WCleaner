@@ -244,8 +244,7 @@ impl WCleanerApp {
                 0
             };
             let svc = CleaningService::new(exclusions);
-            let cleaned =
-                svc.clean_scan_results_with_mode(&scans, &cancel, &progress_done, mode);
+            let cleaned = svc.clean_scan_results_with_mode(&scans, &cancel, &progress_done, mode);
             let freed_bytes = cleaned.iter().map(|c| c.freed_bytes).sum();
             let deleted_items = cleaned
                 .iter()
@@ -818,6 +817,23 @@ impl WCleanerApp {
         });
     }
 
+    pub(crate) fn start_restore_migration(&mut self, id: String) {
+        if self.busy {
+            return;
+        }
+        self.busy = true;
+        let cancel = self.cancel_flag.clone();
+        let (tx, rx) = mpsc::channel();
+        let ctx = self.egui_ctx.clone();
+        self.rx = Some(rx);
+        std::thread::spawn(move || {
+            let result = wcleaner_core::migration::restore_record(&id, &cancel, |_| {})
+                .map_err(|e| format!("{e:?}"));
+            let _ = tx.send(WorkerEvent::MigrationRestored { id, result });
+            ctx.request_repaint();
+        });
+    }
+
     pub(crate) fn start_analyze_disk(&mut self) {
         if !self.disk_target.is_dir() {
             let s = strings(self.settings.language);
@@ -835,6 +851,8 @@ impl WCleanerApp {
 
         let lang = self.settings.language;
         let target = self.disk_target.clone();
+        self.disk_capability = Some(wcleaner_core::mft_scan::probe_volume(&target));
+        let capability_path = target.clone();
         let cancel = self.cancel_flag.clone();
         let pf = self.disk_progress_files.clone();
         let pb = self.disk_progress_bytes.clone();
@@ -843,7 +861,17 @@ impl WCleanerApp {
         self.rx = Some(rx);
 
         std::thread::spawn(move || {
-            let node = analyze_disk(&target, &cancel, &pf, &pb, lang);
+            let node = if wcleaner_core::mft_scan::probe_volume(&capability_path).supports_raw_mft {
+                match wcleaner_core::mft_scan::scan_volume(&capability_path, &cancel, None) {
+                    Ok(node) => Some(node),
+                    Err(err) => {
+                        eprintln!("MFT 扫描回退到目录遍历：{err}");
+                        analyze_disk(&target, &cancel, &pf, &pb, lang)
+                    }
+                }
+            } else {
+                analyze_disk(&target, &cancel, &pf, &pb, lang)
+            };
             let _ = tx.send(WorkerEvent::DiskAnalyzed(node));
             ctx.request_repaint();
         });
@@ -1102,10 +1130,7 @@ impl WCleanerApp {
                         );
                         if skipped_files > 0 {
                             m.push('，');
-                            m.push_str(&fill(
-                                s.clean_skipped_count,
-                                &[&skipped_files.to_string()],
-                            ));
+                            m.push_str(&fill(s.clean_skipped_count, &[&skipped_files.to_string()]));
                         }
                         if protected_files > 0 {
                             m.push('，');
@@ -1148,7 +1173,10 @@ impl WCleanerApp {
                 WorkerEvent::QuarantineRestored { restored, failed } => {
                     let s = strings(self.settings.language);
                     self.toast = Some((
-                        fill(s.quarantine_restored, &[&restored.to_string(), &failed.to_string()]),
+                        fill(
+                            s.quarantine_restored,
+                            &[&restored.to_string(), &failed.to_string()],
+                        ),
                         if failed > 0 {
                             ToastKind::Warning
                         } else {
@@ -1502,6 +1530,18 @@ impl WCleanerApp {
                             },
                         ));
                     }
+                }
+                WorkerEvent::MigrationRestored { id, result } => {
+                    self.busy = false;
+                    self.migration_restore_id = None;
+                    self.migration_records = wcleaner_core::migration::list_records();
+                    self.toast = Some(match result {
+                        Ok(()) => (format!("迁移 {} 已还原", id), ToastKind::Success),
+                        Err(e) => (
+                            format!("迁移还原未完成，数据保留：{}", e),
+                            ToastKind::Warning,
+                        ),
+                    });
                 }
                 WorkerEvent::DiskAnalyzed(node) => {
                     self.disk_nav_path.clear();

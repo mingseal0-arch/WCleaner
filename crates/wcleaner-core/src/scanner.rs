@@ -305,8 +305,10 @@ impl CleaningService {
                 // Quarantine mode: move all claimed files in one batch call
                 // (the store groups them by volume and writes one manifest).
                 if mode == CleanMode::Quarantine && !quarantine_pending.is_empty() {
-                    let paths: Vec<PathBuf> =
-                        quarantine_pending.iter().map(|f| PathBuf::from(&f.path)).collect();
+                    let paths: Vec<PathBuf> = quarantine_pending
+                        .iter()
+                        .map(|f| PathBuf::from(&f.path))
+                        .collect();
                     let size_of: std::collections::HashMap<&str, u64> = quarantine_pending
                         .iter()
                         .map(|f| (f.path.as_str(), f.size))

@@ -3,10 +3,12 @@ use clap::{Parser, Subcommand};
 use std::sync::atomic::AtomicBool;
 use wcleaner_core::category::{localize_category, resolve_category};
 use wcleaner_core::detector::DetectionService;
+use wcleaner_core::disk_analyzer::list_available_drives;
 use wcleaner_core::i18n::Lang;
-use wcleaner_core::process_guard::detect_running_locking_apps;
+use wcleaner_core::mft_scan::probe_volume;
 use wcleaner_core::models::{format_bytes, CleanerEntry};
 use wcleaner_core::parser::Winapp2Parser;
+use wcleaner_core::process_guard::detect_running_locking_apps;
 use wcleaner_core::scanner::CleaningService;
 use wcleaner_core::settings::AppSettings;
 use wcleaner_core::tweaks::{localize_tweak_category, TweakDatabase, TweakState};
@@ -16,7 +18,11 @@ use wcleaner_core::{
 };
 
 #[derive(Parser)]
-#[command(name = "wcleaner-cli", version, about = "WCleaner CLI — Windows 清理与系统优化工具")]
+#[command(
+    name = "wcleaner-cli",
+    version,
+    about = "WCleaner CLI — Windows 清理与系统优化工具"
+)]
 struct Cli {
     /// 界面语言 (zh-CN 或 en-US)
     #[arg(long, global = true)]
@@ -28,6 +34,25 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Commands {
+    /// 报告指定或本机卷的实际磁盘扫描后端能力（只读）
+    DiskCapability {
+        /// 可选卷路径，例如 C:\\
+        path: Option<std::path::PathBuf>,
+        /// 输出 JSON
+        #[arg(long)]
+        json: bool,
+    },
+    /// 列出迁移事务与备份状态
+    MigrationRecords {
+        #[arg(long)]
+        json: bool,
+    },
+    /// 恢复指定迁移事务到原路径
+    MigrationRestore {
+        id: String,
+        #[arg(long)]
+        yes: bool,
+    },
     /// 列出本机检测到的清理条目
     List {
         #[arg(short, long)]
@@ -95,7 +120,10 @@ fn load_detected_entries(settings: &AppSettings) -> Vec<CleanerEntry> {
                 raw.extend(list);
             }
         } else {
-            raw.extend(Winapp2Parser::parse(EMBEDDED_WINAPP_CN_INI, "winapp_cn.ini"));
+            raw.extend(Winapp2Parser::parse(
+                EMBEDDED_WINAPP_CN_INI,
+                "winapp_cn.ini",
+            ));
         }
     }
     if settings.enable_winapp2 {
@@ -133,7 +161,11 @@ fn load_detected_entries(settings: &AppSettings) -> Vec<CleanerEntry> {
     detector.filter_installed(raw)
 }
 
-fn filter_entries(entries: Vec<CleanerEntry>, filter: Option<&str>, include_all: bool) -> Vec<CleanerEntry> {
+fn filter_entries(
+    entries: Vec<CleanerEntry>,
+    filter: Option<&str>,
+    include_all: bool,
+) -> Vec<CleanerEntry> {
     let f = filter.map(|s| s.to_lowercase());
     entries
         .into_iter()
@@ -159,6 +191,64 @@ fn main() -> Result<()> {
         .unwrap_or(settings.language);
 
     match cli.command {
+        Commands::DiskCapability { path, json } => {
+            let paths = path.map(|p| vec![p]).unwrap_or_else(list_available_drives);
+            let capabilities: Vec<_> = paths.iter().map(|p| probe_volume(p)).collect();
+            if json {
+                println!("{}", serde_json::to_string_pretty(&capabilities)?);
+            } else {
+                for c in capabilities {
+                    println!(
+                        "{}: {} — {}",
+                        c.volume_root.display(),
+                        if c.supports_raw_mft {
+                            "MFT"
+                        } else {
+                            "目录遍历"
+                        },
+                        c.reason
+                    );
+                }
+            }
+        }
+        Commands::MigrationRecords { json } => {
+            let records = wcleaner_core::migration::list_records();
+            if json {
+                println!("{}", serde_json::to_string_pretty(&records)?);
+            } else {
+                for r in records {
+                    println!(
+                        "{} {:?} {:?} {} -> {}{}",
+                        r.id,
+                        r.status,
+                        r.stage,
+                        r.source,
+                        r.target,
+                        r.backup
+                            .as_deref()
+                            .map(|p| format!(" [backup: {p}]"))
+                            .unwrap_or_default()
+                    );
+                }
+            }
+        }
+        Commands::MigrationRestore { id, yes } => {
+            if !yes {
+                use std::io::Write;
+                print!("将恢复事务 {id} 到原始路径；遇到不确定状态会保留数据。确认？[y/N] ");
+                std::io::stdout().flush()?;
+                let mut answer = String::new();
+                std::io::stdin().read_line(&mut answer)?;
+                if !matches!(answer.trim().to_ascii_lowercase().as_str(), "y" | "yes") {
+                    println!("已取消");
+                    return Ok(());
+                }
+            }
+            let cancel = AtomicBool::new(false);
+            wcleaner_core::migration::restore_record(&id, &cancel, |_| {})
+                .map_err(|e| anyhow::anyhow!("恢复未完成，数据保留：{e:?}"))?;
+            println!("迁移已恢复：{id}");
+        }
         Commands::List { filter } => {
             let entries = filter_entries(load_detected_entries(&settings), filter.as_deref(), true);
             for e in &entries {
@@ -218,7 +308,10 @@ fn main() -> Result<()> {
             let total_truncated: usize = results.iter().map(|r| r.depth_truncated_dirs).sum();
             if total_truncated > 0 {
                 if lang == Lang::ZhCn {
-                    println!("注意：{} 个目录超出扫描深度上限，其内容未计入体积。", total_truncated);
+                    println!(
+                        "注意：{} 个目录超出扫描深度上限，其内容未计入体积。",
+                        total_truncated
+                    );
                 } else {
                     println!(
                         "Note: {} directories exceeded the scan depth cap; their contents are not counted.",
@@ -227,7 +320,12 @@ fn main() -> Result<()> {
                 }
             }
         }
-        Commands::Clean { filter, all, dry_run, yes } => {
+        Commands::Clean {
+            filter,
+            all,
+            dry_run,
+            yes,
+        } => {
             let entries = filter_entries(load_detected_entries(&settings), filter.as_deref(), all);
             let svc = CleaningService::new(settings.parsed_exclusions());
             let cancel = AtomicBool::new(false);
@@ -355,15 +453,31 @@ fn main() -> Result<()> {
             } else {
                 for rule in db.rules.iter().filter(|r| r.applies_to_current_os()) {
                     let state = match TweakDatabase::check_state(rule) {
-                        TweakState::Applied => if lang == Lang::ZhCn { "已应用" } else { "Applied" },
-                        TweakState::Open => if lang == Lang::ZhCn { "未应用" } else { "Open" },
+                        TweakState::Applied => {
+                            if lang == Lang::ZhCn {
+                                "已应用"
+                            } else {
+                                "Applied"
+                            }
+                        }
+                        TweakState::Open => {
+                            if lang == Lang::ZhCn {
+                                "未应用"
+                            } else {
+                                "Open"
+                            }
+                        }
                     };
                     let cat = localize_tweak_category(&rule.category, lang);
                     println!("[{}] [{}] {}", state, cat, db.display_name(rule, lang));
                 }
             }
         }
-        Commands::Apps { filter, updates, json } => {
+        Commands::Apps {
+            filter,
+            updates,
+            json,
+        } => {
             let q = filter.map(|s| s.to_lowercase());
             let mut apps = list_installed_apps();
             apps.retain(|a| {
@@ -391,7 +505,11 @@ fn main() -> Result<()> {
                     Some(b) => format_bytes(b),
                     None => "—".to_string(),
                 };
-                let uninstallable = if a.has_uninstall_command() { "" } else { " (no uninstaller)" };
+                let uninstallable = if a.has_uninstall_command() {
+                    ""
+                } else {
+                    " (no uninstaller)"
+                };
                 println!(
                     "[{}] {} {} — {}{}  ({})",
                     a.scope.badge(),
@@ -399,7 +517,11 @@ fn main() -> Result<()> {
                     a.version,
                     size,
                     uninstallable,
-                    if a.publisher.is_empty() { "unknown".to_string() } else { a.publisher.clone() }
+                    if a.publisher.is_empty() {
+                        "unknown".to_string()
+                    } else {
+                        a.publisher.clone()
+                    }
                 );
             }
             if lang == Lang::ZhCn {
@@ -447,9 +569,19 @@ fn main() -> Result<()> {
             }
 
             if lang == Lang::ZhCn {
-                println!("即将启动卸载向导：{} {} ({})", app.name, app.version, app.scope.badge());
+                println!(
+                    "即将启动卸载向导：{} {} ({})",
+                    app.name,
+                    app.version,
+                    app.scope.badge()
+                );
             } else {
-                println!("About to launch uninstaller: {} {} ({})", app.name, app.version, app.scope.badge());
+                println!(
+                    "About to launch uninstaller: {} {} ({})",
+                    app.name,
+                    app.version,
+                    app.scope.badge()
+                );
             }
             if lang == Lang::ZhCn {
                 println!("命令：{}", app.effective_uninstall_string());
@@ -531,9 +663,15 @@ fn main() -> Result<()> {
                     let mut items = residuals;
                     let summary = wcleaner_core::uninstall::clean_residuals(&mut items);
                     if lang == Lang::ZhCn {
-                        println!("残留清理完成：成功 {} 项，失败 {} 项。", summary.cleaned, summary.failed);
+                        println!(
+                            "残留清理完成：成功 {} 项，失败 {} 项。",
+                            summary.cleaned, summary.failed
+                        );
                     } else {
-                        println!("Residual cleanup done: {} removed, {} failed.", summary.cleaned, summary.failed);
+                        println!(
+                            "Residual cleanup done: {} removed, {} failed.",
+                            summary.cleaned, summary.failed
+                        );
                     }
                 } else if lang == Lang::ZhCn {
                     println!("已跳过残留清理。");

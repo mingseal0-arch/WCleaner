@@ -122,7 +122,10 @@ pub(crate) enum WorkerEvent {
         protected_files: usize,
     },
     /// A quarantine batch was restored to the original paths.
-    QuarantineRestored { restored: usize, failed: usize },
+    QuarantineRestored {
+        restored: usize,
+        failed: usize,
+    },
     /// Quarantine batch(es) were permanently deleted.
     QuarantinePurged {
         batches: usize,
@@ -180,4 +183,8 @@ pub(crate) enum WorkerEvent {
         cleaned_ids: Vec<String>,
     },
     DiskAnalyzed(Option<DiskNode>),
+    MigrationRestored {
+        id: String,
+        result: Result<(), String>,
+    },
 }
