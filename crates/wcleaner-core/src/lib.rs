@@ -13,6 +13,7 @@ pub mod process_guard;
 pub mod quarantine;
 pub mod reg_cleaner;
 pub mod registry;
+pub mod safety;
 pub mod scanner;
 pub mod settings;
 pub mod tweaks;

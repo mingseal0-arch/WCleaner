@@ -59,6 +59,33 @@ impl WCleanerApp {
             });
         draw_hairline(ui, pal);
 
+        let admission = wcleaner_core::safety::evaluate_path(&self.disk_target);
+        egui::Frame::none()
+            .fill(match admission.level {
+                wcleaner_core::safety::AdmissionLevel::HardDenied => {
+                    pal.orange.gamma_multiply(0.12)
+                }
+                wcleaner_core::safety::AdmissionLevel::VendorGuidance => pal.accent_soft,
+                wcleaner_core::safety::AdmissionLevel::ManualConfirm => pal.bg_surface,
+            })
+            .inner_margin(Margin::symmetric(16.0, 8.0))
+            .show(ui, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(
+                        egui::RichText::new(format!("迁移准入 · {:?}", admission.level))
+                            .strong()
+                            .color(pal.text_primary),
+                    );
+                    ui.label(egui::RichText::new(&admission.summary).color(pal.text_secondary));
+                    ui.label(
+                        egui::RichText::new(admission.reason_code)
+                            .small()
+                            .color(pal.text_muted),
+                    );
+                });
+            });
+        draw_hairline(ui, pal);
+
         // Report the actual backend capability; current tree scan remains a directory walk.
         if let Some(capability) = &self.disk_capability {
             egui::Frame::none()

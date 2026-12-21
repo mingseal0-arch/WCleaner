@@ -58,6 +58,7 @@ pub enum PrecheckIssue {
     PathsOverlap,
     /// Source contains hard links. Migration currently cannot prove or rebuild their topology.
     HardLinksUnsupported,
+    AdmissionDenied(&'static str),
     /// `<target>\<name>` already exists — migration never overwrites.
     TargetAlreadyExists,
     InsufficientSpace {
@@ -103,7 +104,7 @@ pub struct MigrationRecord {
     /// Non-fatal warnings (e.g. a leftover directory the swap could not delete).
     pub note: Option<String>,
     /// Durable transaction stage. Missing in legacy records means `Committed`.
-    #[serde(default)]
+    #[serde(default = "legacy_transaction_stage")]
     pub stage: TransactionStage,
     /// The original source renamed aside after swap; retained until explicit verification.
     #[serde(default)]
@@ -114,6 +115,10 @@ pub struct MigrationRecord {
     /// Stable migration schema for the next restore/repair action.
     #[serde(default)]
     pub original_bytes: u64,
+}
+
+fn legacy_transaction_stage() -> TransactionStage {
+    TransactionStage::Committed
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -569,6 +574,10 @@ fn contains_hardlinks(root: &Path) -> bool {
 
 pub fn precheck(source: &Path, target_root: &Path) -> PrecheckReport {
     let mut issues = Vec::new();
+    let admission = crate::safety::evaluate_path(source);
+    if !admission.allowed_for_new_migration {
+        issues.push(PrecheckIssue::AdmissionDenied(admission.reason_code));
+    }
     let (source_size, source_files) = if source.is_dir() {
         measure(source)
     } else {
@@ -715,9 +724,54 @@ fn save_records_checked(records: &[MigrationRecord]) -> Result<(), String> {
         .map_err(|e| e.to_string())?;
     #[cfg(windows)]
     if path.exists() {
-        std::fs::remove_file(&path).map_err(|e| e.to_string())?;
+        replace_file_atomic(&tmp, &path).map_err(|e| e.to_string())?;
+        return Ok(());
     }
     std::fs::rename(&tmp, &path).map_err(|e| e.to_string())
+}
+
+#[cfg(windows)]
+fn replace_file_atomic(temp: &Path, destination: &Path) -> std::io::Result<()> {
+    use std::ffi::OsStr;
+    use std::fs::OpenOptions;
+    use std::os::windows::ffi::OsStrExt;
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn ReplaceFileW(
+            replaced: *const u16,
+            replacement: *const u16,
+            backup: *const u16,
+            flags: u32,
+            exclude: *mut std::ffi::c_void,
+            reserved: *mut std::ffi::c_void,
+        ) -> i32;
+    }
+    fn wide(path: &Path) -> Vec<u16> {
+        path.as_os_str()
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect()
+    }
+
+    let _file = OpenOptions::new().read(true).open(temp)?;
+    let destination_w = wide(destination);
+    let temp_w = wide(temp);
+    let ok = unsafe {
+        ReplaceFileW(
+            destination_w.as_ptr(),
+            temp_w.as_ptr(),
+            std::ptr::null(),
+            0,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+        )
+    };
+    if ok == 0 {
+        Err(std::io::Error::last_os_error())
+    } else {
+        Ok(())
+    }
 }
 
 fn uuid_v4_simple() -> String {
@@ -1058,7 +1112,7 @@ pub fn restore_record(
     let source = PathBuf::from(&record.source);
     let target = PathBuf::from(&record.target);
 
-    // The junction must still be in place and pointing at the record's target.
+    // Validate the active junction before touching either copy.
     let meta_ok = std::fs::symlink_metadata(&source)
         .map(|m| is_reparse(&m))
         .unwrap_or(false);
@@ -1070,22 +1124,73 @@ pub fn restore_record(
             "junction no longer matches: {e}"
         )));
     }
-
-    on_progress(MigProgress {
-        phase: MigPhase::Swap,
-        files_done: 0,
-        bytes_done: 0,
-        files_total: record.file_count,
-        bytes_total: record.size_bytes,
-    });
-    if let Err(e) = remove_junction(&source, &target) {
-        return Err(MigrationError::RestoreFailed(e));
+    if cancel.load(Ordering::Relaxed) {
+        return Err(MigrationError::Cancelled);
     }
 
-    // Copy back. Measure the target first so verification reflects post-migration
-    // changes (the user may have added files through the junction).
+    // Prefer the retained original backup. It is the only exact source snapshot
+    // and can be atomically renamed back without copying or deleting target data.
+    if let Some(backup_text) = record.backup.as_deref() {
+        let backup = PathBuf::from(backup_text);
+        if backup.is_dir() && record.stage == TransactionStage::AwaitingVerification {
+            let backup_meta = std::fs::symlink_metadata(&backup)
+                .map_err(|e| MigrationError::RestoreFailed(format!("backup inaccessible: {e}")))?;
+            if is_reparse(&backup_meta) || !backup_meta.is_dir() {
+                return Err(MigrationError::RestoreFailed(
+                    "backup identity is not an ordinary directory; kept untouched".into(),
+                ));
+            }
+            remove_junction(&source, &target).map_err(|e| {
+                MigrationError::RestoreFailed(format!("could not remove verified junction: {e}"))
+            })?;
+            match std::fs::rename(extended_path(&backup), extended_path(&source)) {
+                Ok(()) => {
+                    records[idx].status = RecordStatus::Restored;
+                    records[idx].stage = TransactionStage::Restored;
+                    records[idx].backup = None;
+                    records[idx].recovery_required = false;
+                    save_records_checked(&records).map_err(MigrationError::JournalFailed)?;
+                    on_progress(MigProgress {
+                        phase: MigPhase::Done,
+                        files_done: record.file_count,
+                        bytes_done: record.original_bytes,
+                        files_total: record.file_count,
+                        bytes_total: record.original_bytes,
+                    });
+                    return Ok(());
+                }
+                Err(e) => {
+                    records[idx].stage = TransactionStage::RecoveryRequired;
+                    records[idx].recovery_required = true;
+                    records[idx].note = Some(format!(
+                        "junction removed, backup rename failed; backup retained at {}: {e}",
+                        backup.display()
+                    ));
+                    let _ = save_records_checked(&records);
+                    return Err(MigrationError::RestoreFailed(format!(
+                        "backup retained at {}: {e}",
+                        backup.display()
+                    )));
+                }
+            }
+        }
+    }
+
+    // No retained backup: copy to a sibling staging directory while the junction
+    // and target stay live. Only after count/byte verification do we unlink and
+    // atomically rename staging into place. Any failure leaves target reachable.
+    let stage = PathBuf::from(format!(
+        "{}~wcrestore-{}",
+        source.to_string_lossy(),
+        uuid_v4_simple()
+    ));
+    if stage.exists() {
+        return Err(MigrationError::RestoreFailed(
+            "restore staging path already exists".into(),
+        ));
+    }
     let (t_files, t_bytes) = measure(&target);
-    let stats = match copy_tree(&target, &source, cancel, |fd, bd| {
+    let stats = match copy_tree(&target, &stage, cancel, |fd, bd| {
         on_progress(MigProgress {
             phase: MigPhase::Copy,
             files_done: fd,
@@ -1095,47 +1200,58 @@ pub fn restore_record(
         });
     }) {
         Ok(s) => s,
-        Err((_, e)) if e.kind() == std::io::ErrorKind::Interrupted => {
-            return Err(MigrationError::RestoreFailed(
-                "cancelled — partial data was copied back to the source path".into(),
-            ));
-        }
         Err((_, e)) => {
+            let _ = std::fs::remove_dir_all(extended_path(&stage));
             return Err(MigrationError::RestoreFailed(format!(
-                "copy-back failed: {e} — partial data at {}",
-                source.display()
+                "staging copy failed; junction/target kept: {e}"
             )));
         }
     };
-
-    let (b_files, b_bytes) = measure(&source);
+    let (b_files, b_bytes) = measure(&stage);
     if b_files != stats.files || b_bytes != stats.bytes {
-        return Err(MigrationError::RestoreFailed(format!(
-            "verify mismatch after copy-back ({} vs {} files); both copies kept",
-            b_files, stats.files
-        )));
-    }
-
-    if cancel.load(Ordering::Relaxed) {
+        let _ = std::fs::remove_dir_all(extended_path(&stage));
         return Err(MigrationError::RestoreFailed(
-            "cancelled before deleting the migrated copy — both copies exist".into(),
+            "staging verification mismatch; junction/target kept".into(),
         ));
     }
-    on_progress(MigProgress {
-        phase: MigPhase::Cleanup,
-        files_done: stats.files,
-        bytes_done: stats.bytes,
-        files_total: t_files,
-        bytes_total: t_bytes,
-    });
-    if let Err(e) = std::fs::remove_dir_all(extended_path(&target)) {
+    if cancel.load(Ordering::Relaxed) {
+        let _ = std::fs::remove_dir_all(extended_path(&stage));
+        return Err(MigrationError::Cancelled);
+    }
+    remove_junction(&source, &target).map_err(|e| {
+        MigrationError::RestoreFailed(format!(
+            "staging verified but junction removal failed; target kept: {e}"
+        ))
+    })?;
+    if let Err(e) = std::fs::rename(extended_path(&stage), extended_path(&source)) {
+        records[idx].stage = TransactionStage::RecoveryRequired;
+        records[idx].recovery_required = true;
+        records[idx].note = Some(format!(
+            "verified restore staging retained at {}: {e}",
+            stage.display()
+        ));
+        let _ = save_records_checked(&records);
         return Err(MigrationError::RestoreFailed(format!(
-            "restored, but migrated copy could not be deleted: {e}"
+            "verified staging retained at {}: {e}",
+            stage.display()
         )));
     }
 
+    if let Err(e) = std::fs::remove_dir_all(extended_path(&target)) {
+        records[idx].stage = TransactionStage::RecoveryRequired;
+        records[idx].recovery_required = true;
+        records[idx].note = Some(format!(
+            "source restored; target copy retained because cleanup failed: {e}"
+        ));
+        let _ = save_records_checked(&records);
+        return Err(MigrationError::RestoreFailed(format!(
+            "source restored; target retained: {e}"
+        )));
+    }
     records[idx].status = RecordStatus::Restored;
-    save_records(&records);
+    records[idx].stage = TransactionStage::Restored;
+    records[idx].recovery_required = false;
+    save_records_checked(&records).map_err(MigrationError::JournalFailed)?;
     on_progress(MigProgress {
         phase: MigPhase::Done,
         files_done: stats.files,
@@ -1209,6 +1325,29 @@ mod tests {
         assert!(!link.exists());
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn legacy_record_defaults_to_committed_stage() {
+        let json = r#"{"id":"old","source":"C:\\old","target":"D:\\old","created_at":1,"size_bytes":1,"file_count":1,"status":"Active","note":null}"#;
+        let record: MigrationRecord =
+            serde_json::from_str(json).expect("legacy format should load");
+        assert_eq!(record.stage, TransactionStage::Committed);
+        assert!(!record.recovery_required);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn hardlink_detector_rejects_external_or_internal_links() {
+        let dir = temp_tree("hardlink");
+        let src = dir.join("src");
+        std::fs::create_dir_all(&src).unwrap();
+        let original = src.join("original");
+        std::fs::write(&original, b"linked data").unwrap();
+        let link = src.join("link");
+        std::fs::hard_link(&original, &link).unwrap();
+        assert!(contains_hardlinks(&src));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

@@ -178,73 +178,106 @@ fn parse_record(b: &[u8], id: u64) -> Option<Rec> {
 }
 
 fn build_tree(root: &Path, recs: HashMap<u64, Rec>) -> Result<DiskNode, MftScanError> {
-    // Keep a stable MFT id -> entry mapping. A directory may have a common
-    // name under many different parents; never identify it by name alone.
-    let mut entries: HashMap<u64, (u64, String, bool, u64)> = HashMap::new();
-    entries.insert(5, (5, root.to_string_lossy().into_owned(), true, 0));
+    // MFT record id is the stable key; names are not unique across folders.
+    type Entry = (u64, String, bool, u64);
+    let mut entries: HashMap<u64, Entry> = HashMap::new();
+    entries.insert(5, (5, String::new(), true, 0));
+    let mut grouped = HashMap::<u64, Vec<(u64, u64, String, u64)>>::new();
     for r in recs.values() {
         if r.id == 5 {
             continue;
         }
-        let chosen = r
-            .names
-            .iter()
-            .filter(|n| n.2 != 2)
-            .min_by_key(|n| (n.0, &n.3))
-            .or_else(|| r.names.first());
-        if let Some((parent, parent_seq, _, name)) = chosen {
+        // Keep every valid filename, not just one. This preserves alternate
+        // hard-link directory entries and lets unique byte accounting happen later.
+        for (parent, parent_seq, namespace, name) in &r.names {
             let Some(parent_rec) = recs.get(parent) else {
                 continue;
             };
             if *parent_seq != 0 && parent_rec.seq != *parent_seq {
                 continue;
             }
-            entries.insert(r.id, (*parent, name.clone(), r.dir, r.size));
+            grouped.entry(r.id).or_default().push((
+                *parent,
+                *namespace as u64,
+                name.clone(),
+                r.size,
+            ));
         }
     }
-
-    let mut children = HashMap::<u64, Vec<u64>>::new();
-    for (&id, &(parent, _, _, _)) in &entries {
-        if id != 5 && entries.contains_key(&parent) {
-            children.entry(parent).or_default().push(id);
+    let mut children = HashMap::<u64, Vec<(u64, String, bool, u64)>>::new();
+    let mut primary_names = HashMap::<u64, String>::new();
+    let mut hardlink_ids = std::collections::HashSet::<u64>::new();
+    for (id, mut names) in grouped {
+        names.sort_by_key(|(parent, ns, name, _)| (*parent, *ns == 2, name.to_lowercase()));
+        if names.len() > 1 {
+            hardlink_ids.insert(id);
+        }
+        if let Some((parent, _, primary, size)) = names.first().cloned() {
+            let rec = &recs[&id];
+            primary_names.insert(id, primary.clone());
+            entries.insert(id, (parent, primary.clone(), rec.dir, size));
+            // Emit every actual hard-link name under its parent; byte accounting
+            // later de-duplicates by record ID so no link is hidden in the tree.
+            for (p, _, name, _) in names {
+                children
+                    .entry(p)
+                    .or_default()
+                    .push((id, name, rec.dir, size));
+            }
         }
     }
 
     fn build(
         id: u64,
+        name: String,
         path: PathBuf,
-        entries: &HashMap<u64, (u64, String, bool, u64)>,
-        children: &HashMap<u64, Vec<u64>>,
+        is_dir: bool,
+        size: u64,
+        children: &HashMap<u64, Vec<(u64, String, bool, u64)>>,
         active: &mut std::collections::HashSet<u64>,
         depth: usize,
+        first_path: &mut HashMap<u64, PathBuf>,
+        seen_files: &mut std::collections::HashSet<u64>,
     ) -> DiskNode {
-        let (_, name, is_dir, size) =
-            entries
-                .get(&id)
-                .cloned()
-                .unwrap_or((5, "[unresolved]".into(), false, 0));
+        let canonical_path = if id == 5 {
+            path.clone()
+        } else {
+            first_path.entry(id).or_insert_with(|| path.clone()).clone()
+        };
+        let duplicate_link = !is_dir && !seen_files.insert(id);
         let mut nodes = Vec::new();
-        let mut bytes = if is_dir { 0 } else { size };
-        let mut files: u64 = if is_dir { 0 } else { 1 };
-        let mut dirs: u64 = 0;
+        let mut bytes = if duplicate_link {
+            0
+        } else if is_dir {
+            0
+        } else {
+            size
+        };
+        let mut files: u64 = if duplicate_link || is_dir { 0 } else { 1 };
+        let mut dirs_count: u64 = 0;
         if is_dir && depth < 128 && active.insert(id) {
-            for child_id in children.get(&id).into_iter().flatten() {
-                let child_name = entries
-                    .get(child_id)
-                    .map(|e| e.1.as_str())
-                    .unwrap_or("[unresolved]");
+            for (child_id, child_name, child_dir, child_size) in
+                children.get(&id).into_iter().flatten()
+            {
+                if active.contains(child_id) {
+                    continue;
+                }
                 let child = build(
                     *child_id,
+                    child_name.clone(),
                     path.join(child_name),
-                    entries,
+                    *child_dir,
+                    *child_size,
                     children,
                     active,
                     depth + 1,
+                    first_path,
+                    seen_files,
                 );
                 bytes = bytes.saturating_add(child.size);
                 files = files.saturating_add(child.file_count);
                 if child.is_dir {
-                    dirs = dirs.saturating_add(1 + child.dir_count);
+                    dirs_count = dirs_count.saturating_add(1 + child.dir_count);
                 }
                 nodes.push(child);
             }
@@ -257,22 +290,53 @@ fn build_tree(root: &Path, recs: HashMap<u64, Rec>) -> Result<DiskNode, MftScanE
             } else {
                 name
             },
-            path,
+            path: canonical_path,
             is_dir,
             size: bytes,
             file_count: files,
-            dir_count: dirs,
+            dir_count: dirs_count,
             children: nodes,
         }
     }
-    Ok(build(
-        5,
-        root.to_path_buf(),
-        &entries,
-        &children,
-        &mut std::collections::HashSet::new(),
-        0,
-    ))
+    let root_children = children.get(&5).cloned().unwrap_or_default();
+    let mut root_nodes = Vec::new();
+    let mut total_size = 0u64;
+    let mut total_files = 0u64;
+    let mut total_dirs = 0u64;
+    let mut active = std::collections::HashSet::new();
+    let mut first_path = HashMap::new();
+    let mut seen_files = std::collections::HashSet::new();
+    active.insert(5);
+    for (id, name, is_dir, size) in root_children {
+        let node = build(
+            id,
+            name.clone(),
+            root.join(&name),
+            is_dir,
+            size,
+            &children,
+            &mut active,
+            1,
+            &mut first_path,
+            &mut seen_files,
+        );
+        total_size = total_size.saturating_add(node.size);
+        total_files = total_files.saturating_add(node.file_count);
+        if node.is_dir {
+            total_dirs = total_dirs.saturating_add(1 + node.dir_count);
+        }
+        root_nodes.push(node);
+    }
+    root_nodes.sort_by(|a, b| b.size.cmp(&a.size));
+    Ok(DiskNode {
+        name: root.to_string_lossy().into_owned(),
+        path: root.to_path_buf(),
+        is_dir: true,
+        size: total_size,
+        file_count: total_files,
+        dir_count: total_dirs,
+        children: root_nodes,
+    })
 }
 
 #[cfg(windows)]

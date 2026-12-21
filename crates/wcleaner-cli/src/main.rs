@@ -42,6 +42,8 @@ enum Commands {
         #[arg(long)]
         json: bool,
     },
+    /// 检查候选迁移路径准入级别
+    MigrationAdmission { path: std::path::PathBuf },
     /// 列出迁移事务与备份状态
     MigrationRecords {
         #[arg(long)]
@@ -210,6 +212,19 @@ fn main() -> Result<()> {
                     );
                 }
             }
+        }
+        Commands::MigrationAdmission { path } => {
+            let decision = wcleaner_core::safety::evaluate_path(&path);
+            println!(
+                "{} {} [{}]",
+                format!("{:?}", decision.level),
+                decision.reason_code,
+                decision.summary
+            );
+            println!(
+                "allowed_for_new_migration={} policy={}",
+                decision.allowed_for_new_migration, decision.policy_version
+            );
         }
         Commands::MigrationRecords { json } => {
             let records = wcleaner_core::migration::list_records();
