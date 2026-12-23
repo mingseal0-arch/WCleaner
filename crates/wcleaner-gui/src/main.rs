@@ -128,6 +128,13 @@ pub(crate) struct WCleanerApp {
     disk_capability: Option<VolumeScanCapability>,
     migration_records: Vec<wcleaner_core::migration::MigrationRecord>,
     migration_restore_id: Option<String>,
+    application_catalog_path: String,
+    application_catalog_installed:
+        Vec<wcleaner_core::application_catalog::InstalledSoftwareEvidence>,
+    application_catalog_match: Option<wcleaner_core::application_catalog::CatalogMatch>,
+    application_catalog_checked: bool,
+    disk_rules_open: bool,
+    disk_records_open: bool,
 
     // Tweaks state
     tweak_filter: TweakFilter,
@@ -233,6 +240,12 @@ impl WCleanerApp {
             disk_capability: None,
             migration_records: wcleaner_core::migration::list_records(),
             migration_restore_id: None,
+            application_catalog_path: String::new(),
+            application_catalog_installed: Vec::new(),
+            application_catalog_match: None,
+            application_catalog_checked: false,
+            disk_rules_open: false,
+            disk_records_open: false,
             tweak_filter: TweakFilter::All,
             tweak_db,
             tweak_states: HashMap::new(),
@@ -320,7 +333,7 @@ impl eframe::App for WCleanerApp {
         let pal = Palette::for_ctx(ctx);
         handle_frameless_resize(ctx);
         self.render_merged_titlebar(ctx, pal);
-        self.render_bottom_bar(ctx, pal);
+        self.render_sidebar_nav(ctx, pal);
 
         egui::CentralPanel::default()
             .frame(

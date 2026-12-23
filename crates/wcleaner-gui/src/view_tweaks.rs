@@ -9,44 +9,52 @@ impl WCleanerApp {
 
         egui::Frame::none()
             .fill(pal.bg_page)
-            .inner_margin(Margin::symmetric(16.0, 8.0))
+            .inner_margin(Margin::symmetric(16.0, 4.0))
             .show(ui, |ui| {
-                let opts = [
-                    (TweakFilter::All, s.tweaks_filter_all),
-                    (TweakFilter::Open, s.tweaks_open),
-                    (TweakFilter::Applied, s.tweaks_applied),
-                ];
-                segmented_pills(ui, pal, &mut self.tweak_filter, &opts);
-            });
-        draw_hairline(ui, pal);
+                egui::Frame::none()
+                    .fill(pal.bg_surface)
+                    .stroke(Stroke::new(1.0_f32, pal.border))
+                    .rounding(Rounding::same(10.0))
+                    .inner_margin(Margin::symmetric(12.0, 8.0))
+                    .show(ui, |ui| {
+                        ui.horizontal_wrapped(|ui| {
+                            let opts = [
+                                (TweakFilter::All, s.tweaks_filter_all),
+                                (TweakFilter::Open, s.tweaks_open),
+                                (TweakFilter::Applied, s.tweaks_applied),
+                            ];
+                            segmented_pills(ui, pal, &mut self.tweak_filter, &opts);
 
-        egui::Frame::none()
-            .fill(pal.bg_page)
-            .inner_margin(Margin::symmetric(16.0, 8.0))
-            .show(ui, |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    if compact_pill_button(
-                        ui,
-                        pal,
-                        s.tweaks_btn_apply,
-                        !self.tweak_selected.is_empty(),
-                    )
-                    .clicked()
-                        && !self.busy
-                    {
-                        self.start_tweak_action(true);
-                    }
-                    if compact_pill_button(ui, pal, s.tweaks_btn_reset, false).clicked()
-                        && !self.busy
-                    {
-                        self.start_tweak_action(false);
-                    }
-                    if compact_pill_button(ui, pal, s.tweaks_btn_explorer, false).clicked() {
-                        let _ = TweakDatabase::restart_explorer();
-                    }
-                });
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    if compact_pill_button(ui, pal, s.tweaks_btn_explorer, false)
+                                        .clicked()
+                                    {
+                                        let _ = TweakDatabase::restart_explorer();
+                                    }
+                                    if compact_pill_button(ui, pal, s.tweaks_btn_reset, false)
+                                        .clicked()
+                                        && !self.busy
+                                    {
+                                        self.start_tweak_action(false);
+                                    }
+                                    if compact_pill_button(
+                                        ui,
+                                        pal,
+                                        s.tweaks_btn_apply,
+                                        !self.tweak_selected.is_empty(),
+                                    )
+                                    .clicked()
+                                        && !self.busy
+                                    {
+                                        self.start_tweak_action(true);
+                                    }
+                                },
+                            );
+                        });
+                    });
             });
-        draw_hairline(ui, pal);
 
         self.render_search_bar(ui, pal, s.search_placeholder);
 

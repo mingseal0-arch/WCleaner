@@ -44,6 +44,15 @@ enum Commands {
     },
     /// 检查候选迁移路径准入级别
     MigrationAdmission { path: std::path::PathBuf },
+    /// 显示内置迁移兼容规则目录
+    MigrationCatalog {
+        /// 可选：评估指定源路径的匹配规则
+        #[arg(long)]
+        path: Option<std::path::PathBuf>,
+        /// 以 JSON 输出规则或匹配结果
+        #[arg(long)]
+        json: bool,
+    },
     /// 列出迁移事务与备份状态
     MigrationRecords {
         #[arg(long)]
@@ -209,6 +218,46 @@ fn main() -> Result<()> {
                             "目录遍历"
                         },
                         c.reason
+                    );
+                }
+            }
+        }
+        Commands::MigrationCatalog { path, json } => {
+            let catalog = wcleaner_core::application_catalog::load_catalog()
+                .map_err(|e| anyhow::anyhow!(e))?;
+            if let Some(path) = path {
+                let installed = wcleaner_core::application_catalog::discover_installed_software();
+                let matched = wcleaner_core::application_catalog::match_path(&path, &installed)
+                    .map_err(|e| anyhow::anyhow!(e))?;
+                if json {
+                    println!("{}", serde_json::to_string_pretty(&matched)?);
+                } else if let Some(m) = matched {
+                    println!("{} · {:?}", m.display_name, m.level);
+                    for evidence in m.evidence {
+                        println!("  - {evidence}");
+                    }
+                    for process in m.required_stopped_processes {
+                        println!("  stop first: {process}");
+                    }
+                    if let Some(guidance) = m.native_guidance {
+                        println!("Native guidance: {guidance}");
+                    }
+                    if let Some(note) = m.verification_notes {
+                        println!("Verify: {note}");
+                    }
+                } else {
+                    println!(
+                        "No verified application rule matched; keep manual risk confirmation."
+                    );
+                }
+            } else if json {
+                println!("{}", serde_json::to_string_pretty(&catalog)?);
+            } else {
+                println!("Migration catalog {}", catalog.version);
+                for rule in catalog.rules {
+                    println!(
+                        "{} · {:?} · {}",
+                        rule.application_id, rule.level, rule.display_name
                     );
                 }
             }

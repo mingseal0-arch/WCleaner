@@ -182,13 +182,27 @@ fn build_tree(root: &Path, recs: HashMap<u64, Rec>) -> Result<DiskNode, MftScanE
     type Entry = (u64, String, bool, u64);
     let mut entries: HashMap<u64, Entry> = HashMap::new();
     entries.insert(5, (5, String::new(), true, 0));
+    let mut record_link_counts = HashMap::<u64, usize>::new();
+    let mut hard_link_entries_map = HashMap::<u64, Vec<String>>::new();
     let mut grouped = HashMap::<u64, Vec<(u64, u64, String, u64)>>::new();
     for r in recs.values() {
         if r.id == 5 {
             continue;
         }
-        // Keep every valid filename, not just one. This preserves alternate
-        // hard-link directory entries and lets unique byte accounting happen later.
+        // Keep every valid non-DOS filename, skipping DOS 8.3 aliases when a
+        // Win32/POSIX name exists in the same parent directory.
+        let mut parent_has_long_name = std::collections::HashSet::<u64>::new();
+        for (parent, parent_seq, namespace, _) in &r.names {
+            let Some(parent_rec) = recs.get(parent) else {
+                continue;
+            };
+            if *parent_seq != 0 && parent_rec.seq != *parent_seq {
+                continue;
+            }
+            if *namespace != 2 {
+                parent_has_long_name.insert(*parent);
+            }
+        }
         for (parent, parent_seq, namespace, name) in &r.names {
             let Some(parent_rec) = recs.get(parent) else {
                 continue;
@@ -196,33 +210,64 @@ fn build_tree(root: &Path, recs: HashMap<u64, Rec>) -> Result<DiskNode, MftScanE
             if *parent_seq != 0 && parent_rec.seq != *parent_seq {
                 continue;
             }
-            grouped.entry(r.id).or_default().push((
-                *parent,
-                *namespace as u64,
-                name.clone(),
-                r.size,
-            ));
+            if *namespace == 2 && parent_has_long_name.contains(parent) {
+                continue;
+            }
+            let records = grouped.entry(r.id).or_default();
+            if !records
+                .iter()
+                .any(|(p, _, n, _)| *p == *parent && n.eq_ignore_ascii_case(name))
+            {
+                records.push((*parent, *namespace as u64, name.clone(), r.size));
+            }
         }
     }
     let mut children = HashMap::<u64, Vec<(u64, String, bool, u64)>>::new();
-    let mut primary_names = HashMap::<u64, String>::new();
+    fn resolve_dir_path(
+        id: u64,
+        grouped: &HashMap<u64, Vec<(u64, u64, String, u64)>>,
+        root: &Path,
+        depth: usize,
+        visited: &mut std::collections::HashSet<u64>,
+    ) -> PathBuf {
+        if id == 5 || depth > 128 || !visited.insert(id) {
+            return root.to_path_buf();
+        }
+        let Some((parent, _, name, _)) = grouped.get(&id).and_then(|v| v.first()).cloned() else {
+            return root.to_path_buf();
+        };
+        let parent_path = resolve_dir_path(parent, grouped, root, depth + 1, visited);
+        visited.remove(&id);
+        parent_path.join(name)
+    }
     let mut hardlink_ids = std::collections::HashSet::<u64>::new();
-    for (id, mut names) in grouped {
+    for (id, names_ref) in &grouped {
+        let mut names = names_ref.clone();
         names.sort_by_key(|(parent, ns, name, _)| (*parent, *ns == 2, name.to_lowercase()));
-        if names.len() > 1 {
-            hardlink_ids.insert(id);
+        let rec = &recs[id];
+        let is_multi_link = !rec.dir && (names.len() > 1 || rec.links > 1);
+        if is_multi_link {
+            hardlink_ids.insert(*id);
+            record_link_counts.insert(*id, (rec.links as usize).max(names.len()).max(2));
+            let link_paths: Vec<String> = names
+                .iter()
+                .map(|(parent, _, name, _)| {
+                    let mut visited = std::collections::HashSet::new();
+                    let parent_path = resolve_dir_path(*parent, &grouped, root, 0, &mut visited);
+                    parent_path.join(name).to_string_lossy().into_owned()
+                })
+                .collect();
+            hard_link_entries_map.insert(*id, link_paths);
         }
         if let Some((parent, _, primary, size)) = names.first().cloned() {
-            let rec = &recs[&id];
-            primary_names.insert(id, primary.clone());
-            entries.insert(id, (parent, primary.clone(), rec.dir, size));
+            entries.insert(*id, (parent, primary.clone(), rec.dir, size));
             // Emit every actual hard-link name under its parent; byte accounting
             // later de-duplicates by record ID so no link is hidden in the tree.
             for (p, _, name, _) in names {
                 children
                     .entry(p)
                     .or_default()
-                    .push((id, name, rec.dir, size));
+                    .push((*id, name, rec.dir, size));
             }
         }
     }
@@ -238,13 +283,15 @@ fn build_tree(root: &Path, recs: HashMap<u64, Rec>) -> Result<DiskNode, MftScanE
         depth: usize,
         first_path: &mut HashMap<u64, PathBuf>,
         seen_files: &mut std::collections::HashSet<u64>,
+        hardlink_ids: &std::collections::HashSet<u64>,
+        record_link_counts: &HashMap<u64, usize>,
+        hard_link_entries: &HashMap<u64, Vec<String>>,
     ) -> DiskNode {
-        let canonical_path = if id == 5 {
-            path.clone()
-        } else {
-            first_path.entry(id).or_insert_with(|| path.clone()).clone()
-        };
+        let _ = first_path;
         let duplicate_link = !is_dir && !seen_files.insert(id);
+        let is_hardlink = !is_dir
+            && (hardlink_ids.contains(&id)
+                || record_link_counts.get(&id).copied().unwrap_or(1) > 1);
         let mut nodes = Vec::new();
         let mut bytes = if duplicate_link {
             0
@@ -273,6 +320,9 @@ fn build_tree(root: &Path, recs: HashMap<u64, Rec>) -> Result<DiskNode, MftScanE
                     depth + 1,
                     first_path,
                     seen_files,
+                    hardlink_ids,
+                    record_link_counts,
+                    hard_link_entries,
                 );
                 bytes = bytes.saturating_add(child.size);
                 files = files.saturating_add(child.file_count);
@@ -284,18 +334,31 @@ fn build_tree(root: &Path, recs: HashMap<u64, Rec>) -> Result<DiskNode, MftScanE
             active.remove(&id);
         }
         nodes.sort_by(|a, b| b.size.cmp(&a.size));
+        let hard_link_count = if is_hardlink {
+            record_link_counts
+                .get(&id)
+                .copied()
+                .unwrap_or(2)
+                .max(2)
+                .min(u16::MAX as usize) as u16
+        } else {
+            1
+        };
         DiskNode {
-            name: if id == 5 {
-                path.to_string_lossy().into_owned()
-            } else {
-                name
-            },
-            path: canonical_path,
+            name,
+            path,
             is_dir,
             size: bytes,
             file_count: files,
             dir_count: dirs_count,
             children: nodes,
+            hard_link_count,
+            is_hard_link_secondary: duplicate_link,
+            hard_link_entries: if is_hardlink {
+                hard_link_entries.get(&id).cloned().unwrap_or_default()
+            } else {
+                Vec::new()
+            },
         }
     }
     let root_children = children.get(&5).cloned().unwrap_or_default();
@@ -319,6 +382,9 @@ fn build_tree(root: &Path, recs: HashMap<u64, Rec>) -> Result<DiskNode, MftScanE
             1,
             &mut first_path,
             &mut seen_files,
+            &hardlink_ids,
+            &record_link_counts,
+            &hard_link_entries_map,
         );
         total_size = total_size.saturating_add(node.size);
         total_files = total_files.saturating_add(node.file_count);
@@ -336,6 +402,9 @@ fn build_tree(root: &Path, recs: HashMap<u64, Rec>) -> Result<DiskNode, MftScanE
         file_count: total_files,
         dir_count: total_dirs,
         children: root_nodes,
+        hard_link_count: 1,
+        is_hard_link_secondary: false,
+        hard_link_entries: Vec::new(),
     })
 }
 
@@ -345,7 +414,7 @@ fn scan_windows(
     cancel: &AtomicBool,
     progress: Option<&(dyn Fn(u64, Option<u64>) + Send + Sync)>,
 ) -> Result<DiskNode, MftScanError> {
-    use std::{ffi::c_void, os::windows::ffi::OsStrExt, ptr};
+    use std::{os::windows::ffi::OsStrExt, ptr};
     let root = normalize_volume_root(path)
         .ok_or_else(|| MftScanError::Unsupported("请指定盘符根路径".into()))?;
     if query_filesystem(&root).as_deref() != Some("NTFS") {
@@ -587,10 +656,10 @@ unsafe extern "system" {
         n: *const u16,
         a: u32,
         s: u32,
-        sa: *mut std::ffi::c_void,
+        sa: *const std::ffi::c_void,
         c: u32,
         f: u32,
-        t: *mut std::ffi::c_void,
+        t: *const std::ffi::c_void,
     ) -> *mut std::ffi::c_void;
     fn CloseHandle(h: *mut std::ffi::c_void) -> i32;
     fn GetLastError() -> u32;
@@ -679,6 +748,100 @@ mod tests {
             scan_volume(Path::new("C:\\"), &c, None).unwrap_err(),
             MftScanError::Cancelled
         )
+    }
+    #[test]
+    fn mft_tree_preserves_nested_same_name_dirs_and_counts_hardlinks_once() {
+        let mut recs = HashMap::new();
+        recs.insert(
+            5,
+            Rec {
+                id: 5,
+                seq: 1,
+                dir: true,
+                names: vec![],
+                size: 0,
+                links: 1,
+            },
+        );
+        recs.insert(
+            6,
+            Rec {
+                id: 6,
+                seq: 2,
+                dir: true,
+                names: vec![(5, 1, 1, "left".into())],
+                size: 0,
+                links: 1,
+            },
+        );
+        recs.insert(
+            7,
+            Rec {
+                id: 7,
+                seq: 3,
+                dir: true,
+                names: vec![(5, 1, 1, "right".into())],
+                size: 0,
+                links: 1,
+            },
+        );
+        recs.insert(
+            8,
+            Rec {
+                id: 8,
+                seq: 4,
+                dir: true,
+                names: vec![(6, 2, 1, "same".into())],
+                size: 0,
+                links: 1,
+            },
+        );
+        recs.insert(
+            9,
+            Rec {
+                id: 9,
+                seq: 5,
+                dir: true,
+                names: vec![(7, 3, 1, "same".into())],
+                size: 0,
+                links: 1,
+            },
+        );
+        recs.insert(
+            10,
+            Rec {
+                id: 10,
+                seq: 6,
+                dir: false,
+                names: vec![(8, 4, 1, "one.bin".into()), (9, 5, 1, "two.bin".into())],
+                size: 4096,
+                links: 2,
+            },
+        );
+        let tree = build_tree(Path::new("C:\\"), recs).unwrap();
+        assert_eq!(tree.file_count, 1);
+        assert_eq!(tree.size, 4096);
+        let left = tree.children.iter().find(|n| n.name == "left").unwrap();
+        let right = tree.children.iter().find(|n| n.name == "right").unwrap();
+        assert_eq!(left.path, PathBuf::from("C:\\left"));
+        assert_eq!(right.path, PathBuf::from("C:\\right"));
+        assert_eq!(left.children[0].path, PathBuf::from("C:\\left\\same"));
+        assert_eq!(right.children[0].path, PathBuf::from("C:\\right\\same"));
+        assert_eq!(
+            left.children[0].children[0].size + right.children[0].children[0].size,
+            4096
+        );
+        assert_eq!(left.children[0].children[0].hard_link_count, 2);
+        assert_eq!(right.children[0].children[0].hard_link_count, 2);
+        assert_eq!(left.children[0].children[0].hard_link_entries.len(), 2);
+        assert_eq!(
+            left.children[0].children[0].hard_link_entries,
+            vec!["C:\\left\\same\\one.bin", "C:\\right\\same\\two.bin"]
+        );
+        assert_ne!(
+            left.children[0].children[0].is_hard_link_secondary,
+            right.children[0].children[0].is_hard_link_secondary
+        );
     }
     #[test]
     fn capability_is_truthful() {

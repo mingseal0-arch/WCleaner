@@ -862,7 +862,19 @@ impl WCleanerApp {
 
         std::thread::spawn(move || {
             let node = if wcleaner_core::mft_scan::probe_volume(&capability_path).supports_raw_mft {
-                match wcleaner_core::mft_scan::scan_volume(&capability_path, &cancel, None) {
+                let pf_mft = pf.clone();
+                let pb_mft = pb.clone();
+                let progress_cb = move |records: u64, bytes: Option<u64>| {
+                    pf_mft.store(records, Ordering::Relaxed);
+                    if let Some(b) = bytes {
+                        pb_mft.store(b, Ordering::Relaxed);
+                    }
+                };
+                match wcleaner_core::mft_scan::scan_volume(
+                    &capability_path,
+                    &cancel,
+                    Some(&progress_cb),
+                ) {
                     Ok(node) => Some(node),
                     Err(err) => {
                         eprintln!("MFT 扫描回退到目录遍历：{err}");

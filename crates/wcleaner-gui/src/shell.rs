@@ -8,11 +8,17 @@ impl WCleanerApp {
         let s = strings(lang);
         let is_maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
 
+        let sidebar_bg = if pal.dark {
+            Color32::from_rgb(20, 24, 33)
+        } else {
+            Color32::from_rgb(243, 246, 251)
+        };
+
         egui::TopBottomPanel::top("merged_titlebar")
             .exact_height(46.0)
             .frame(
                 egui::Frame::none()
-                    .fill(pal.bg_page)
+                    .fill(sidebar_bg)
                     .rounding(Rounding {
                         nw: 12.0,
                         ne: 12.0,
@@ -20,18 +26,34 @@ impl WCleanerApp {
                         se: 0.0,
                     })
                     .stroke(Stroke::new(1.0_f32, pal.border_light))
-                    .inner_margin(Margin::symmetric(12.0, 8.0)),
+                    .inner_margin(Margin::symmetric(14.0, 8.0)),
             )
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
                     // Left: circular W badge + single WCleaner name
                     draw_brand_badge(ui, pal);
-                    ui.add_space(4.0);
+                    ui.add_space(6.0);
                     ui.label(
                         egui::RichText::new("WCleaner")
-                            .size(15.0)
+                            .size(14.5)
                             .strong()
                             .color(pal.text_primary),
+                    );
+                    let section_label = match self.tab {
+                        ActiveTab::Cleaner => s.nav_clean,
+                        ActiveTab::Duplicates => s.nav_dups,
+                        ActiveTab::Uninstall => s.nav_uninstall,
+                        ActiveTab::Disk => s.nav_disk,
+                        ActiveTab::Registry => s.nav_registry,
+                        ActiveTab::Tweaks => s.nav_tweaks,
+                        ActiveTab::Custom => s.nav_custom,
+                        ActiveTab::Settings => s.nav_settings,
+                    };
+                    ui.label(egui::RichText::new("/").size(13.0).color(pal.text_muted));
+                    ui.label(
+                        egui::RichText::new(section_label)
+                            .size(13.0)
+                            .color(pal.text_secondary),
                     );
 
                     // Right: utility icons + window controls (— □ ×)
@@ -66,43 +88,6 @@ impl WCleanerApp {
                             ],
                             Stroke::new(1.0_f32, pal.border),
                         );
-
-                        if icon_button(
-                            ui,
-                            pal,
-                            VecIcon::Gear,
-                            self.tab == ActiveTab::Settings,
-                            false,
-                            s.nav_settings,
-                        )
-                        .clicked()
-                        {
-                            self.toast = None;
-                            self.tab = if self.tab == ActiveTab::Settings {
-                                self.last_main_tab
-                            } else {
-                                ActiveTab::Settings
-                            };
-                        }
-
-                        if icon_button(
-                            ui,
-                            pal,
-                            VecIcon::FileDoc,
-                            self.tab == ActiveTab::Custom,
-                            false,
-                            s.nav_custom,
-                        )
-                        .clicked()
-                        {
-                            self.toast = None;
-                            self.tab = if self.tab == ActiveTab::Custom {
-                                self.last_main_tab
-                            } else {
-                                self.custom_files = list_custom_files();
-                                ActiveTab::Custom
-                            };
-                        }
 
                         let (theme_icon, theme_tip, next_mode) = if pal.dark {
                             (VecIcon::Sun, s.theme_light, ThemeMode::Light)
@@ -449,143 +434,176 @@ impl WCleanerApp {
         };
 
         egui::Frame::none()
-            .fill(pal.bg_surface)
-            .stroke(Stroke::new(1.0_f32, pal.border_light))
-            .rounding(Rounding::same(8.0))
-            .inner_margin(Margin::symmetric(16.0, 12.0))
+            .fill(pal.bg_page)
+            .inner_margin(Margin::symmetric(16.0, 10.0))
             .show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.vertical(|ui| {
-                        ui.horizontal(|ui| {
-                            let dot_col = if self.busy { pal.accent } else { pal.green };
-                            let (dot_rect, _) =
-                                ui.allocate_exact_size(Vec2::splat(9.0), Sense::hover());
-                            ui.painter().circle_filled(dot_rect.center(), 4.2, dot_col);
-                            ui.label(
-                                egui::RichText::new(&headline)
-                                    .size(18.0)
-                                    .strong()
-                                    .color(pal.text_primary),
-                            );
-                        });
-                        ui.add_space(2.0);
-                        ui.horizontal(|ui| {
-                            ui.label(
-                                egui::RichText::new(&sub_left)
-                                    .size(12.5)
-                                    .color(pal.green)
-                                    .strong(),
-                            );
-                            if !sub_right.is_empty() {
-                                ui.label(egui::RichText::new("·").color(pal.text_muted));
-                                ui.label(
-                                    egui::RichText::new(&sub_right)
-                                        .size(12.5)
-                                        .color(pal.text_secondary),
-                                );
-                            }
-                        });
-
-                        let total = self.progress_total.load(Ordering::Relaxed);
-                        if self.busy && total > 0 {
-                            let done = self.progress_done.load(Ordering::Relaxed).min(total);
-                            ui.add_space(3.0);
-                            ui.add(
-                                egui::ProgressBar::new(done as f32 / total as f32)
-                                    .desired_width(240.0)
-                                    .desired_height(10.0)
-                                    .text(
-                                        egui::RichText::new(format!("{done} / {total}")).size(10.5),
-                                    ),
-                            );
-                        }
-                    });
-
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if self.busy {
-                            if action_pill_button(
-                                ui,
-                                pal,
-                                Some((VecIcon::Ban, pal.red)),
-                                &cta_label,
-                                false,
-                                true,
-                                true,
-                            )
-                            .clicked()
-                            {
-                                self.cancel_current_task();
-                            }
-                        } else if primary_cta_button(ui, pal, cta_icon, &cta_label, true).clicked()
-                        {
-                            match cta_action {
-                                1 => self.start_clean(),
-                                2 => self.start_scan(),
-                                3 => self.start_scan_duplicates(),
-                                4 => self.start_scan_ai_cache(),
-                                5 => self.start_check_tweaks(false),
-                                6 => self.start_scan_registry(),
-                                7 => self.request_clean_registry(),
-                                8 => self.start_analyze_disk(),
-                                10 => {
-                                    let paths: Vec<PathBuf> =
-                                        self.dup_selected.iter().cloned().collect();
-                                    let bytes: u64 = self
-                                        .dup_groups
-                                        .iter()
-                                        .flat_map(|g| g.files.iter())
-                                        .filter(|f| self.dup_selected.contains(&f.path))
-                                        .map(|f| f.size)
-                                        .sum();
-                                    self.confirm_modal =
-                                        Some(ConfirmAction::DeleteDuplicates(paths, bytes));
-                                }
-                                11 => {
-                                    let items: Vec<AiCacheItem> = self
-                                        .ai_items
-                                        .iter()
-                                        .filter(|i| self.ai_selected.contains(&i.id))
-                                        .cloned()
-                                        .collect();
-                                    let bytes: u64 = items.iter().map(|i| i.size).sum();
-                                    self.confirm_modal =
-                                        Some(ConfirmAction::DeleteAiCache(items, bytes));
-                                }
-                                12 => {
-                                    let apps: Vec<InstalledApp> = self
-                                        .uninstall_apps
-                                        .iter()
-                                        .filter(|a| self.uninstall_selected.contains(&a.id))
-                                        .cloned()
-                                        .collect();
-                                    self.confirm_modal = Some(ConfirmAction::Uninstall(apps));
-                                }
-                                _ => {}
-                            }
-                        }
-                    });
-                });
-            });
-        draw_hairline(ui, pal);
-    }
-
-    pub(crate) fn render_bottom_bar(&mut self, ctx: &egui::Context, pal: Palette) {
-        let s = strings(self.settings.language);
-        egui::TopBottomPanel::bottom("bottom_nav")
-            .frame(
                 egui::Frame::none()
                     .fill(pal.bg_surface)
+                    .stroke(Stroke::new(1.0_f32, pal.border))
+                    .rounding(Rounding::same(12.0))
+                    .inner_margin(Margin::symmetric(18.0, 14.0))
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.vertical(|ui| {
+                                ui.horizontal(|ui| {
+                                    let dot_col = if self.busy { pal.accent } else { pal.green };
+                                    let (dot_rect, _) =
+                                        ui.allocate_exact_size(Vec2::splat(9.0), Sense::hover());
+                                    ui.painter().circle_filled(dot_rect.center(), 4.2, dot_col);
+                                    ui.label(
+                                        egui::RichText::new(&headline)
+                                            .size(19.5)
+                                            .strong()
+                                            .color(pal.text_primary),
+                                    );
+                                });
+                                ui.add_space(3.0);
+                                ui.horizontal(|ui| {
+                                    ui.label(
+                                        egui::RichText::new(&sub_left)
+                                            .size(12.4)
+                                            .color(pal.green)
+                                            .strong(),
+                                    );
+                                    if !sub_right.is_empty() {
+                                        ui.label(egui::RichText::new("·").color(pal.text_muted));
+                                        ui.label(
+                                            egui::RichText::new(&sub_right)
+                                                .size(12.4)
+                                                .color(pal.text_secondary),
+                                        );
+                                    }
+                                });
+
+                                let total = self.progress_total.load(Ordering::Relaxed);
+                                if self.busy && total > 0 {
+                                    let done =
+                                        self.progress_done.load(Ordering::Relaxed).min(total);
+                                    ui.add_space(4.0);
+                                    ui.add(
+                                        egui::ProgressBar::new(done as f32 / total as f32)
+                                            .desired_width(240.0)
+                                            .desired_height(8.0)
+                                            .rounding(Rounding::same(4.0))
+                                            .text(
+                                                egui::RichText::new(format!("{done} / {total}"))
+                                                    .size(10.5),
+                                            ),
+                                    );
+                                }
+                            });
+
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    if self.busy {
+                                        if action_pill_button(
+                                            ui,
+                                            pal,
+                                            Some((VecIcon::Ban, pal.red)),
+                                            &cta_label,
+                                            false,
+                                            true,
+                                            true,
+                                        )
+                                        .clicked()
+                                        {
+                                            self.cancel_current_task();
+                                        }
+                                    } else if primary_cta_button(
+                                        ui,
+                                        pal,
+                                        cta_icon,
+                                        &cta_label,
+                                        true,
+                                    )
+                                    .clicked()
+                                    {
+                                        match cta_action {
+                                            1 => self.start_clean(),
+                                            2 => self.start_scan(),
+                                            3 => self.start_scan_duplicates(),
+                                            4 => self.start_scan_ai_cache(),
+                                            5 => self.start_check_tweaks(false),
+                                            6 => self.start_scan_registry(),
+                                            7 => self.request_clean_registry(),
+                                            8 => self.start_analyze_disk(),
+                                            10 => {
+                                                let paths: Vec<PathBuf> =
+                                                    self.dup_selected.iter().cloned().collect();
+                                                let bytes: u64 = self
+                                                    .dup_groups
+                                                    .iter()
+                                                    .flat_map(|g| g.files.iter())
+                                                    .filter(|f| {
+                                                        self.dup_selected.contains(&f.path)
+                                                    })
+                                                    .map(|f| f.size)
+                                                    .sum();
+                                                self.confirm_modal = Some(
+                                                    ConfirmAction::DeleteDuplicates(paths, bytes),
+                                                );
+                                            }
+                                            11 => {
+                                                let items: Vec<AiCacheItem> = self
+                                                    .ai_items
+                                                    .iter()
+                                                    .filter(|i| self.ai_selected.contains(&i.id))
+                                                    .cloned()
+                                                    .collect();
+                                                let bytes: u64 =
+                                                    items.iter().map(|i| i.size).sum();
+                                                self.confirm_modal = Some(
+                                                    ConfirmAction::DeleteAiCache(items, bytes),
+                                                );
+                                            }
+                                            12 => {
+                                                let apps: Vec<InstalledApp> = self
+                                                    .uninstall_apps
+                                                    .iter()
+                                                    .filter(|a| {
+                                                        self.uninstall_selected.contains(&a.id)
+                                                    })
+                                                    .cloned()
+                                                    .collect();
+                                                self.confirm_modal =
+                                                    Some(ConfirmAction::Uninstall(apps));
+                                            }
+                                            _ => {}
+                                        }
+                                    }
+                                },
+                            );
+                        });
+                    });
+            });
+    }
+
+    pub(crate) fn render_sidebar_nav(&mut self, ctx: &egui::Context, pal: Palette) {
+        let s = strings(self.settings.language);
+        let sidebar_bg = if pal.dark {
+            Color32::from_rgb(20, 24, 33)
+        } else {
+            Color32::from_rgb(243, 246, 251)
+        };
+
+        egui::SidePanel::left("sidebar_nav")
+            .exact_width(176.0)
+            .resizable(false)
+            .frame(
+                egui::Frame::none()
+                    .fill(sidebar_bg)
                     .rounding(Rounding {
                         nw: 0.0,
                         ne: 0.0,
                         sw: 12.0,
-                        se: 12.0,
+                        se: 0.0,
                     })
                     .stroke(Stroke::new(1.0_f32, pal.border_light))
-                    .inner_margin(Margin::symmetric(12.0, 8.0)),
+                    .inner_margin(Margin::symmetric(10.0, 12.0)),
             )
             .show(ctx, |ui| {
-                let tabs = [
+                let primary_tabs = [
                     (ActiveTab::Cleaner, VecIcon::Shield, s.nav_clean),
                     (ActiveTab::Duplicates, VecIcon::Layers, s.nav_dups),
                     (ActiveTab::Uninstall, VecIcon::AppRemove, s.nav_uninstall),
@@ -594,124 +612,196 @@ impl WCleanerApp {
                     (ActiveTab::Tweaks, VecIcon::Wrench, s.nav_tweaks),
                 ];
 
-                let full_w = ui.available_width();
-                let seg_w = (full_w / tabs.len() as f32).max(60.0);
+                ui.spacing_mut().item_spacing.y = 4.0;
 
-                egui::Frame::none()
-                    .fill(pal.bg_page)
-                    .stroke(Stroke::new(1.0_f32, pal.border))
-                    .rounding(Rounding::same(8.0))
-                    .inner_margin(Margin::same(0.0))
-                    .show(ui, |ui| {
-                        ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing.x = 0.0;
-                            for (idx, &(t, icon, label)) in tabs.iter().enumerate() {
-                                let active = self.tab == t;
-                                let col = if active { pal.accent } else { pal.text_primary };
-                                let galley = ui.painter().layout_no_wrap(
-                                    label.to_string(),
-                                    egui::FontId::proportional(12.6),
-                                    col,
-                                );
-                                let (rect, resp) =
-                                    ui.allocate_exact_size(Vec2::new(seg_w, 34.0), Sense::click());
+                for (t, icon, label) in primary_tabs {
+                    if self.render_nav_item(ui, pal, t, icon, label) {
+                        if self.tab != t {
+                            self.toast = None;
+                            self.search_query.clear();
+                        }
+                        self.tab = t;
+                        self.last_main_tab = t;
+                        if t == ActiveTab::Tweaks && self.tweak_states.is_empty() && !self.busy {
+                            self.start_check_tweaks(false);
+                        }
+                        if t == ActiveTab::Uninstall && !self.uninstall_loaded && !self.busy {
+                            self.load_installed_apps();
+                        }
+                    }
+                }
 
-                                let rounding = if idx == 0 {
-                                    Rounding {
-                                        nw: 8.0,
-                                        sw: 8.0,
-                                        ne: 0.0,
-                                        se: 0.0,
-                                    }
-                                } else if idx + 1 == tabs.len() {
-                                    Rounding {
-                                        nw: 0.0,
-                                        sw: 0.0,
-                                        ne: 8.0,
-                                        se: 8.0,
-                                    }
-                                } else {
-                                    Rounding::ZERO
-                                };
-
-                                if active {
-                                    ui.painter().rect_filled(rect, rounding, pal.accent_soft);
-                                } else if resp.hovered() {
-                                    ui.painter().rect_filled(rect, rounding, pal.bg_subtle);
-                                }
-
-                                if idx > 0 {
-                                    ui.painter().line_segment(
-                                        [
-                                            Pos2::new(rect.left(), rect.top() + 6.0),
-                                            Pos2::new(rect.left(), rect.bottom() - 6.0),
-                                        ],
-                                        Stroke::new(1.0_f32, pal.border),
-                                    );
-                                }
-
-                                let content_w = 13.0 + 4.0 + galley.size().x;
-                                let start_x = rect.center().x - content_w * 0.5;
-                                let ic_rect = Rect::from_center_size(
-                                    Pos2::new(start_x + 6.5, rect.center().y),
-                                    Vec2::splat(12.5),
-                                );
-                                draw_vec_icon(ui.painter(), ic_rect, icon, col);
-                                ui.painter().galley(
-                                    Pos2::new(
-                                        start_x + 17.0,
-                                        rect.center().y - galley.size().y * 0.5,
-                                    ),
-                                    galley,
-                                    col,
-                                );
-
-                                if resp.clicked() {
-                                    if self.tab != t {
-                                        self.toast = None;
-                                        self.search_query.clear();
-                                    }
-                                    self.tab = t;
-                                    self.last_main_tab = t;
-                                    if t == ActiveTab::Tweaks
-                                        && self.tweak_states.is_empty()
-                                        && !self.busy
-                                    {
-                                        self.start_check_tweaks(false);
-                                    }
-                                    if t == ActiveTab::Uninstall
-                                        && !self.uninstall_loaded
-                                        && !self.busy
-                                    {
-                                        self.load_installed_apps();
-                                    }
-                                }
-                            }
-                        });
-                    });
+                ui.with_layout(egui::Layout::bottom_up(egui::Align::LEFT), |ui| {
+                    ui.spacing_mut().item_spacing.y = 4.0;
+                    if self.render_nav_item(
+                        ui,
+                        pal,
+                        ActiveTab::Settings,
+                        VecIcon::Gear,
+                        s.nav_settings,
+                    ) {
+                        self.toast = None;
+                        self.tab = if self.tab == ActiveTab::Settings {
+                            self.last_main_tab
+                        } else {
+                            ActiveTab::Settings
+                        };
+                    }
+                    if self.render_nav_item(
+                        ui,
+                        pal,
+                        ActiveTab::Custom,
+                        VecIcon::FileDoc,
+                        s.nav_custom,
+                    ) {
+                        self.toast = None;
+                        self.tab = if self.tab == ActiveTab::Custom {
+                            self.last_main_tab
+                        } else {
+                            self.custom_files = list_custom_files();
+                            ActiveTab::Custom
+                        };
+                    }
+                    ui.add_space(4.0);
+                    draw_hairline(ui, pal);
+                    ui.add_space(4.0);
+                });
             });
+    }
+
+    fn render_nav_item(
+        &self,
+        ui: &mut egui::Ui,
+        pal: Palette,
+        tab: ActiveTab,
+        icon: VecIcon,
+        label: &str,
+    ) -> bool {
+        let active = self.tab == tab;
+        let w = ui.available_width();
+        let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, 36.0), Sense::click());
+
+        let bg = if active {
+            if pal.dark {
+                pal.accent_soft
+            } else {
+                Color32::WHITE
+            }
+        } else if resp.hovered() {
+            if pal.dark {
+                Color32::from_rgb(28, 33, 44)
+            } else {
+                Color32::from_rgb(233, 238, 246)
+            }
+        } else {
+            Color32::TRANSPARENT
+        };
+
+        if bg != Color32::TRANSPARENT {
+            ui.painter().rect_filled(rect, Rounding::same(8.0), bg);
+        }
+        if active && !pal.dark {
+            ui.painter().rect_stroke(
+                rect,
+                Rounding::same(8.0),
+                Stroke::new(1.0_f32, pal.border),
+            );
+        }
+
+        // Fluent left accent pill indicator
+        if active {
+            let pill = Rect::from_min_size(
+                Pos2::new(rect.left() + 2.0, rect.center().y - 9.0),
+                Vec2::new(3.2, 18.0),
+            );
+            ui.painter()
+                .rect_filled(pill, Rounding::same(2.0), pal.accent);
+        }
+
+        let col = if active {
+            pal.accent
+        } else if resp.hovered() {
+            pal.text_primary
+        } else {
+            pal.text_secondary
+        };
+
+        let ic_rect = Rect::from_center_size(
+            Pos2::new(rect.left() + 22.0, rect.center().y),
+            Vec2::splat(14.5),
+        );
+        draw_vec_icon(ui.painter(), ic_rect, icon, col);
+
+        let galley = ui.painter().layout_no_wrap(
+            label.to_string(),
+            egui::FontId::proportional(13.0),
+            if active {
+                pal.text_primary
+            } else {
+                col
+            },
+        );
+        ui.painter().galley(
+            Pos2::new(rect.left() + 38.0, rect.center().y - galley.size().y * 0.5),
+            galley,
+            if active {
+                pal.text_primary
+            } else {
+                col
+            },
+        );
+
+        resp.clicked()
     }
 
     pub(crate) fn render_search_bar(&mut self, ui: &mut egui::Ui, pal: Palette, placeholder: &str) {
         egui::Frame::none()
             .fill(pal.bg_page)
-            .inner_margin(Margin::symmetric(14.0, 6.0))
+            .inner_margin(Margin::symmetric(16.0, 6.0))
             .show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    let (ic_rect, _) = ui.allocate_exact_size(Vec2::splat(18.0), Sense::hover());
-                    draw_vec_icon(
-                        ui.painter(),
-                        ic_rect.shrink(2.0),
-                        VecIcon::Search,
-                        pal.text_muted,
-                    );
-                    ui.add(
-                        egui::TextEdit::singleline(&mut self.search_query)
-                            .desired_width(ui.available_width())
-                            .margin(Vec2::new(10.0, 6.0))
-                            .hint_text(placeholder),
-                    );
-                });
+                egui::Frame::none()
+                    .fill(pal.bg_surface)
+                    .stroke(Stroke::new(1.0_f32, pal.border))
+                    .rounding(Rounding::same(8.0))
+                    .inner_margin(Margin::symmetric(10.0, 2.0))
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            let (ic_rect, _) =
+                                ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
+                            draw_vec_icon(
+                                ui.painter(),
+                                ic_rect.shrink(1.0),
+                                VecIcon::Search,
+                                pal.text_muted,
+                            );
+                            let clear_w = if self.search_query.is_empty() {
+                                0.0
+                            } else {
+                                28.0
+                            };
+                            ui.add(
+                                egui::TextEdit::singleline(&mut self.search_query)
+                                    .frame(false)
+                                    .desired_width((ui.available_width() - clear_w).max(80.0))
+                                    .margin(Vec2::new(4.0, 6.0))
+                                    .hint_text(placeholder),
+                            );
+                            if !self.search_query.is_empty()
+                                && ui
+                                    .add(
+                                        egui::Button::new(
+                                            egui::RichText::new("×")
+                                                .size(14.0)
+                                                .color(pal.text_muted),
+                                        )
+                                        .frame(false),
+                                    )
+                                    .clicked()
+                            {
+                                self.search_query.clear();
+                            }
+                        });
+                    });
             });
     }
 }

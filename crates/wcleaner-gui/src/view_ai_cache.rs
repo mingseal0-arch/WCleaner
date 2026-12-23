@@ -9,8 +9,14 @@ impl WCleanerApp {
 
         egui::Frame::none()
             .fill(pal.bg_page)
-            .inner_margin(Margin::symmetric(16.0, 8.0))
+            .inner_margin(Margin::symmetric(16.0, 4.0))
             .show(ui, |ui| {
+                egui::Frame::none()
+                    .fill(pal.bg_surface)
+                    .stroke(Stroke::new(1.0_f32, pal.border))
+                    .rounding(Rounding::same(10.0))
+                    .inner_margin(Margin::symmetric(12.0, 8.0))
+                    .show(ui, |ui| {
                 ui.horizontal_wrapped(|ui| {
                     if compact_pill_button(ui, pal, s.ai_add_project, false).clicked() {
                         self.pick_folder_sync(FolderPickTarget::AiProject);
@@ -68,8 +74,8 @@ impl WCleanerApp {
                         self.ai_project_roots.remove(i);
                     }
                 }
+                    });
             });
-        draw_hairline(ui, pal);
 
         self.render_search_bar(ui, pal, s.search_placeholder);
 

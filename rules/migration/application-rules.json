@@ -1,0 +1,96 @@
+{
+  "version": "2026.11.22-rules-v1",
+  "rules": [
+    {
+      "applicationId": "novastudio",
+      "displayName": "NovaStudio（智玲同学）",
+      "level": "VerifiedEligible",
+      "installDetectionNames": ["NovaStudio", "智玲同学"],
+      "publisherHints": ["Nova", "LingLong", "XingHe", "玲珑"],
+      "relativeAllowedDataPaths": ["comfyui/models", "comfyui/output", "comfyui/input", "models", "output", "outputs", "knowledge", "database", "db", "workspace"],
+      "relativeForbiddenSubpaths": ["bin", "runtime", "python", "python_embeded", "venv", ".venv", "resources", "locales"],
+      "pathContainsMarkers": ["NovaStudio"],
+      "requiredStoppedProcessNames": ["NovaStudio", "ComfyUI"],
+      "nativeGuidance": null,
+      "verificationNotes": "迁移后启动 NovaStudio 验证模型加载、生成和写入后再处理备份。"
+    },
+    {
+      "applicationId": "novamax",
+      "displayName": "NovaMax",
+      "level": "VerifiedEligible",
+      "installDetectionNames": ["NovaMax"],
+      "publisherHints": ["Nova", "LingLong", "XingHe", "玲珑"],
+      "relativeAllowedDataPaths": ["models", "output", "outputs", "knowledge", "database", "db", "workspace", "comfyui/models", "comfyui/output"],
+      "relativeForbiddenSubpaths": ["bin", "runtime", "python", "python_embeded", "venv", ".venv", "resources"],
+      "pathContainsMarkers": ["NovaMax"],
+      "requiredStoppedProcessNames": ["NovaMax"],
+      "nativeGuidance": null,
+      "verificationNotes": "启动 NovaMax 验证模型、知识库和数据写入。"
+    },
+    {
+      "applicationId": "comfyui",
+      "displayName": "ComfyUI",
+      "level": "VerifiedEligible",
+      "installDetectionNames": ["ComfyUI"],
+      "publisherHints": ["Comfy", "ComfyUI"],
+      "relativeAllowedDataPaths": ["models", "output", "input"],
+      "relativeForbiddenSubpaths": ["python_embeded", "venv", ".venv", "comfy"],
+      "pathContainsMarkers": ["ComfyUI"],
+      "requiredStoppedProcessNames": ["ComfyUI"],
+      "nativeGuidance": null,
+      "verificationNotes": "迁移后验证 Checkpoint/LoRA 读取与出图保存。"
+    },
+    {
+      "applicationId": "steam-library",
+      "displayName": "Steam 游戏库",
+      "level": "VerifiedEligible",
+      "installDetectionNames": ["Steam"],
+      "publisherHints": ["Valve"],
+      "relativeAllowedDataPaths": ["steamapps/common", "steamapps/workshop"],
+      "relativeForbiddenSubpaths": ["bin", "package", "config", "userdata"],
+      "pathContainsMarkers": ["SteamLibrary", "Steam"],
+      "requiredStoppedProcessNames": ["steam", "steamwebhelper"],
+      "nativeGuidance": null,
+      "verificationNotes": "退出 Steam 后迁移；启动后验证游戏文件与启动。"
+    },
+    {
+      "applicationId": "blender",
+      "displayName": "Blender",
+      "level": "VerifiedEligible",
+      "installDetectionNames": ["Blender"],
+      "publisherHints": ["Blender Foundation"],
+      "relativeAllowedDataPaths": ["assets", "render_outputs", "projects"],
+      "relativeForbiddenSubpaths": ["python", "lib", "scripts"],
+      "pathContainsMarkers": ["Blender"],
+      "requiredStoppedProcessNames": ["blender"],
+      "nativeGuidance": null,
+      "verificationNotes": "打开 Blender 验证素材、材质和项目引用。"
+    },
+    {
+      "applicationId": "docker-desktop-wsl",
+      "displayName": "Docker Desktop / WSL2 虚拟磁盘",
+      "level": "VendorNativeRecommended",
+      "installDetectionNames": ["Docker Desktop"],
+      "publisherHints": ["Docker"],
+      "relativeAllowedDataPaths": ["Docker/wsl", "DockerDesktop/vm-data"],
+      "relativeForbiddenSubpaths": [],
+      "pathContainsMarkers": ["AppData/Local/Docker", "AppData/Local/wsl", "Docker/wsl", "ProgramData/DockerDesktop", "DockerDesktop/vm-data", "DockerDesktop/vms", "DockerDesktopWSL", "docker-desktop-data"],
+      "requiredStoppedProcessNames": ["Docker Desktop", "com.docker.backend"],
+      "nativeGuidance": "不要直接对 Docker/WSL 虚拟磁盘建立目录链接。请用 Docker Desktop 的 Disk image location 设置，或经核验的 WSL export/import 流程迁移，并在验证容器正常后再处理旧文件。",
+      "verificationNotes": "使用 Docker 原生迁移方式并保留备份。"
+    },
+    {
+      "applicationId": "onedrive-sync",
+      "displayName": "OneDrive 云同步目录",
+      "level": "VendorNativeRecommended",
+      "installDetectionNames": ["Microsoft OneDrive", "OneDrive"],
+      "publisherHints": ["Microsoft"],
+      "relativeAllowedDataPaths": [],
+      "relativeForbiddenSubpaths": [],
+      "pathContainsMarkers": ["OneDrive"],
+      "requiredStoppedProcessNames": ["OneDrive"],
+      "nativeGuidance": "请通过 OneDrive 客户端取消链接/重新指定本地同步目录。直接建立链接可能造成占位文件冲突或云端误删。",
+      "verificationNotes": "通过 OneDrive 客户端设置迁移同步目录。"
+    }
+  ]
+}

@@ -8,52 +8,71 @@ impl WCleanerApp {
 
         egui::Frame::none()
             .fill(pal.bg_page)
-            .inner_margin(Margin::symmetric(16.0, 8.0))
+            .inner_margin(Margin::symmetric(16.0, 4.0))
             .show(ui, |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    let opts = [
-                        (UninstallFilter::All, s.uninstall_filter_all),
-                        (UninstallFilter::Apps, s.uninstall_filter_apps),
-                        (UninstallFilter::Updates, s.uninstall_filter_updates),
-                    ];
-                    segmented_pills(ui, pal, &mut self.uninstall_filter, &opts);
-                });
+                egui::Frame::none()
+                    .fill(pal.bg_surface)
+                    .stroke(Stroke::new(1.0_f32, pal.border))
+                    .rounding(Rounding::same(10.0))
+                    .inner_margin(Margin::symmetric(12.0, 8.0))
+                    .show(ui, |ui| {
+                        ui.horizontal_wrapped(|ui| {
+                            let opts = [
+                                (UninstallFilter::All, s.uninstall_filter_all),
+                                (UninstallFilter::Apps, s.uninstall_filter_apps),
+                                (UninstallFilter::Updates, s.uninstall_filter_updates),
+                            ];
+                            segmented_pills(ui, pal, &mut self.uninstall_filter, &opts);
 
-                ui.add_space(5.0);
-                ui.horizontal_wrapped(|ui| {
-                    let label = if self.uninstall_loaded {
-                        s.btn_uninstall_refresh
-                    } else {
-                        s.btn_uninstall_scan
-                    };
-                    if compact_pill_button(ui, pal, label, false).clicked() && !self.busy {
-                        self.load_installed_apps();
-                    }
-                    if self.uninstall_loaded
-                        && compact_pill_button(ui, pal, s.uninstall_residual_scan, false).clicked()
-                        && !self.busy
-                    {
-                        let picked: Vec<InstalledApp> = self
-                            .uninstall_apps
-                            .iter()
-                            .filter(|a| self.uninstall_selected.contains(&a.id))
-                            .cloned()
-                            .collect();
-                        if picked.is_empty() {
-                            self.toast =
-                                Some((s.uninstall_need_selection.to_string(), ToastKind::Info));
-                        } else {
-                            self.scan_residuals_for(picked);
-                        }
-                    }
-                    if compact_pill_button(ui, pal, s.orphan_scan_btn, false).clicked()
-                        && !self.busy
-                    {
-                        self.start_orphan_scan();
-                    }
-                });
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    if compact_pill_button(ui, pal, s.orphan_scan_btn, false)
+                                        .clicked()
+                                        && !self.busy
+                                    {
+                                        self.start_orphan_scan();
+                                    }
+                                    if self.uninstall_loaded
+                                        && compact_pill_button(
+                                            ui,
+                                            pal,
+                                            s.uninstall_residual_scan,
+                                            false,
+                                        )
+                                        .clicked()
+                                        && !self.busy
+                                    {
+                                        let picked: Vec<InstalledApp> = self
+                                            .uninstall_apps
+                                            .iter()
+                                            .filter(|a| self.uninstall_selected.contains(&a.id))
+                                            .cloned()
+                                            .collect();
+                                        if picked.is_empty() {
+                                            self.toast = Some((
+                                                s.uninstall_need_selection.to_string(),
+                                                ToastKind::Info,
+                                            ));
+                                        } else {
+                                            self.scan_residuals_for(picked);
+                                        }
+                                    }
+                                    let label = if self.uninstall_loaded {
+                                        s.btn_uninstall_refresh
+                                    } else {
+                                        s.btn_uninstall_scan
+                                    };
+                                    if compact_pill_button(ui, pal, label, false).clicked()
+                                        && !self.busy
+                                    {
+                                        self.load_installed_apps();
+                                    }
+                                },
+                            );
+                        });
+                    });
             });
-        draw_hairline(ui, pal);
 
         egui::Frame::none()
             .fill(pal.bg_page)

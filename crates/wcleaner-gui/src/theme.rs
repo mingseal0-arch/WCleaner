@@ -129,7 +129,7 @@ pub fn apply_theme(ctx: &egui::Context, mode: ThemeMode) {
     };
     visuals.faint_bg_color = pal.bg_surface;
     visuals.override_text_color = Some(pal.text_primary);
-    visuals.window_rounding = Rounding::same(8.0);
+    visuals.window_rounding = Rounding::same(10.0);
     visuals.window_stroke = Stroke::new(1.0_f32, pal.border);
     visuals.selection.bg_fill = pal.accent_soft;
     visuals.selection.stroke = Stroke::new(1.0_f32, pal.accent);
@@ -159,8 +159,8 @@ pub fn apply_theme(ctx: &egui::Context, mode: ThemeMode) {
 
     let mut style = (*ctx.style()).clone();
     style.spacing.item_spacing = Vec2::new(8.0, 6.0);
-    style.spacing.button_padding = Vec2::new(11.0, 5.5);
-    style.spacing.window_margin = Margin::same(14.0);
+    style.spacing.button_padding = Vec2::new(12.0, 6.0);
+    style.spacing.window_margin = Margin::same(16.0);
     ctx.set_style(style);
 }
 

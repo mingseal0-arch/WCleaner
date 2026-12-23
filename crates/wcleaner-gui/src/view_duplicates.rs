@@ -9,38 +9,46 @@ impl WCleanerApp {
 
         egui::Frame::none()
             .fill(pal.bg_page)
-            .inner_margin(Margin::symmetric(16.0, 8.0))
+            .inner_margin(Margin::symmetric(16.0, 4.0))
             .show(ui, |ui| {
-                let opts = [
-                    (DupFilter::All, s.dup_filter_all),
-                    (DupFilter::SameContent, s.dup_filter_same_content),
-                    (DupFilter::SameName, s.dup_filter_same_name),
-                    (DupFilter::Numbered, s.dup_filter_numbered),
-                ];
-                segmented_pills(ui, pal, &mut self.dup_filter, &opts);
-            });
-        draw_hairline(ui, pal);
-
-        egui::Frame::none()
-            .fill(pal.bg_page)
-            .inner_margin(Margin::symmetric(16.0, 8.0))
-            .show(ui, |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    if compact_pill_button(ui, pal, s.btn_add_folder, false).clicked() {
-                        self.pick_folder_sync(FolderPickTarget::Duplicates);
-                    }
-
-                    if compact_pill_button(ui, pal, s.dup_smart_select, false).clicked() {
-                        self.dup_selected = smart_select_duplicates(&self.dup_groups);
-                    }
-
-                    if !self.dup_groups.is_empty()
-                        && compact_pill_button(ui, pal, s.dup_btn_rescan, false).clicked()
-                        && !self.busy
-                    {
-                        self.start_scan_duplicates();
-                    }
-                });
+                egui::Frame::none()
+                    .fill(pal.bg_surface)
+                    .stroke(Stroke::new(1.0_f32, pal.border))
+                    .rounding(Rounding::same(10.0))
+                    .inner_margin(Margin::symmetric(12.0, 8.0))
+                    .show(ui, |ui| {
+                        ui.horizontal_wrapped(|ui| {
+                            let opts = [
+                                (DupFilter::All, s.dup_filter_all),
+                                (DupFilter::SameContent, s.dup_filter_same_content),
+                                (DupFilter::SameName, s.dup_filter_same_name),
+                                (DupFilter::Numbered, s.dup_filter_numbered),
+                            ];
+                            segmented_pills(ui, pal, &mut self.dup_filter, &opts);
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    if compact_pill_button(ui, pal, s.dup_smart_select, false)
+                                        .clicked()
+                                    {
+                                        self.dup_selected =
+                                            smart_select_duplicates(&self.dup_groups);
+                                    }
+                                    if !self.dup_groups.is_empty()
+                                        && compact_pill_button(ui, pal, s.dup_btn_rescan, false)
+                                            .clicked()
+                                        && !self.busy
+                                    {
+                                        self.start_scan_duplicates();
+                                    }
+                                    if compact_pill_button(ui, pal, s.btn_add_folder, false)
+                                        .clicked()
+                                    {
+                                        self.pick_folder_sync(FolderPickTarget::Duplicates);
+                                    }
+                                },
+                            );
+                        });
 
                 ui.add_space(5.0);
                 ui.horizontal(|ui| {
@@ -110,8 +118,8 @@ impl WCleanerApp {
                         self.dup_options.roots.remove(i);
                     }
                 }
+                    });
             });
-        draw_hairline(ui, pal);
 
         self.render_search_bar(ui, pal, s.search_placeholder);
 

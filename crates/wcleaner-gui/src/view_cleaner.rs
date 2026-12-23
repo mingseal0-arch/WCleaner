@@ -9,21 +9,58 @@ impl WCleanerApp {
 
         egui::Frame::none()
             .fill(pal.bg_page)
-            .inner_margin(Margin::symmetric(16.0, 8.0))
+            .inner_margin(Margin::symmetric(16.0, 4.0))
             .show(ui, |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    let opts = [
-                        (CleanerFilter::DefaultClean, s.clean_filter_default),
-                        (CleanerFilter::AiCaches, s.clean_filter_ai),
-                        (CleanerFilter::CustomSelect, s.clean_filter_select),
-                        (CleanerFilter::ChineseApps, s.clean_filter_cn),
-                        (CleanerFilter::SystemBrowser, s.clean_filter_system),
-                        (CleanerFilter::ScanResults, s.clean_filter_results),
-                    ];
-                    segmented_pills(ui, pal, &mut self.cleaner_filter, &opts);
-                });
+                egui::Frame::none()
+                    .fill(pal.bg_surface)
+                    .stroke(Stroke::new(1.0_f32, pal.border))
+                    .rounding(Rounding::same(10.0))
+                    .inner_margin(Margin::symmetric(12.0, 8.0))
+                    .show(ui, |ui| {
+                        ui.horizontal_wrapped(|ui| {
+                            let opts = [
+                                (CleanerFilter::DefaultClean, s.clean_filter_default),
+                                (CleanerFilter::AiCaches, s.clean_filter_ai),
+                                (CleanerFilter::CustomSelect, s.clean_filter_select),
+                                (CleanerFilter::ChineseApps, s.clean_filter_cn),
+                                (CleanerFilter::SystemBrowser, s.clean_filter_system),
+                                (CleanerFilter::ScanResults, s.clean_filter_results),
+                            ];
+                            segmented_pills(ui, pal, &mut self.cleaner_filter, &opts);
+                        });
+                        if self.cleaner_filter != CleanerFilter::AiCaches {
+                            ui.add_space(6.0);
+                            draw_hairline(ui, pal);
+                            ui.add_space(6.0);
+                            ui.horizontal(|ui| {
+                                ui.label(
+                                    egui::RichText::new(s.clean_mode_label)
+                                        .size(12.0)
+                                        .color(pal.text_secondary),
+                                );
+                                let mode_opts = [
+                                    (CleanMode::Quarantine, s.clean_mode_quarantine),
+                                    (CleanMode::Delete, s.clean_mode_delete),
+                                ];
+                                let mut mode = self.settings.clean_mode;
+                                if segmented_pills(ui, pal, &mut mode, &mode_opts) {
+                                    self.settings.clean_mode = mode;
+                                    let _ = self.settings.save();
+                                }
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        if compact_pill_button(ui, pal, s.btn_quarantine, false)
+                                            .clicked()
+                                        {
+                                            self.open_quarantine_manager();
+                                        }
+                                    },
+                                );
+                            });
+                        }
+                    });
             });
-        draw_hairline(ui, pal);
 
         // The AI & Dev cache filter shows a dedicated view (merged from the old
         // standalone AI Cache tab); the regular entry list is not used there.
@@ -31,35 +68,6 @@ impl WCleanerApp {
             self.render_ai_cache_view(ui, pal);
             return;
         }
-
-        // Clean-mode selector (quarantine vs. immediate delete) + quarantine
-        // manager entry point. Applies to every rule-based clean flow.
-        egui::Frame::none()
-            .fill(pal.bg_page)
-            .inner_margin(Margin::symmetric(16.0, 4.0))
-            .show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.label(
-                        egui::RichText::new(s.clean_mode_label)
-                            .size(12.0)
-                            .color(pal.text_secondary),
-                    );
-                    let mode_opts = [
-                        (CleanMode::Quarantine, s.clean_mode_quarantine),
-                        (CleanMode::Delete, s.clean_mode_delete),
-                    ];
-                    let mut mode = self.settings.clean_mode;
-                    if segmented_pills(ui, pal, &mut mode, &mode_opts) {
-                        self.settings.clean_mode = mode;
-                        let _ = self.settings.save();
-                    }
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if compact_pill_button(ui, pal, s.btn_quarantine, false).clicked() {
-                            self.open_quarantine_manager();
-                        }
-                    });
-                });
-            });
 
         let query = self.search_query.to_lowercase();
         let filtered_indices: Vec<usize> = self

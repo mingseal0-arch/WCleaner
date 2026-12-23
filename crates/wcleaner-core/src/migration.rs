@@ -732,7 +732,6 @@ fn save_records_checked(records: &[MigrationRecord]) -> Result<(), String> {
 
 #[cfg(windows)]
 fn replace_file_atomic(temp: &Path, destination: &Path) -> std::io::Result<()> {
-    use std::ffi::OsStr;
     use std::fs::OpenOptions;
     use std::os::windows::ffi::OsStrExt;
 

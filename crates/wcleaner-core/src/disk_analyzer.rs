@@ -28,6 +28,15 @@ pub struct DiskNode {
     pub file_count: u64,
     pub dir_count: u64,
     pub children: Vec<DiskNode>,
+    /// MFT record topology reports hard-link-associated entries when available.
+    #[serde(default)]
+    pub hard_link_count: u16,
+    /// Secondary path to the same MFT file record; its byte size is excluded from totals.
+    #[serde(default)]
+    pub is_hard_link_secondary: bool,
+    /// Known namespace paths for the same MFT record when available.
+    #[serde(default)]
+    pub hard_link_entries: Vec<String>,
 }
 
 impl DiskNode {
@@ -132,6 +141,9 @@ pub fn analyze_disk(
                     file_count: 1,
                     dir_count: 0,
                     children: Vec::new(),
+                    hard_link_count: 1,
+                    is_hard_link_secondary: false,
+                    hard_link_entries: Vec::new(),
                 })
             } else if ft.is_dir() && !is_reparse_point(&path) {
                 scan_dir_recursive(&path, name, 1, cancel, progress_files, progress_bytes, lang)
@@ -177,6 +189,9 @@ pub fn analyze_disk(
         file_count: total_files,
         dir_count: total_dirs,
         children,
+        hard_link_count: 1,
+        is_hard_link_secondary: false,
+        hard_link_entries: Vec::new(),
     })
 }
 
@@ -234,6 +249,9 @@ fn scan_dir_recursive(
                     file_count: 1,
                     dir_count: 0,
                     children: Vec::new(),
+                    hard_link_count: 1,
+                    is_hard_link_secondary: false,
+                    hard_link_entries: Vec::new(),
                 })
             } else if ft.is_dir() && !is_reparse_point(&path) {
                 scan_dir_recursive(
@@ -281,6 +299,9 @@ fn scan_dir_recursive(
         file_count: total_files,
         dir_count: total_dirs,
         children: merged,
+        hard_link_count: 1,
+        is_hard_link_secondary: false,
+        hard_link_entries: Vec::new(),
     })
 }
 
@@ -308,6 +329,9 @@ fn merge_and_sort_children(
             file_count: rest_count,
             dir_count: 0,
             children: Vec::new(),
+            hard_link_count: 1,
+            is_hard_link_secondary: false,
+            hard_link_entries: Vec::new(),
         });
     }
     dirs.extend(files);

@@ -9,17 +9,23 @@ impl WCleanerApp {
 
         egui::Frame::none()
             .fill(pal.bg_page)
-            .inner_margin(Margin::symmetric(16.0, 8.0))
+            .inner_margin(Margin::symmetric(16.0, 4.0))
             .show(ui, |ui| {
-                let opts: &[(RegFilter, &str)] = &[
-                    (RegFilter::All, s.reg_filter_all),
-                    (RegFilter::Orphaned, s.reg_filter_orphaned),
-                    (RegFilter::StartupUninstall, s.reg_filter_startup),
-                    (RegFilter::History, s.reg_filter_history),
-                ];
-                segmented_pills(ui, pal, &mut self.reg_filter, opts);
+                egui::Frame::none()
+                    .fill(pal.bg_surface)
+                    .stroke(Stroke::new(1.0_f32, pal.border))
+                    .rounding(Rounding::same(10.0))
+                    .inner_margin(Margin::symmetric(12.0, 8.0))
+                    .show(ui, |ui| {
+                        let opts: &[(RegFilter, &str)] = &[
+                            (RegFilter::All, s.reg_filter_all),
+                            (RegFilter::Orphaned, s.reg_filter_orphaned),
+                            (RegFilter::StartupUninstall, s.reg_filter_startup),
+                            (RegFilter::History, s.reg_filter_history),
+                        ];
+                        segmented_pills(ui, pal, &mut self.reg_filter, opts);
+                    });
             });
-        draw_hairline(ui, pal);
 
         let q = self.search_query.trim().to_ascii_lowercase();
         let filtered: Vec<RegIssue> = self
