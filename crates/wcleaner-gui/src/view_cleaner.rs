@@ -22,7 +22,7 @@ impl WCleanerApp {
                     .rounding(Rounding::same(8.0))
                     .inner_margin(Margin::symmetric(12.0, 6.0))
                     .show(ui, |ui| {
-                        ui.horizontal_wrapped(|ui| {
+                        ui.horizontal_centered(|ui| {
                             if self.direct_showing_results {
                                 if action_pill_button(
                                     ui,
@@ -56,7 +56,7 @@ impl WCleanerApp {
                                         if en { "Select Clean" } else { "选择清理" },
                                     ),
                                 ];
-                                segmented_pills(ui, pal, &mut self.cleaner_filter, &opts);
+                                segmented_pills_inline(ui, pal, &mut self.cleaner_filter, &opts);
                             }
 
                             // Right side: Cleaning mode + Quarantine manager
@@ -188,30 +188,168 @@ impl WCleanerApp {
                                     CleanCategory::App => pal.purple,
                                     CleanCategory::AiDev => pal.orange,
                                 };
-                                let subtitle = format!(
-                                    "{} · {} {}",
-                                    item.display_desc(lang),
-                                    item.file_count,
-                                    if en { "files" } else { "个文件" }
+                                let row_w = ui.available_width();
+                                let row_h = 54.0;
+                                let (rect, resp) = ui
+                                    .allocate_exact_size(Vec2::new(row_w, row_h), Sense::click());
+
+                                let bg = if selected {
+                                    pal.bg_row_selected
+                                } else if resp.hovered() {
+                                    pal.bg_row_hover
+                                } else {
+                                    pal.bg_card
+                                };
+                                ui.painter().rect_filled(rect, Rounding::ZERO, bg);
+                                ui.painter().line_segment(
+                                    [
+                                        Pos2::new(rect.left() + 12.0, rect.bottom()),
+                                        Pos2::new(rect.right() - 12.0, rect.bottom()),
+                                    ],
+                                    Stroke::new(1.0_f32, pal.border_light),
                                 );
-                                let resp = render_flat_row(
-                                    ui,
-                                    pal,
-                                    selected,
-                                    true,
-                                    item.category.badge(),
-                                    tag_col,
-                                    item.display_name(lang),
-                                    &subtitle,
-                                    &format_bytes(item.size),
-                                    pal.green,
+
+                                let right_w = 158.0;
+                                let left_rect = Rect::from_min_max(
+                                    Pos2::new(rect.left() + 14.0, rect.top() + 4.0),
+                                    Pos2::new(
+                                        (rect.right() - right_w - 10.0).max(rect.left() + 140.0),
+                                        rect.bottom() - 4.0,
+                                    ),
                                 );
-                                if resp.clicked() {
+                                let right_rect = Rect::from_min_max(
+                                    Pos2::new(rect.right() - right_w, rect.top()),
+                                    Pos2::new(rect.right() - 14.0, rect.bottom()),
+                                );
+
+                                let mut left_ui = ui.new_child(
+                                    egui::UiBuilder::new()
+                                        .max_rect(left_rect)
+                                        .layout(egui::Layout::left_to_right(egui::Align::Center)),
+                                );
+                                left_ui.spacing_mut().item_spacing.x = 10.0;
+                                draw_vector_checkbox(&mut left_ui, pal, selected);
+                                draw_square_tag(&mut left_ui, item.category.badge(), tag_col);
+
+                                let full_desc = item.display_desc(lang);
+                                let sub_text = if item.file_count > 0 {
+                                    format!(
+                                        "{full_desc} · {} {}",
+                                        item.file_count,
+                                        if en { "files" } else { "个文件" }
+                                    )
+                                } else {
+                                    full_desc.to_string()
+                                };
+                                left_ui.vertical(|ui| {
+                                    ui.spacing_mut().item_spacing.y = 2.0;
+                                    ui.add(
+                                        egui::Label::new(
+                                            egui::RichText::new(item.display_name(lang))
+                                                .size(13.2)
+                                                .strong()
+                                                .color(pal.text_primary),
+                                        )
+                                        .truncate(),
+                                    );
+                                    ui.add(
+                                        egui::Label::new(
+                                            egui::RichText::new(&sub_text)
+                                                .size(11.4)
+                                                .color(pal.text_muted),
+                                        )
+                                        .truncate(),
+                                    )
+                                    .on_hover_text(&sub_text);
+                                });
+
+                                let expanded =
+                                    self.direct_expanded_id.as_deref() == Some(item.id.as_str());
+                                let mut right_ui = ui.new_child(
+                                    egui::UiBuilder::new()
+                                        .max_rect(right_rect)
+                                        .layout(egui::Layout::right_to_left(egui::Align::Center)),
+                                );
+                                right_ui.spacing_mut().item_spacing.x = 6.0;
+                                let view_lbl = if expanded {
+                                    if en { "Hide" } else { "收起" }
+                                } else if en {
+                                    "View"
+                                } else {
+                                    "查看"
+                                };
+                                let view_clicked =
+                                    compact_pill_button(&mut right_ui, pal, view_lbl, expanded)
+                                        .clicked();
+                                right_ui.label(
+                                    egui::RichText::new(format_bytes(item.size))
+                                        .size(13.0)
+                                        .strong()
+                                        .color(pal.green),
+                                );
+
+                                if view_clicked {
+                                    self.direct_expanded_id = if expanded {
+                                        None
+                                    } else {
+                                        Some(item.id.clone())
+                                    };
+                                } else if resp.clicked() {
                                     if selected {
                                         self.direct_selected_results.remove(&item.id);
                                     } else {
                                         self.direct_selected_results.insert(item.id.clone());
                                     }
+                                }
+
+                                if self.direct_expanded_id.as_deref() == Some(item.id.as_str()) {
+                                    egui::Frame::none()
+                                        .fill(pal.bg_surface)
+                                        .stroke(Stroke::new(1.0_f32, pal.border_light))
+                                        .rounding(Rounding::same(6.0))
+                                        .outer_margin(Margin::symmetric(14.0, 4.0))
+                                        .inner_margin(Margin::symmetric(12.0, 8.0))
+                                        .show(ui, |ui| {
+                                            ui.set_min_width(ui.available_width());
+                                            ui.spacing_mut().item_spacing.y = 4.0;
+                                            for p in &item.paths {
+                                                let p_str = p.to_string_lossy().to_string();
+                                                ui.horizontal(|ui| {
+                                                    ui.add(
+                                                        egui::Label::new(
+                                                            egui::RichText::new(truncate_middle(
+                                                                &p_str, 76,
+                                                            ))
+                                                            .size(11.6)
+                                                            .color(pal.text_secondary),
+                                                        )
+                                                        .truncate(),
+                                                    )
+                                                    .on_hover_text(&p_str);
+                                                    ui.with_layout(
+                                                        egui::Layout::right_to_left(
+                                                            egui::Align::Center,
+                                                        ),
+                                                        |ui| {
+                                                            if compact_pill_button(
+                                                                ui,
+                                                                pal,
+                                                                if en { "Open" } else { "打开" },
+                                                                false,
+                                                            )
+                                                            .clicked()
+                                                            {
+                                                                if p.is_dir() {
+                                                                    open_folder_in_explorer(p);
+                                                                } else {
+                                                                    open_file_in_explorer(&p_str);
+                                                                }
+                                                            }
+                                                        },
+                                                    );
+                                                });
+                                            }
+                                        });
                                 }
                             }
                         }
@@ -281,15 +419,79 @@ impl WCleanerApp {
                                     CleanCategory::App => pal.purple,
                                     CleanCategory::AiDev => pal.orange,
                                 };
-                                let resp = render_flat_row(
-                                    ui,
-                                    pal,
-                                    selected,
-                                    !is_default,
-                                    item.category.badge(),
-                                    tag_col,
-                                    item.display_name(lang),
-                                    item.display_desc(lang),
+                                let row_w = ui.available_width();
+                                let row_h = 52.0;
+                                let sense = if is_default {
+                                    Sense::hover()
+                                } else {
+                                    Sense::click()
+                                };
+                                let (rect, resp) =
+                                    ui.allocate_exact_size(Vec2::new(row_w, row_h), sense);
+                                let bg = if !is_default && selected {
+                                    pal.bg_row_selected
+                                } else if resp.hovered() && !is_default {
+                                    pal.bg_row_hover
+                                } else {
+                                    pal.bg_card
+                                };
+                                ui.painter().rect_filled(rect, Rounding::ZERO, bg);
+                                ui.painter().line_segment(
+                                    [
+                                        Pos2::new(rect.left() + 12.0, rect.bottom()),
+                                        Pos2::new(rect.right() - 12.0, rect.bottom()),
+                                    ],
+                                    Stroke::new(1.0_f32, pal.border_light),
+                                );
+                                let right_w = 72.0;
+                                let left_rect = Rect::from_min_max(
+                                    Pos2::new(rect.left() + 14.0, rect.top() + 4.0),
+                                    Pos2::new(
+                                        (rect.right() - right_w - 8.0).max(rect.left() + 140.0),
+                                        rect.bottom() - 4.0,
+                                    ),
+                                );
+                                let right_rect = Rect::from_min_max(
+                                    Pos2::new(rect.right() - right_w, rect.top()),
+                                    Pos2::new(rect.right() - 14.0, rect.bottom()),
+                                );
+                                let mut left_ui = ui.new_child(
+                                    egui::UiBuilder::new()
+                                        .max_rect(left_rect)
+                                        .layout(egui::Layout::left_to_right(egui::Align::Center)),
+                                );
+                                left_ui.spacing_mut().item_spacing.x = 10.0;
+                                if !is_default {
+                                    draw_vector_checkbox(&mut left_ui, pal, selected);
+                                }
+                                draw_square_tag(&mut left_ui, item.category.badge(), tag_col);
+                                left_ui.vertical(|ui| {
+                                    ui.spacing_mut().item_spacing.y = 1.5;
+                                    ui.add(
+                                        egui::Label::new(
+                                            egui::RichText::new(item.display_name(lang))
+                                                .size(13.0)
+                                                .strong()
+                                                .color(pal.text_primary),
+                                        )
+                                        .truncate(),
+                                    );
+                                    ui.add(
+                                        egui::Label::new(
+                                            egui::RichText::new(item.display_desc(lang))
+                                                .size(11.3)
+                                                .color(pal.text_muted),
+                                        )
+                                        .truncate(),
+                                    );
+                                });
+                                let mut right_ui = ui.new_child(
+                                    egui::UiBuilder::new()
+                                        .max_rect(right_rect)
+                                        .layout(egui::Layout::right_to_left(egui::Align::Center)),
+                                );
+                                status_badge(
+                                    &mut right_ui,
                                     if item.default_selected {
                                         if en { "Safe" } else { "安全" }
                                     } else if en {

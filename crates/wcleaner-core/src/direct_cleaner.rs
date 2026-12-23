@@ -203,6 +203,97 @@ const WINDOWS_SPECS: &[TargetSpec] = &[
         ],
     },
     TargetSpec {
+        id: "win_memory_dmp",
+        category: CleanCategory::Windows,
+        name_zh: "系统内存转储文件 (MEMORY.DMP)",
+        name_en: "System Memory Dump (MEMORY.DMP)",
+        desc_zh: "蓝屏或系统崩溃生成的完整内存转储，通常占用数 GB",
+        desc_en: "Full kernel memory dump from system crashes (often several GB)",
+        default_selected: true,
+        paths: &["%SYSTEMROOT%\\MEMORY.DMP"],
+    },
+    TargetSpec {
+        id: "win_prefetch",
+        category: CleanCategory::Windows,
+        name_zh: "Windows 预读文件 (Prefetch)",
+        name_en: "Windows Prefetch Files",
+        desc_zh: "系统应用预读缓存（可安全重建）",
+        desc_en: "Windows application prefetch cache (safely rebuilt)",
+        default_selected: true,
+        paths: &["%SYSTEMROOT%\\Prefetch"],
+    },
+    TargetSpec {
+        id: "win_defender_backup",
+        category: CleanCategory::Windows,
+        name_zh: "Windows Defender 病毒库备份与扫描历史",
+        name_en: "Windows Defender Backup & Scan History",
+        desc_zh: "旧版病毒定义备份与历史扫描记录（不影响实时防护）",
+        desc_en: "Old definition backups and scan history logs",
+        default_selected: true,
+        paths: &[
+            "%PROGRAMDATA%\\Microsoft\\Windows Defender\\Definition Updates\\Backup",
+            "%PROGRAMDATA%\\Microsoft\\Windows Defender\\Scans\\History",
+        ],
+    },
+    TargetSpec {
+        id: "win_iis_logs",
+        category: CleanCategory::Windows,
+        name_zh: "IIS 日志文件缓存",
+        name_en: "IIS Log Files",
+        desc_zh: "本地 IIS Web 服务生成的访问日志（inetpub\\logs\\LogFiles）",
+        desc_en: "Local IIS web server log files",
+        default_selected: true,
+        paths: &["C:\\inetpub\\logs\\LogFiles"],
+    },
+    TargetSpec {
+        id: "win_logs",
+        category: CleanCategory::Windows,
+        name_zh: "Windows 系统日志与安装日志",
+        name_en: "Windows System & Setup Logs",
+        desc_zh: "Windows\\Logs、Panther、Debug、System32\\LogFiles 与更新日志",
+        desc_en: "Windows\\Logs, Panther, Debug, System32\\LogFiles and Update logs",
+        default_selected: true,
+        paths: &[
+            "%SYSTEMROOT%\\Logs",
+            "%SYSTEMROOT%\\Panther",
+            "%SYSTEMROOT%\\Debug",
+            "%SYSTEMROOT%\\System32\\LogFiles",
+            "%SYSTEMROOT%\\SoftwareDistribution\\DataStore\\Logs",
+        ],
+    },
+    TargetSpec {
+        id: "win_explorer_thumbs",
+        category: CleanCategory::Windows,
+        name_zh: "资源管理器缩略图与图标缓存",
+        name_en: "Explorer Thumbnail & Icon Cache",
+        desc_zh: "Explorer 目录中的 thumbcache 与 iconcache 缓存文件",
+        desc_en: "Explorer thumbcache and iconcache database files",
+        default_selected: true,
+        paths: &["%LOCALAPPDATA%\\Microsoft\\Windows\\Explorer"],
+    },
+    TargetSpec {
+        id: "win_ms_office_onedrive",
+        category: CleanCategory::Windows,
+        name_zh: "微软产品缓存 (Office / OneDrive / Store)",
+        name_en: "Microsoft Product Caches (Office / OneDrive)",
+        desc_zh: "Office 文档缓存、OneDrive 日志与微软组件临时文件",
+        desc_en: "Office file cache, OneDrive logs and Microsoft component temp",
+        default_selected: true,
+        paths: &[
+            "%LOCALAPPDATA%\\Microsoft\\Office\\16.0\\OfficeFileCache",
+            "%LOCALAPPDATA%\\Microsoft\\Office\\16.0\\BackstageInAppNavCache",
+            "%LOCALAPPDATA%\\Microsoft\\Office\\OTele",
+            "%LOCALAPPDATA%\\Microsoft\\OneDrive\\logs",
+            "%LOCALAPPDATA%\\Microsoft\\Windows\\WebCache",
+            "%LOCALAPPDATA%\\Microsoft\\Windows\\ActionCenterCache",
+            "%LOCALAPPDATA%\\Microsoft\\CLR_v4.0\\UsageLogs",
+            "%LOCALAPPDATA%\\Microsoft\\CLR_v4.0_32\\UsageLogs",
+            "%PROGRAMDATA%\\Microsoft\\Diagnosis\\ETLLogs",
+            "%PROGRAMDATA%\\Microsoft\\Windows Defender\\Scans\\History\\Store",
+            "%SYSTEMROOT%\\Downloaded Program Files",
+        ],
+    },
+    TargetSpec {
         id: "win_fontcache",
         category: CleanCategory::Windows,
         name_zh: "Windows 字体缓存",
@@ -415,6 +506,66 @@ const APP_SPECS: &[TargetSpec] = &[
             "%APPDATA%\\douyin\\Cache",
             "%LOCALAPPDATA%\\JianyingPro\\User Data\\Cache",
             "%LOCALAPPDATA%\\Baidu\\BaiduNetdisk\\cache",
+        ],
+    },
+    TargetSpec {
+        id: "ai_modern_desktop",
+        category: CleanCategory::AiDev,
+        name_zh: "AI 桌面客户端与编程助手缓存 (Claude / Windsurf / Trae / Kiro / Cherry Studio)",
+        name_en: "AI Desktop & Coding Assistant Caches",
+        desc_zh: "网页、GPU、代码缓存与调试日志（不影响登录、对话与配置）",
+        desc_en: "Web, GPU, code caches and debug logs (keeps chats and settings)",
+        default_selected: true,
+        paths: &[
+            "%APPDATA%\\Claude\\Cache",
+            "%APPDATA%\\Claude\\Code Cache",
+            "%APPDATA%\\Claude\\GPUCache",
+            "%APPDATA%\\Claude\\logs",
+            "%USERPROFILE%\\.claude\\debug",
+            "%USERPROFILE%\\.claude\\telemetry",
+            "%APPDATA%\\Windsurf\\Cache",
+            "%APPDATA%\\Windsurf\\CachedData",
+            "%APPDATA%\\Windsurf\\Code Cache",
+            "%APPDATA%\\Windsurf\\GPUCache",
+            "%APPDATA%\\Windsurf\\logs",
+            "%APPDATA%\\Trae\\Cache",
+            "%APPDATA%\\Trae\\CachedData",
+            "%APPDATA%\\Trae\\Code Cache",
+            "%APPDATA%\\Trae\\GPUCache",
+            "%APPDATA%\\Trae\\logs",
+            "%APPDATA%\\Kiro\\Cache",
+            "%APPDATA%\\Kiro\\CachedData",
+            "%APPDATA%\\Kiro\\Code Cache",
+            "%APPDATA%\\Kiro\\GPUCache",
+            "%APPDATA%\\Kiro\\logs",
+            "%APPDATA%\\CherryStudio\\Cache",
+            "%APPDATA%\\CherryStudio\\Code Cache",
+            "%APPDATA%\\CherryStudio\\GPUCache",
+            "%APPDATA%\\CherryStudio\\logs",
+            "%APPDATA%\\Jan\\logs",
+            "%LOCALAPPDATA%\\Zed\\logs",
+        ],
+    },
+    TargetSpec {
+        id: "ai_runtime_pkg_extra",
+        category: CleanCategory::AiDev,
+        name_zh: "AI 运行时与自动化缓存 (uv / pip / Playwright / Puppeteer / Triton / Gradio)",
+        name_en: "AI Runtime & Browser Automation Caches",
+        desc_zh: "可重新下载或自动重建的运行时与包下载缓存",
+        desc_en: "Re-downloadable runtime, compiler and package caches",
+        default_selected: true,
+        paths: &[
+            "%LOCALAPPDATA%\\uv\\cache",
+            "%LOCALAPPDATA%\\pip\\cache",
+            "%USERPROFILE%\\.cache\\uv",
+            "%USERPROFILE%\\.cache\\torch",
+            "%USERPROFILE%\\.cache\\triton",
+            "%USERPROFILE%\\.cache\\puppeteer",
+            "%USERPROFILE%\\.cache\\ms-playwright",
+            "%LOCALAPPDATA%\\ms-playwright",
+            "%LOCALAPPDATA%\\Temp\\gradio",
+            "%LOCALAPPDATA%\\pnpm\\store",
+            "%LOCALAPPDATA%\\Yarn\\Cache",
         ],
     },
     TargetSpec {
@@ -797,6 +948,60 @@ pub fn scan_all(cancel: &AtomicBool, enabled_ids: Option<&HashSet<String>>) -> V
         .collect();
     results.extend(browser_hits);
 
+    // 2.5 Auto-discover UWP / Microsoft Store package TempState & INetCache
+    if !cancel.load(Ordering::Relaxed)
+        && enabled_ids.is_none_or(|set| set.contains("win_ms_office_onedrive"))
+    {
+        if let Some(pkgs) = expand_env("%LOCALAPPDATA%\\Packages") {
+            if let Ok(rd) = std::fs::read_dir(&pkgs) {
+                let mut uwp_paths = Vec::new();
+                let mut total_size = 0u64;
+                let mut total_files = 0u64;
+                for entry in rd.flatten() {
+                    if cancel.load(Ordering::Relaxed) {
+                        break;
+                    }
+                    let base = entry.path();
+                    if !base.is_dir() {
+                        continue;
+                    }
+                    for sub in ["TempState", "AC\\INetCache", "AC\\Temp", "AC\\INetHistory"] {
+                        let c = base.join(sub);
+                        if c.is_dir() {
+                            let (b, f) = measure_path(&c, cancel);
+                            if b > 0 {
+                                total_size = total_size.saturating_add(b);
+                                total_files = total_files.saturating_add(f);
+                                uwp_paths.push(c);
+                            }
+                        }
+                    }
+                }
+                if total_size > 0 {
+                    results.push(DirectCleanItem {
+                        id: "win_uwp_temp".into(),
+                        category: CleanCategory::Windows,
+                        name_zh: "UWP 应用商店临时缓存 (Packages)".into(),
+                        name_en: "Microsoft Store App Temp Caches".into(),
+                        desc_zh: format!(
+                            "命中 {} 个 UWP 应用 TempState / INetCache 缓存目录",
+                            uwp_paths.len()
+                        ),
+                        desc_en: format!(
+                            "{} UWP TempState / INetCache folders",
+                            uwp_paths.len()
+                        ),
+                        paths: uwp_paths,
+                        size: total_size,
+                        file_count: total_files,
+                        default_selected: true,
+                        ai_item: None,
+                    });
+                }
+            }
+        }
+    }
+
     // 3. AI & development caches merged directly into the same unified scan
     if !cancel.load(Ordering::Relaxed) {
         let ai_items = scan_ai_and_build_caches(&[], cancel);
@@ -804,6 +1009,7 @@ pub fn scan_all(cancel: &AtomicBool, enabled_ids: Option<&HashSet<String>>) -> V
             if ai.size == 0 || is_system_critical_path(&ai.path) {
                 continue;
             }
+            let fc = if ai.path.is_dir() { 0 } else { 1 };
             results.push(DirectCleanItem {
                 id: format!("ai::{}", ai.id),
                 category: CleanCategory::AiDev,
@@ -813,7 +1019,7 @@ pub fn scan_all(cancel: &AtomicBool, enabled_ids: Option<&HashSet<String>>) -> V
                 desc_en: ai.desc_en.clone(),
                 paths: vec![ai.path.clone()],
                 size: ai.size,
-                file_count: 1,
+                file_count: fc,
                 default_selected: ai.default_selected,
                 ai_item: Some(ai),
             });

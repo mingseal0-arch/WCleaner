@@ -28,23 +28,19 @@ fn draw_donut_slice(
     if span < 0.002 {
         return;
     }
-    let steps = ((span / 0.06).ceil() as usize).clamp(4, 96);
-    let mut mesh = egui::Mesh::default();
+    let thickness = (outer_r - inner_r).max(1.0);
+    let mid_r = (outer_r + inner_r) * 0.5;
+    let steps = ((span / 0.025).ceil() as usize).clamp(6, 180);
+    let mut points = Vec::with_capacity(steps + 1);
     for i in 0..=steps {
         let t = i as f32 / steps as f32;
         let a = start_angle + span * t;
         let (sin_a, cos_a) = a.sin_cos();
-        let outer = Pos2::new(center.x + cos_a * outer_r, center.y + sin_a * outer_r);
-        let inner = Pos2::new(center.x + cos_a * inner_r, center.y + sin_a * inner_r);
-        mesh.colored_vertex(outer, color);
-        mesh.colored_vertex(inner, color);
-        if i < steps {
-            let b = (i * 2) as u32;
-            mesh.add_triangle(b, b + 1, b + 2);
-            mesh.add_triangle(b + 1, b + 3, b + 2);
-        }
+        points.push(Pos2::new(center.x + cos_a * mid_r, center.y + sin_a * mid_r));
     }
-    painter.add(egui::Shape::mesh(mesh));
+    // Using a stroke path lets egui's tessellator apply alpha-feathered
+    // anti-aliasing along both the outer and inner circular edges.
+    painter.add(egui::Shape::line(points, Stroke::new(thickness, color)));
 }
 
 impl WCleanerApp {
@@ -67,7 +63,7 @@ impl WCleanerApp {
                     .inner_margin(Margin::symmetric(12.0, 8.0))
                     .show(ui, |ui| {
                         ui.set_min_width(ui.available_width());
-                        ui.horizontal(|ui| {
+                        ui.horizontal_centered(|ui| {
                             ui.spacing_mut().item_spacing.x = 6.0;
                             let drives = self.disk_drives.clone();
                             for drv in drives {
@@ -81,30 +77,20 @@ impl WCleanerApp {
                                 }
                             }
 
-                            if let Some(cap) = &self.disk_capability {
-                                ui.add_space(6.0);
-                                if cap.supports_raw_mft {
-                                    status_badge(
-                                        ui,
-                                        if en { "MFT Scan" } else { "MFT 极速扫描" },
-                                        pal.accent,
-                                    );
-                                } else {
-                                    status_badge(
-                                        ui,
-                                        if en { "Dir Walk" } else { "目录遍历扫描" },
-                                        pal.text_secondary,
-                                    );
-                                }
-                            }
-
                             ui.with_layout(
                                 egui::Layout::right_to_left(egui::Align::Center),
                                 |ui| {
                                     ui.spacing_mut().item_spacing.x = 6.0;
+                                    // Render directly in right_to_left flow (reversed) so vertical
+                                    // center matches `返回上级` and drive buttons exactly.
                                     let filter_opts =
                                         [(false, s.disk_filter_all), (true, s.disk_filter_dirs)];
-                                    segmented_pills(ui, pal, &mut self.disk_only_dirs, &filter_opts);
+                                    segmented_pills_inline(
+                                        ui,
+                                        pal,
+                                        &mut self.disk_only_dirs,
+                                        &filter_opts,
+                                    );
 
                                     if !self.disk_nav_path.is_empty()
                                         && action_pill_button(
@@ -450,7 +436,7 @@ impl WCleanerApp {
                                 rect.bottom() - 3.0,
                             ),
                         );
-                        let right_w = 278.0_f32.min(inner.width() * 0.52);
+                        let right_w = 330.0_f32.min(inner.width() * 0.56);
                         let left_rect = Rect::from_min_max(
                             inner.left_top(),
                             Pos2::new(
@@ -518,6 +504,21 @@ impl WCleanerApp {
                             } else {
                                 open_file_in_explorer(&path_str);
                             }
+                        }
+                        right_ui.add_space(4.0);
+                        if compact_pill_button(
+                            &mut right_ui,
+                            pal,
+                            if en { "Copy" } else { "复制" },
+                            false,
+                        )
+                        .clicked()
+                        {
+                            ui.ctx().copy_text(path_str.clone());
+                            self.toast = Some((
+                                format!("已复制路径：{path_str}"),
+                                ToastKind::Info,
+                            ));
                         }
                         let is_protected_root = self.disk_nav_path.is_empty()
                             && matches!(

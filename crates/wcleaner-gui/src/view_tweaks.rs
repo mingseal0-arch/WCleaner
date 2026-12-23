@@ -20,7 +20,7 @@ impl WCleanerApp {
                     .inner_margin(Margin::symmetric(12.0, 8.0))
                     .show(ui, |ui| {
                         ui.set_min_width(ui.available_width());
-                        ui.horizontal(|ui| {
+                        ui.horizontal_centered(|ui| {
                             let sub_opts = [
                                 (
                                     TweakSubTab::Rules,
@@ -35,7 +35,7 @@ impl WCleanerApp {
                                     if en { "Context Menu" } else { "右键菜单" },
                                 ),
                             ];
-                            if segmented_pills(ui, pal, &mut self.tweak_sub_tab, &sub_opts) {
+                            if segmented_pills_inline(ui, pal, &mut self.tweak_sub_tab, &sub_opts) {
                                 if self.tweak_sub_tab == TweakSubTab::Startup && !self.startup_loaded
                                 {
                                     self.startup_entries =
@@ -146,6 +146,11 @@ impl WCleanerApp {
         let lang = self.settings.language;
         let s = strings(lang);
         let en = matches!(lang, Lang::EnUs);
+        if !self.tweak_quick_status_loaded {
+            self.active_power_high_perf = TweakDatabase::get_active_power_plan();
+            self.ssd_trim_enabled = TweakDatabase::query_ssd_trim_state();
+            self.tweak_quick_status_loaded = true;
+        }
 
         // Quick safe system optimization actions + filter row
         egui::Frame::none()
@@ -185,41 +190,83 @@ impl WCleanerApp {
                                     .unwrap_or_else(|e| format!("操作失败：{e}"));
                                 self.toast = Some((msg, ToastKind::Success));
                             }
+                            let trim_lbl = match (en, self.ssd_trim_enabled) {
+                                (true, Some(true)) => "SSD TRIM: On",
+                                (true, Some(false)) => "SSD TRIM: Off",
+                                (true, None) => "Check SSD TRIM",
+                                (false, Some(true)) => "SSD TRIM: 已开启",
+                                (false, Some(false)) => "SSD TRIM: 已关闭",
+                                (false, None) => "检查 SSD TRIM",
+                            };
                             if compact_pill_button(
                                 ui,
                                 pal,
-                                if en { "Check SSD TRIM" } else { "检查 SSD TRIM" },
-                                false,
+                                trim_lbl,
+                                self.ssd_trim_enabled == Some(true),
                             )
                             .clicked()
                             {
-                                let msg = TweakDatabase::query_ssd_trim()
-                                    .unwrap_or_else(|e| format!("查询失败：{e}"));
-                                self.toast = Some((msg, ToastKind::Info));
+                                if let Some(cur) = self.ssd_trim_enabled {
+                                    let target = !cur;
+                                    match TweakDatabase::set_ssd_trim(target) {
+                                        Ok(msg) => {
+                                            self.ssd_trim_enabled = Some(target);
+                                            self.toast = Some((msg, ToastKind::Success));
+                                        }
+                                        Err(e) => {
+                                            self.toast = Some((format!("{e}"), ToastKind::Warning));
+                                        }
+                                    }
+                                } else {
+                                    self.ssd_trim_enabled = TweakDatabase::query_ssd_trim_state();
+                                    let msg = TweakDatabase::query_ssd_trim()
+                                        .unwrap_or_else(|e| format!("查询失败：{e}"));
+                                    self.toast = Some((msg, ToastKind::Info));
+                                }
                             }
+                            let is_balanced = self.active_power_high_perf == Some(false);
+                            let is_high_perf = self.active_power_high_perf == Some(true);
                             if compact_pill_button(
                                 ui,
                                 pal,
                                 if en { "Balanced" } else { "平衡电源" },
-                                false,
+                                is_balanced,
                             )
                             .clicked()
                             {
-                                let msg = TweakDatabase::set_power_plan(false)
-                                    .unwrap_or_else(|e| format!("切换失败：{e}"));
-                                self.toast = Some((msg, ToastKind::Success));
+                                match TweakDatabase::set_power_plan(false) {
+                                    Ok(msg) => {
+                                        self.active_power_high_perf = Some(false);
+                                        self.toast = Some((msg, ToastKind::Success));
+                                    }
+                                    Err(e) => {
+                                        self.toast = Some((
+                                            format!("切换失败：{e}"),
+                                            ToastKind::Warning,
+                                        ));
+                                    }
+                                }
                             }
                             if compact_pill_button(
                                 ui,
                                 pal,
                                 if en { "High Perf" } else { "高性能电源" },
-                                false,
+                                is_high_perf,
                             )
                             .clicked()
                             {
-                                let msg = TweakDatabase::set_power_plan(true)
-                                    .unwrap_or_else(|e| format!("切换失败：{e}"));
-                                self.toast = Some((msg, ToastKind::Success));
+                                match TweakDatabase::set_power_plan(true) {
+                                    Ok(msg) => {
+                                        self.active_power_high_perf = Some(true);
+                                        self.toast = Some((msg, ToastKind::Success));
+                                    }
+                                    Err(e) => {
+                                        self.toast = Some((
+                                            format!("切换失败：{e}"),
+                                            ToastKind::Warning,
+                                        ));
+                                    }
+                                }
                             }
                         });
                     });
@@ -431,17 +478,17 @@ impl WCleanerApp {
                         {
                             toggle_idx = Some(idx);
                         }
-                        right_ui.add_space(6.0);
-                        status_badge(
-                            &mut right_ui,
-                            if item.enabled {
+                        right_ui.add_space(10.0);
+                        right_ui.label(
+                            egui::RichText::new(if item.enabled {
                                 if en { "Enabled" } else { "已启用" }
                             } else if en {
                                 "Disabled"
                             } else {
                                 "已禁用"
-                            },
-                            if item.enabled { pal.green } else { pal.text_muted },
+                            })
+                            .size(12.0)
+                            .color(if item.enabled { pal.green } else { pal.text_muted }),
                         );
                     }
                     if shown == 0 {
@@ -538,7 +585,7 @@ impl WCleanerApp {
                         left_ui.spacing_mut().item_spacing.x = 10.0;
                         draw_square_tag(
                             &mut left_ui,
-                            "MENU",
+                            if item.hive == "HKLM" { "LM" } else { "CU" },
                             if item.enabled { pal.purple } else { pal.text_muted },
                         );
                         left_ui.vertical(|ui| {
@@ -588,17 +635,17 @@ impl WCleanerApp {
                         {
                             toggle_idx = Some(idx);
                         }
-                        right_ui.add_space(6.0);
-                        status_badge(
-                            &mut right_ui,
-                            if item.enabled {
+                        right_ui.add_space(10.0);
+                        right_ui.label(
+                            egui::RichText::new(if item.enabled {
                                 if en { "Enabled" } else { "已启用" }
                             } else if en {
                                 "Disabled"
                             } else {
                                 "已禁用"
-                            },
-                            if item.enabled { pal.green } else { pal.text_muted },
+                            })
+                            .size(12.0)
+                            .color(if item.enabled { pal.green } else { pal.text_muted }),
                         );
                     }
                     if shown == 0 {
@@ -606,9 +653,9 @@ impl WCleanerApp {
                             ui,
                             pal,
                             if en {
-                                "No user context menu entries found."
+                                "No context menu entries found."
                             } else {
-                                "未检测到用户级右键菜单项。"
+                                "未检测到右键菜单项。"
                             },
                         );
                     }
@@ -630,7 +677,10 @@ impl WCleanerApp {
                     ));
                 }
                 Err(e) => {
-                    self.toast = Some((format!("操作失败：{e}"), ToastKind::Warning));
+                    self.toast = Some((
+                        format!("操作失败（LM 系统级项需管理员权限）：{e}"),
+                        ToastKind::Warning,
+                    ));
                 }
             }
         }

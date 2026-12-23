@@ -8,8 +8,11 @@ mod types;
 mod view_ai_cache;
 mod view_cleaner;
 mod view_disk;
+mod view_empty_folders;
+mod view_large_files;
 mod view_migration;
 mod view_duplicates;
+mod view_overview;
 mod view_registry;
 mod view_tweaks;
 mod view_uninstall;
@@ -26,13 +29,12 @@ use std::sync::Arc;
 use theme::{
     action_pill_button, apply_theme, build_app_icon, compact_pill_button, draw_brand_badge,
     draw_square_tag, draw_subtle_tag, draw_vec_icon, draw_vector_checkbox, icon_button,
-    modal_frame, primary_cta_button, render_list_panel, section_card, segmented_pills,
+    modal_frame, primary_cta_button, render_list_panel, segmented_pills_inline,
     status_badge, vector_checkbox_row, Palette, VecIcon,
 };
 use wcleaner_core::ai_cache::{
     clean_ai_cache_items, scan_ai_and_build_caches, AiCacheItem, AiCacheKind,
 };
-use wcleaner_core::category::{localize_category, resolve_category};
 use wcleaner_core::detector::DetectionService;
 use wcleaner_core::disk_analyzer::{
     analyze_disk, list_available_drives, take_skipped_dir_count, DiskNode,
@@ -62,7 +64,7 @@ use wcleaner_core::uninstall::{
     ResidualKind,
 };
 use wcleaner_core::{
-    custom_rules_dir, ensure_dir, is_portable_mode, resolve_data_file, EMBEDDED_WINAPP2_INI,
+    custom_rules_dir, resolve_data_file, EMBEDDED_WINAPP2_INI,
     EMBEDDED_WINAPP_CN_INI,
 };
 
@@ -81,6 +83,7 @@ pub(crate) struct WCleanerApp {
     direct_results: Vec<wcleaner_core::direct_cleaner::DirectCleanItem>,
     direct_selected_results: HashSet<String>,
     direct_showing_results: bool,
+    direct_expanded_id: Option<String>,
 
     // Cleaner state (legacy fields retained for worker compatibility)
     cleaner_filter: CleanerFilter,
@@ -152,6 +155,22 @@ pub(crate) struct WCleanerApp {
     startup_loaded: bool,
     context_menu_entries: Vec<wcleaner_core::tweaks::ContextMenuEntry>,
     context_menu_loaded: bool,
+    active_power_high_perf: Option<bool>,
+    ssd_trim_enabled: Option<bool>,
+    tweak_quick_status_loaded: bool,
+    // Overview dashboard checkup summary: (cache_count, cache_bytes, reg_count, orphan_count)
+    overview_stats: Option<(usize, u64, usize, usize)>,
+    // Large files finder
+    large_all_drives: bool,
+    large_target: PathBuf,
+    large_min_mb: u64,
+    large_category: wcleaner_core::large_files::LargeFileCategory,
+    large_results: Vec<wcleaner_core::large_files::LargeFileEntry>,
+    large_selected: HashSet<PathBuf>,
+    // Empty folders cleaner
+    empty_target: PathBuf,
+    empty_results: Vec<PathBuf>,
+    empty_selected: HashSet<PathBuf>,
 
     // Confirmation modal
     confirm_modal: Option<ConfirmAction>,
@@ -203,8 +222,8 @@ impl WCleanerApp {
             .unwrap_or_else(|| PathBuf::from(r"C:\"));
 
         let mut app = Self {
-            tab: ActiveTab::Cleaner,
-            last_main_tab: ActiveTab::Cleaner,
+            tab: ActiveTab::Overview,
+            last_main_tab: ActiveTab::Overview,
             settings,
             search_query: String::new(),
             cleaner_filter: CleanerFilter::DefaultClean,
@@ -213,6 +232,7 @@ impl WCleanerApp {
             direct_results: Vec::new(),
             direct_selected_results: HashSet::new(),
             direct_showing_results: false,
+            direct_expanded_id: None,
             entries: Vec::new(),
             selected_entries: HashSet::new(),
             total_parsed_rules: 0,
@@ -265,6 +285,19 @@ impl WCleanerApp {
             startup_loaded: false,
             context_menu_entries: Vec::new(),
             context_menu_loaded: false,
+            active_power_high_perf: None,
+            ssd_trim_enabled: None,
+            tweak_quick_status_loaded: false,
+            overview_stats: None,
+            large_all_drives: false,
+            large_target: PathBuf::from(r"C:\"),
+            large_min_mb: 100,
+            large_category: wcleaner_core::large_files::LargeFileCategory::All,
+            large_results: Vec::new(),
+            large_selected: HashSet::new(),
+            empty_target: PathBuf::from(r"C:\"),
+            empty_results: Vec::new(),
+            empty_selected: HashSet::new(),
             confirm_modal: None,
             quarantine_modal_open: false,
             quarantine_batches: Vec::new(),
@@ -409,8 +442,11 @@ impl eframe::App for WCleanerApp {
                 }
 
                 match self.tab {
+                    ActiveTab::Overview => self.render_overview_body(ui, pal),
                     ActiveTab::Cleaner => self.render_cleaner_body(ui, pal),
                     ActiveTab::Duplicates => self.render_duplicates_body(ui, pal),
+                    ActiveTab::LargeFiles => self.render_large_files_body(ui, pal),
+                    ActiveTab::EmptyFolders => self.render_empty_folders_body(ui, pal),
                     ActiveTab::Uninstall => self.render_uninstall_body(ui, pal),
                     ActiveTab::Disk => self.render_disk_body(ui, pal),
                     ActiveTab::Migration => self.render_migration_body(ui, pal),

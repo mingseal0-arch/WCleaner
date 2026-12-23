@@ -57,9 +57,18 @@ pub struct DuplicateScanOptions {
 impl Default for DuplicateScanOptions {
     fn default() -> Self {
         let mut roots = Vec::new();
-        if let Some(dl) = dirs::download_dir() {
-            if dl.is_dir() {
-                roots.push(dl);
+        for candidate in [
+            dirs::download_dir(),
+            dirs::desktop_dir(),
+            dirs::document_dir(),
+            dirs::picture_dir(),
+            dirs::video_dir(),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            if candidate.is_dir() && !roots.contains(&candidate) {
+                roots.push(candidate);
             }
         }
         Self {

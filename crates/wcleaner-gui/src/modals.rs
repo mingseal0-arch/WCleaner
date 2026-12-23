@@ -319,11 +319,18 @@ impl WCleanerApp {
                                             .file_name()
                                             .map(|n| n.to_string_lossy().to_string())
                                             .unwrap_or_else(|| item.detail.clone());
+                                        let mut meta_parts = vec![item.detail.clone()];
+                                        if item.size_bytes > 0 {
+                                            meta_parts.push(format_bytes(item.size_bytes));
+                                        }
+                                        if !item.modified.is_empty() {
+                                            meta_parts.push(item.modified.clone());
+                                        }
                                         (
                                             "DIR",
                                             pal.accent,
                                             name,
-                                            item.detail.clone(),
+                                            meta_parts.join("  ·  "),
                                             Some(p),
                                         )
                                     };
@@ -659,6 +666,8 @@ impl WCleanerApp {
                 RegIssueKind::InvalidCompat,
                 RegIssueKind::InvalidSharedDll,
                 RegIssueKind::InvalidFirewallRule,
+                RegIssueKind::InvalidFileAssoc,
+                RegIssueKind::InvalidContextMenu,
                 RegIssueKind::HistoryMru,
             ];
             let mut breakdown: Vec<String> = Vec::new();
@@ -718,6 +727,7 @@ impl WCleanerApp {
         if let ConfirmAction::Uninstall(apps) = action {
             let mut open = true;
             let title = s.modal_uninstall_title;
+            let en = matches!(lang, Lang::EnUs);
             egui::Window::new(title)
                 .open(&mut open)
                 .collapsible(false)
@@ -725,26 +735,110 @@ impl WCleanerApp {
                 .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
                 .frame(modal_frame(ctx, pal))
                 .show(ctx, |ui| {
-                    ui.set_min_width(420.0);
-                    let names: Vec<&str> = apps.iter().map(|a| a.name.as_str()).collect();
-                    let msg = fill(
-                        s.modal_uninstall_body,
-                        &[&apps.len().to_string(), &names.join("\n")],
-                    );
-                    ui.add(
-                        egui::Label::new(egui::RichText::new(msg).color(pal.text_secondary)).wrap(),
-                    );
-                    ui.add_space(6.0);
+                    ui.set_min_width(520.0);
                     ui.add(
                         egui::Label::new(
-                            egui::RichText::new(s.uninstall_watch_note)
-                                .small()
-                                .color(pal.text_muted),
+                            egui::RichText::new(if en {
+                                format!(
+                                    "The official uninstaller will be launched for {} app(s):",
+                                    apps.len()
+                                )
+                            } else {
+                                format!("即将启动以下 {} 个软件的官方卸载向导：", apps.len())
+                            })
+                            .size(12.4)
+                            .color(pal.text_secondary),
                         )
                         .wrap(),
                     );
-                    ui.add_space(12.0);
-                    ui.horizontal(|ui| {
+                    ui.add_space(10.0);
+
+                    egui::Frame::none()
+                        .fill(pal.bg_surface)
+                        .stroke(Stroke::new(1.0_f32, pal.border))
+                        .rounding(Rounding::same(8.0))
+                        .inner_margin(Margin::same(1.0))
+                        .show(ui, |ui| {
+                            egui::ScrollArea::vertical()
+                                .id_salt("uninstall_confirm_scroll")
+                                .max_height(240.0)
+                                .show(ui, |ui| {
+                                    for (idx, app) in apps.iter().enumerate() {
+                                        let row_w = ui.available_width();
+                                        let (rect, _) = ui.allocate_exact_size(
+                                            Vec2::new(row_w, 46.0),
+                                            Sense::hover(),
+                                        );
+                                        ui.painter().rect_filled(rect, Rounding::ZERO, pal.bg_card);
+                                        if idx + 1 < apps.len() {
+                                            ui.painter().line_segment(
+                                                [
+                                                    Pos2::new(rect.left() + 10.0, rect.bottom()),
+                                                    Pos2::new(rect.right() - 10.0, rect.bottom()),
+                                                ],
+                                                Stroke::new(1.0_f32, pal.border_light),
+                                            );
+                                        }
+                                        let inner = Rect::from_min_max(
+                                            Pos2::new(rect.left() + 12.0, rect.top() + 4.0),
+                                            Pos2::new(rect.right() - 12.0, rect.bottom() - 4.0),
+                                        );
+                                        let mut row_ui = ui.new_child(
+                                            egui::UiBuilder::new()
+                                                .max_rect(inner)
+                                                .layout(egui::Layout::left_to_right(
+                                                    egui::Align::Center,
+                                                )),
+                                        );
+                                        row_ui.spacing_mut().item_spacing.x = 8.0;
+                                        status_badge(&mut row_ui, "APP", pal.accent);
+                                        row_ui.vertical(|ui| {
+                                            ui.spacing_mut().item_spacing.y = 1.0;
+                                            let title_line = if app.version.trim().is_empty() {
+                                                app.name.clone()
+                                            } else {
+                                                format!("{}  {}", app.name, app.version)
+                                            };
+                                            ui.add(
+                                                egui::Label::new(
+                                                    egui::RichText::new(title_line)
+                                                        .size(12.6)
+                                                        .strong()
+                                                        .color(pal.text_primary),
+                                                )
+                                                .truncate(),
+                                            );
+                                            if !app.publisher.trim().is_empty() {
+                                                ui.add(
+                                                    egui::Label::new(
+                                                        egui::RichText::new(&app.publisher)
+                                                            .size(11.2)
+                                                            .color(pal.text_muted),
+                                                    )
+                                                    .truncate(),
+                                                );
+                                            }
+                                        });
+                                    }
+                                });
+                        });
+
+                    ui.add_space(10.0);
+                    ui.add(
+                        egui::Label::new(
+                            egui::RichText::new(if en {
+                                "WCleaner only launches the uninstaller and waits for it to finish, then scans leftover directories, caches & registry keys."
+                            } else {
+                                "卸载向导弹出后请按其提示完成操作；WCleaner 会在卸载结束后自动扫描未清理的安装目录、缓存与注册表残留。"
+                            })
+                            .size(11.6)
+                            .color(pal.text_muted),
+                        )
+                        .wrap(),
+                    );
+                    ui.add_space(14.0);
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.spacing_mut().item_spacing.x = 8.0;
                         if primary_cta_button(
                             ui,
                             pal,

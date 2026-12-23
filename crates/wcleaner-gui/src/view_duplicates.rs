@@ -22,14 +22,14 @@ impl WCleanerApp {
                         ui.spacing_mut().item_spacing.y = 8.0;
 
                         // Row 1: Filter TabList (left) + Action buttons (right)
-                        ui.horizontal(|ui| {
+                        ui.horizontal_centered(|ui| {
                             let opts = [
                                 (DupFilter::All, s.dup_filter_all),
                                 (DupFilter::SameContent, s.dup_filter_same_content),
                                 (DupFilter::SameName, s.dup_filter_same_name),
                                 (DupFilter::Numbered, s.dup_filter_numbered),
                             ];
-                            segmented_pills(ui, pal, &mut self.dup_filter, &opts);
+                            segmented_pills_inline(ui, pal, &mut self.dup_filter, &opts);
 
                             ui.with_layout(
                                 egui::Layout::right_to_left(egui::Align::Center),
@@ -99,12 +99,16 @@ impl WCleanerApp {
                         });
 
                         // Row 3: Quick preset dirs + SHA-256 checkbox
+                        let en = matches!(lang, Lang::EnUs);
                         ui.horizontal_wrapped(|ui| {
                             ui.spacing_mut().item_spacing.x = 6.0;
                             for (label, dir) in [
                                 (s.dup_preset_downloads, dirs::download_dir()),
                                 (s.dup_preset_desktop, dirs::desktop_dir()),
                                 (s.dup_preset_documents, dirs::document_dir()),
+                                (if en { "Pictures" } else { "图片" }, dirs::picture_dir()),
+                                (if en { "Videos" } else { "视频" }, dirs::video_dir()),
+                                (if en { "Music" } else { "音乐" }, dirs::audio_dir()),
                             ] {
                                 if let Some(d) = dir {
                                     let active = self.dup_options.roots.contains(&d);

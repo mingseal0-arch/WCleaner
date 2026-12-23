@@ -17,13 +17,17 @@ impl WCleanerApp {
                     .rounding(Rounding::same(8.0))
                     .inner_margin(Margin::symmetric(12.0, 8.0))
                     .show(ui, |ui| {
-                        let opts: &[(RegFilter, &str)] = &[
-                            (RegFilter::All, s.reg_filter_all),
-                            (RegFilter::Orphaned, s.reg_filter_orphaned),
-                            (RegFilter::StartupUninstall, s.reg_filter_startup),
-                            (RegFilter::History, s.reg_filter_history),
-                        ];
-                        segmented_pills(ui, pal, &mut self.reg_filter, opts);
+                        ui.set_min_width(ui.available_width());
+                        ui.horizontal_centered(|ui| {
+                            ui.spacing_mut().item_spacing.x = 4.0;
+                            let opts: &[(RegFilter, &str)] = &[
+                                (RegFilter::All, s.reg_filter_all),
+                                (RegFilter::Orphaned, s.reg_filter_orphaned),
+                                (RegFilter::StartupUninstall, s.reg_filter_startup),
+                                (RegFilter::History, s.reg_filter_history),
+                            ];
+                            segmented_pills_inline(ui, pal, &mut self.reg_filter, opts);
+                        });
                     });
             });
 

@@ -937,6 +937,7 @@ pub fn compact_pill_button(
 }
 
 /// Fluent 2 TabList / Pivot control — clean horizontal tabs with 2px Brand bottom indicator.
+/// Fixed height (28px) matches `compact_pill_button` so toolbars align cleanly.
 pub fn segmented_pills<T: Copy + PartialEq>(
     ui: &mut egui::Ui,
     pal: Palette,
@@ -944,50 +945,82 @@ pub fn segmented_pills<T: Copy + PartialEq>(
     options: &[(T, &str)],
 ) -> bool {
     let mut changed = false;
-    ui.horizontal(|ui| {
+    ui.horizontal_centered(|ui| {
         ui.spacing_mut().item_spacing.x = 4.0;
         for &(val, label) in options {
-            let active = *current == val;
-            let text_col = if active {
-                pal.text_primary
-            } else {
-                pal.text_secondary
-            };
-            let galley = ui.painter().layout_no_wrap(
-                label.to_string(),
-                egui::FontId::proportional(13.0),
-                text_col,
-            );
-            let desired = Vec2::new(galley.size().x + 18.0, 30.0);
-            let (rect, resp) = ui.allocate_exact_size(desired, Sense::click());
-            if resp.hovered() && !active {
-                ui.painter()
-                    .rect_filled(rect, Rounding::same(4.0), pal.bg_subtle);
-            }
-            if active {
-                // Signature Fluent 2 TabList bottom indicator bar
-                let ind = Rect::from_min_max(
-                    Pos2::new(rect.left() + 8.0, rect.bottom() - 2.5),
-                    Pos2::new(rect.right() - 8.0, rect.bottom()),
-                );
-                ui.painter()
-                    .rect_filled(ind, Rounding::same(1.5), pal.accent);
-            }
-            ui.painter().galley(
-                Pos2::new(
-                    rect.center().x - galley.size().x * 0.5,
-                    rect.center().y - galley.size().y * 0.5 - 1.0,
-                ),
-                galley,
-                text_col,
-            );
-            if resp.clicked() && !active {
-                *current = val;
+            if draw_tab_item(ui, pal, val, label, current) {
                 changed = true;
             }
         }
     });
     changed
+}
+
+/// Renders Fluent 2 TabList items directly into the caller's layout (useful
+/// inside `right_to_left(Align::Center)` toolbars to avoid nested-horizontal
+/// vertical drift).
+pub fn segmented_pills_inline<T: Copy + PartialEq>(
+    ui: &mut egui::Ui,
+    pal: Palette,
+    current: &mut T,
+    options: &[(T, &str)],
+) -> bool {
+    let mut changed = false;
+    for &(val, label) in options {
+        if draw_tab_item(ui, pal, val, label, current) {
+            changed = true;
+        }
+    }
+    changed
+}
+
+fn draw_tab_item<T: Copy + PartialEq>(
+    ui: &mut egui::Ui,
+    pal: Palette,
+    val: T,
+    label: &str,
+    current: &mut T,
+) -> bool {
+    let active = *current == val;
+    let text_col = if active {
+        pal.text_primary
+    } else {
+        pal.text_secondary
+    };
+    let galley = ui.painter().layout_no_wrap(
+        label.to_string(),
+        egui::FontId::proportional(12.5),
+        text_col,
+    );
+    let desired = Vec2::new(galley.size().x + 18.0, 28.0);
+    let (rect, resp) = ui.allocate_exact_size(desired, Sense::click());
+    if resp.hovered() && !active {
+        ui.painter()
+            .rect_filled(rect, Rounding::same(4.0), pal.bg_subtle);
+    }
+    if active {
+        // Signature Fluent 2 TabList bottom indicator bar
+        let ind = Rect::from_min_max(
+            Pos2::new(rect.left() + 8.0, rect.bottom() - 2.0),
+            Pos2::new(rect.right() - 8.0, rect.bottom()),
+        );
+        ui.painter()
+            .rect_filled(ind, Rounding::same(1.0), pal.accent);
+    }
+    ui.painter().galley(
+        Pos2::new(
+            rect.center().x - galley.size().x * 0.5,
+            rect.center().y - galley.size().y * 0.5,
+        ),
+        galley,
+        text_col,
+    );
+    if resp.clicked() && !active {
+        *current = val;
+        true
+    } else {
+        false
+    }
 }
 
 /// Clean card container for Settings / Custom sections.

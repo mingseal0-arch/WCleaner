@@ -588,6 +588,8 @@ impl WCleanerApp {
             let _ = tx.send(WorkerEvent::ResidualsCleaned {
                 cleaned: summary.cleaned,
                 failed: summary.failed,
+                errors: summary.errors,
+                needs_elevation: summary.needs_elevation,
             });
             ctx.request_repaint();
         });
@@ -1462,20 +1464,31 @@ impl WCleanerApp {
                         ToastKind::Info,
                     ));
                 }
-                WorkerEvent::ResidualsCleaned { cleaned, failed } => {
+                WorkerEvent::ResidualsCleaned {
+                    cleaned,
+                    failed,
+                    errors,
+                    needs_elevation,
+                } => {
                     let s = strings(self.settings.language);
                     let kind = if failed > 0 {
                         ToastKind::Warning
                     } else {
                         ToastKind::Success
                     };
-                    self.toast = Some((
-                        fill(
-                            s.uninstall_residual_done,
-                            &[&cleaned.to_string(), &failed.to_string()],
-                        ),
-                        kind,
-                    ));
+                    let mut msg = fill(
+                        s.uninstall_residual_done,
+                        &[&cleaned.to_string(), &failed.to_string()],
+                    );
+                    if !errors.is_empty() {
+                        let brief = errors.iter().take(2).cloned().collect::<Vec<_>>().join("；");
+                        msg.push_str(&format!("（{}）", brief));
+                    }
+                    if needs_elevation && !is_running_as_admin() {
+                        msg.push_str(" — 需要管理员权限删除 Program Files 或 HKLM 残留");
+                        self.confirm_modal = Some(ConfirmAction::ElevateForClean(failed));
+                    }
+                    self.toast = Some((msg, kind));
                 }
                 WorkerEvent::UninstallProcessesDetected { .. }
                 | WorkerEvent::UninstallProcessesClosed { .. }
@@ -1811,6 +1824,48 @@ impl WCleanerApp {
                             ));
                         }
                     }
+                }
+                WorkerEvent::OverviewChecked {
+                    cache_count,
+                    cache_bytes,
+                    reg_count,
+                    orphan_count,
+                } => {
+                    self.overview_stats = Some((cache_count, cache_bytes, reg_count, orphan_count));
+                    self.toast = Some((
+                        format!(
+                            "体检完成：可清理缓存 {} ({cache_count} 项) · 注册表 {reg_count} 项 · 孤立残留 {orphan_count} 项",
+                            format_bytes(cache_bytes)
+                        ),
+                        ToastKind::Success,
+                    ));
+                }
+                WorkerEvent::LargeFilesScanned(items) => {
+                    let count = items.len();
+                    let total: u64 = items.iter().map(|i| i.size).sum();
+                    self.large_results = items;
+                    self.large_selected.clear();
+                    self.toast = Some((
+                        format!("发现 {count} 个大文件，共 {}", format_bytes(total)),
+                        if count == 0 {
+                            ToastKind::Success
+                        } else {
+                            ToastKind::Info
+                        },
+                    ));
+                }
+                WorkerEvent::EmptyFoldersScanned(dirs) => {
+                    let count = dirs.len();
+                    self.empty_results = dirs;
+                    self.empty_selected.clear();
+                    self.toast = Some((
+                        format!("发现 {count} 个空文件夹"),
+                        if count == 0 {
+                            ToastKind::Success
+                        } else {
+                            ToastKind::Info
+                        },
+                    ));
                 }
                 WorkerEvent::DiskAnalyzed(node) => {
                     self.disk_nav_path.clear();

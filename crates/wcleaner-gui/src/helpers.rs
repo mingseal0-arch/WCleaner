@@ -451,7 +451,7 @@ pub(crate) fn collect_residuals(
     for item in scan_residuals(app) {
         let key = match &item.kind {
             ResidualKind::Directory(p) => {
-                format!("dir:{}", p.to_string_lossy().to_ascii_lowercase())
+                format!("dir:{}", wcleaner_core::uninstall::normalize_dir_key(p))
             }
             ResidualKind::RegistryKey(k) => format!("reg:{}", k.to_ascii_lowercase()),
         };

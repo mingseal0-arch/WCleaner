@@ -259,8 +259,36 @@ impl TweakDatabase {
         }
     }
 
-    /// Checks whether SSD TRIM (`DisableDeleteNotify`) is enabled.
-    pub fn query_ssd_trim() -> Result<String> {
+    /// Returns the active Windows power plan: `Some(true)` for High Performance,
+    /// `Some(false)` for Balanced, `None` for any other/custom plan.
+    pub fn get_active_power_plan() -> Option<bool> {
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            let out = std::process::Command::new("powercfg")
+                .args(["/getactivescheme"])
+                .creation_flags(CREATE_NO_WINDOW)
+                .output()
+                .ok()?;
+            if !out.status.success() {
+                return None;
+            }
+            let text = String::from_utf8_lossy(&out.stdout).to_ascii_lowercase();
+            if text.contains("8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c") {
+                Some(true)
+            } else if text.contains("381b4222-f694-41f0-9685-ff5bb260df2e") {
+                Some(false)
+            } else {
+                None
+            }
+        }
+        #[cfg(not(windows))]
+        None
+    }
+
+    /// Queries SSD TRIM (`DisableDeleteNotify`) state: `Some(true)` enabled, `Some(false)` disabled.
+    pub fn query_ssd_trim_state() -> Option<bool> {
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
@@ -268,18 +296,56 @@ impl TweakDatabase {
             let out = std::process::Command::new("fsutil")
                 .args(["behavior", "query", "DisableDeleteNotify"])
                 .creation_flags(CREATE_NO_WINDOW)
-                .output()?;
+                .output()
+                .ok()?;
             let text = String::from_utf8_lossy(&out.stdout);
             if text.contains("= 0") {
-                Ok("SSD TRIM 已开启".into())
+                Some(true)
             } else if text.contains("= 1") {
-                Ok("SSD TRIM 当前已关闭".into())
+                Some(false)
             } else {
-                Ok("已完成 TRIM 状态查询".into())
+                None
             }
         }
         #[cfg(not(windows))]
-        Ok("non-windows".into())
+        None
+    }
+
+    /// Enables or disables SSD TRIM (`fsutil behavior set DisableDeleteNotify 0|1`).
+    pub fn set_ssd_trim(enable: bool) -> Result<String> {
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            let val = if enable { "0" } else { "1" };
+            let out = std::process::Command::new("fsutil")
+                .args(["behavior", "set", "DisableDeleteNotify", val])
+                .creation_flags(CREATE_NO_WINDOW)
+                .output()?;
+            if out.status.success() {
+                Ok(if enable {
+                    "已开启 SSD TRIM".into()
+                } else {
+                    "已关闭 SSD TRIM".into()
+                })
+            } else {
+                Err(anyhow!("需以管理员权限运行才能修改 SSD TRIM 状态"))
+            }
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = enable;
+            Ok("non-windows".into())
+        }
+    }
+
+    /// Checks whether SSD TRIM (`DisableDeleteNotify`) is enabled.
+    pub fn query_ssd_trim() -> Result<String> {
+        match Self::query_ssd_trim_state() {
+            Some(true) => Ok("SSD TRIM 当前已开启".into()),
+            Some(false) => Ok("SSD TRIM 当前已关闭".into()),
+            None => Ok("已完成 TRIM 状态查询".into()),
+        }
     }
 
     pub fn restart_explorer() -> Result<()> {
@@ -672,6 +738,58 @@ pub fn list_startup_entries() -> Vec<StartupEntry> {
                 }
             }
         }
+        // Windows Startup folders (per-user + all-users)
+        for (scope, dir) in startup_folder_roots() {
+            if let Ok(rd) = std::fs::read_dir(&dir) {
+                for entry in rd.flatten() {
+                    let p = entry.path();
+                    if !p.is_file() {
+                        continue;
+                    }
+                    let ext = p
+                        .extension()
+                        .and_then(|e| e.to_str())
+                        .unwrap_or("")
+                        .to_ascii_lowercase();
+                    if !matches!(ext.as_str(), "lnk" | "url" | "exe" | "bat" | "cmd") {
+                        continue;
+                    }
+                    let name = p
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .unwrap_or("")
+                        .to_string();
+                    out.push(StartupEntry {
+                        name,
+                        command: p.to_string_lossy().to_string(),
+                        scope,
+                        enabled: true,
+                    });
+                }
+            }
+        }
+        // Disabled Startup-folder items saved under %LOCALAPPDATA%\WCleaner\DisabledStartup
+        if let Some(dis_dir) = disabled_startup_folder() {
+            if let Ok(rd) = std::fs::read_dir(&dis_dir) {
+                for entry in rd.flatten() {
+                    let p = entry.path();
+                    if !p.is_file() {
+                        continue;
+                    }
+                    let name = p
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .unwrap_or("")
+                        .to_string();
+                    out.push(StartupEntry {
+                        name,
+                        command: p.to_string_lossy().to_string(),
+                        scope: "DIR",
+                        enabled: false,
+                    });
+                }
+            }
+        }
         out.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
         out
     }
@@ -679,10 +797,51 @@ pub fn list_startup_entries() -> Vec<StartupEntry> {
     Vec::new()
 }
 
+#[cfg(windows)]
+fn startup_folder_roots() -> Vec<(&'static str, std::path::PathBuf)> {
+    let mut roots = Vec::new();
+    if let Some(appdata) = std::env::var_os("APPDATA") {
+        let p = std::path::PathBuf::from(appdata)
+            .join(r"Microsoft\Windows\Start Menu\Programs\Startup");
+        if p.is_dir() {
+            roots.push(("DIR", p));
+        }
+    }
+    if let Some(pd) = std::env::var_os("ProgramData") {
+        let p = std::path::PathBuf::from(pd)
+            .join(r"Microsoft\Windows\Start Menu\Programs\Startup");
+        if p.is_dir() {
+            roots.push(("DIR", p));
+        }
+    }
+    roots
+}
+
+#[cfg(windows)]
+fn disabled_startup_folder() -> Option<std::path::PathBuf> {
+    dirs::data_local_dir().map(|d| d.join("WCleaner").join("DisabledStartup"))
+}
+
 /// Safely enables or disables a startup entry without losing its original command.
 pub fn set_startup_enabled(entry: &StartupEntry, enable: bool) -> Result<()> {
     #[cfg(windows)]
     {
+        if entry.scope == "DIR" {
+            let src = std::path::PathBuf::from(&entry.command);
+            let dst_dir = if enable {
+                startup_folder_roots()
+                    .into_iter()
+                    .next()
+                    .map(|(_, p)| p)
+                    .ok_or_else(|| anyhow!("找不到用户 Startup 目录"))?
+            } else {
+                disabled_startup_folder().ok_or_else(|| anyhow!("无法定位禁用缓存目录"))?
+            };
+            std::fs::create_dir_all(&dst_dir)?;
+            let dst = dst_dir.join(&entry.name);
+            std::fs::rename(&src, &dst)?;
+            return Ok(());
+        }
         use winreg::enums::*;
         use winreg::RegKey;
         let hive = if entry.scope == "HKLM" {
@@ -714,9 +873,10 @@ pub fn set_startup_enabled(entry: &StartupEntry, enable: bool) -> Result<()> {
     }
 }
 
-/// A shell context menu entry under `HKCU\Software\Classes\{*,Directory,Directory\Background}\shell\*`.
+/// A shell context menu entry under `HKCU`/`HKLM\Software\Classes\...\shell\*`.
 #[derive(Debug, Clone)]
 pub struct ContextMenuEntry {
+    pub hive: &'static str,
     pub name: String,
     pub sub_key: String,
     pub location: &'static str,
@@ -730,28 +890,49 @@ pub fn list_context_menu_entries() -> Vec<ContextMenuEntry> {
         use winreg::enums::*;
         use winreg::RegKey;
         let roots = [
-            (r"Software\Classes\*\shell", "文件右键"),
-            (r"Software\Classes\Directory\shell", "文件夹右键"),
-            (r"Software\Classes\Directory\Background\shell", "目录空白处"),
+            ("HKCU", HKEY_CURRENT_USER, r"Software\Classes\*\shell", "文件右键"),
+            ("HKCU", HKEY_CURRENT_USER, r"Software\Classes\Directory\shell", "文件夹右键"),
+            ("HKCU", HKEY_CURRENT_USER, r"Software\Classes\Directory\Background\shell", "目录空白处"),
+            ("HKLM", HKEY_LOCAL_MACHINE, r"SOFTWARE\Classes\*\shell", "文件右键"),
+            ("HKLM", HKEY_LOCAL_MACHINE, r"SOFTWARE\Classes\Directory\shell", "文件夹右键"),
+            ("HKLM", HKEY_LOCAL_MACHINE, r"SOFTWARE\Classes\Directory\Background\shell", "目录空白处"),
+            ("HKLM", HKEY_LOCAL_MACHINE, r"SOFTWARE\Classes\Drive\shell", "磁盘驱动器"),
+            ("HKLM", HKEY_LOCAL_MACHINE, r"SOFTWARE\Classes\DesktopBackground\shell", "桌面空白处"),
         ];
-        let cu = RegKey::predef(HKEY_CURRENT_USER);
         let mut out = Vec::new();
-        for (root_path, location) in roots {
-            let Ok(root_key) = cu.open_subkey_with_flags(root_path, KEY_READ) else {
+        let mut seen = std::collections::HashSet::new();
+        for (hive_name, hkey, root_path, location) in roots {
+            let root = RegKey::predef(hkey);
+            let Ok(root_key) = root.open_subkey_with_flags(root_path, KEY_READ) else {
                 continue;
             };
-            for name in root_key.enum_keys().flatten() {
-                let sub_key = format!(r"{root_path}\{name}");
-                let Ok(item_key) = cu.open_subkey_with_flags(&sub_key, KEY_READ) else {
+            for raw_name in root_key.enum_keys().flatten() {
+                let sub_key = format!(r"{root_path}\{raw_name}");
+                let dedup = format!("{hive_name}|{}", sub_key.to_ascii_lowercase());
+                if !seen.insert(dedup) {
+                    continue;
+                }
+                let Ok(item_key) = root.open_subkey_with_flags(&sub_key, KEY_READ) else {
                     continue;
                 };
-                let command = cu
+                let command = root
                     .open_subkey_with_flags(format!(r"{sub_key}\command"), KEY_READ)
                     .ok()
                     .and_then(|k| k.get_value::<String, _>("").ok())
                     .unwrap_or_default();
+                let mui_verb: String = item_key.get_value("MUIVerb").unwrap_or_default();
+                let default_label: String = item_key.get_value("").unwrap_or_default();
+                // Prefer readable label over internal registry key name.
+                let name = if !default_label.trim().is_empty() && !default_label.starts_with('@') {
+                    default_label.trim().replace('&', "")
+                } else if !mui_verb.trim().is_empty() && !mui_verb.starts_with('@') {
+                    mui_verb.trim().replace('&', "")
+                } else {
+                    raw_name.clone()
+                };
                 let enabled = item_key.get_value::<String, _>("LegacyDisable").is_err();
                 out.push(ContextMenuEntry {
+                    hive: hive_name,
                     name,
                     sub_key,
                     location,
@@ -773,8 +954,12 @@ pub fn set_context_menu_enabled(entry: &ContextMenuEntry, enable: bool) -> Resul
     {
         use winreg::enums::*;
         use winreg::RegKey;
-        let cu = RegKey::predef(HKEY_CURRENT_USER);
-        let key = cu.open_subkey_with_flags(&entry.sub_key, KEY_SET_VALUE)?;
+        let root = if entry.hive == "HKLM" {
+            RegKey::predef(HKEY_LOCAL_MACHINE)
+        } else {
+            RegKey::predef(HKEY_CURRENT_USER)
+        };
+        let key = root.open_subkey_with_flags(&entry.sub_key, KEY_SET_VALUE)?;
         if enable {
             let _ = key.delete_value("LegacyDisable");
         } else {

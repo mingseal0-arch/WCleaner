@@ -34,8 +34,29 @@ impl WCleanerApp {
                             .color(pal.text_primary),
                     );
                     let section_label = match self.tab {
+                        ActiveTab::Overview => {
+                            if matches!(lang, Lang::EnUs) {
+                                "Overview"
+                            } else {
+                                "状态总览"
+                            }
+                        }
                         ActiveTab::Cleaner => s.nav_clean,
                         ActiveTab::Duplicates => s.nav_dups,
+                        ActiveTab::LargeFiles => {
+                            if matches!(lang, Lang::EnUs) {
+                                "Large Files"
+                            } else {
+                                "大文件查找"
+                            }
+                        }
+                        ActiveTab::EmptyFolders => {
+                            if matches!(lang, Lang::EnUs) {
+                                "Empty Folders"
+                            } else {
+                                "空文件夹清理"
+                            }
+                        }
                         ActiveTab::Uninstall => s.nav_uninstall,
                         ActiveTab::Disk => s.nav_disk,
                         ActiveTab::Migration => {
@@ -126,6 +147,112 @@ impl WCleanerApp {
         let s = strings(self.settings.language);
 
         let (headline, sub_left, sub_right, cta_icon, cta_label, cta_action) = match self.tab {
+            ActiveTab::Overview => {
+                let en = matches!(self.settings.language, Lang::EnUs);
+                if self.busy {
+                    (
+                        if en {
+                            "Running System Checkup…".to_string()
+                        } else {
+                            "正在执行全面体检…".to_string()
+                        },
+                        String::new(),
+                        String::new(),
+                        Some(VecIcon::Ban),
+                        s.btn_cancel.to_string(),
+                        0u8,
+                    )
+                } else {
+                    (
+                        if en {
+                            "System Overview".to_string()
+                        } else {
+                            "状态总览".to_string()
+                        },
+                        String::new(),
+                        String::new(),
+                        Some(VecIcon::Search),
+                        if en {
+                            "Full Checkup".to_string()
+                        } else {
+                            "一键全面体检".to_string()
+                        },
+                        15u8,
+                    )
+                }
+            }
+            ActiveTab::LargeFiles => {
+                let en = matches!(self.settings.language, Lang::EnUs);
+                if self.busy {
+                    (
+                        if en {
+                            "Scanning Large Files…".to_string()
+                        } else {
+                            "正在扫描大文件…".to_string()
+                        },
+                        String::new(),
+                        String::new(),
+                        Some(VecIcon::Ban),
+                        s.btn_cancel.to_string(),
+                        0u8,
+                    )
+                } else {
+                    (
+                        if self.large_results.is_empty() {
+                            if en {
+                                "Large Files".to_string()
+                            } else {
+                                "大文件查找".to_string()
+                            }
+                        } else {
+                            format!(
+                                "{} · {}",
+                                if en { "Found" } else { "发现" },
+                                format!("{} 项", self.large_results.len())
+                            )
+                        },
+                        String::new(),
+                        String::new(),
+                        Some(VecIcon::Search),
+                        s.btn_scan_now.to_string(),
+                        16u8,
+                    )
+                }
+            }
+            ActiveTab::EmptyFolders => {
+                let en = matches!(self.settings.language, Lang::EnUs);
+                if self.busy {
+                    (
+                        if en {
+                            "Scanning Empty Folders…".to_string()
+                        } else {
+                            "正在扫描空文件夹…".to_string()
+                        },
+                        String::new(),
+                        String::new(),
+                        Some(VecIcon::Ban),
+                        s.btn_cancel.to_string(),
+                        0u8,
+                    )
+                } else {
+                    (
+                        if self.empty_results.is_empty() {
+                            if en {
+                                "Empty Folders".to_string()
+                            } else {
+                                "空文件夹清理".to_string()
+                            }
+                        } else {
+                            format!("发现 {} 个空文件夹", self.empty_results.len())
+                        },
+                        String::new(),
+                        String::new(),
+                        Some(VecIcon::Search),
+                        s.btn_scan_now.to_string(),
+                        17u8,
+                    )
+                }
+            }
             ActiveTab::Cleaner => {
                 let en = matches!(self.settings.language, Lang::EnUs);
                 if self.busy {
@@ -171,24 +298,14 @@ impl WCleanerApp {
                         1u8,
                     )
                 } else {
-                    let sel = self.direct_catalog_selected.len();
-                    let total = self.direct_catalog.len();
                     (
                         if en {
-                            "Junk & Cache Cleaner".to_string()
+                            "Cache Cleaner".to_string()
                         } else {
-                            "垃圾与缓存清理".to_string()
+                            "缓存清理".to_string()
                         },
-                        if en {
-                            "Windows · Browser · App · AI/Dev".to_string()
-                        } else {
-                            "Windows · 浏览器 · 应用 · AI 与开发缓存".to_string()
-                        },
-                        if en {
-                            format!("{sel}/{total} selected")
-                        } else {
-                            format!("已选 {sel}/{total} 项（含 AI 缓存）")
-                        },
+                        String::new(),
+                        String::new(),
                         None,
                         s.btn_scan_now.to_string(),
                         2u8,
@@ -232,7 +349,7 @@ impl WCleanerApp {
                     )
                 } else {
                     (
-                        s.hdr_dup_find.to_string(),
+                        s.nav_dups.to_string(),
                         fill(
                             s.hdr_dup_dirs_pending,
                             &[&self.dup_options.roots.len().to_string()],
@@ -286,7 +403,7 @@ impl WCleanerApp {
                     )
                 } else {
                     (
-                        s.hdr_uninstall_title.to_string(),
+                        s.nav_uninstall.to_string(),
                         s.hdr_uninstall_scope.to_string(),
                         String::new(),
                         None,
@@ -359,7 +476,7 @@ impl WCleanerApp {
                     )
                 } else {
                     (
-                        s.hdr_reg_title.to_string(),
+                        s.nav_registry.to_string(),
                         s.hdr_reg_scope.to_string(),
                         if total > 0 {
                             fill(s.hdr_reg_total, &[&total.to_string()])
@@ -413,7 +530,7 @@ impl WCleanerApp {
                     )
                 } else {
                     (
-                        s.hdr_disk_title.to_string(),
+                        s.nav_disk.to_string(),
                         self.disk_target.display().to_string(),
                         disk_status,
                         None,
@@ -423,11 +540,6 @@ impl WCleanerApp {
                 }
             }
             ActiveTab::Migration => {
-                let active_count = self
-                    .migration_records
-                    .iter()
-                    .filter(|r| r.status == wcleaner_core::migration::RecordStatus::Active)
-                    .count();
                 if self.busy {
                     (
                         "正在执行目录迁移事务…".to_string(),
@@ -439,27 +551,27 @@ impl WCleanerApp {
                     )
                 } else if self.mig_precheck.as_ref().is_some_and(|r| r.ok()) {
                     (
-                        "目录无感迁移".to_string(),
-                        "预检已通过，可执行迁移".to_string(),
-                        format!("生效中的迁移：{active_count}"),
+                        "目录迁移".to_string(),
+                        String::new(),
+                        String::new(),
                         Some(VecIcon::Export),
                         "执行无感迁移…".to_string(),
                         14u8,
                     )
                 } else {
                     (
-                        "目录无感迁移".to_string(),
-                        format!("生效中的迁移：{active_count}"),
-                        format!("历史记录：{}", self.migration_records.len()),
+                        "目录迁移".to_string(),
+                        String::new(),
+                        String::new(),
                         Some(VecIcon::Search),
                         "运行预检".to_string(),
                         13u8,
                     )
                 }
             }
-            _ => return,
         };
 
+        let _ = (sub_left, sub_right);
         egui::Frame::none()
             .fill(pal.bg_canvas)
             .inner_margin(Margin::symmetric(16.0, 10.0))
@@ -470,43 +582,20 @@ impl WCleanerApp {
                     .rounding(Rounding::same(8.0))
                     .inner_margin(Margin::symmetric(18.0, 14.0))
                     .show(ui, |ui| {
-                        ui.horizontal(|ui| {
+                        ui.horizontal_centered(|ui| {
                             ui.vertical(|ui| {
-                                ui.horizontal(|ui| {
-                                    let dot_col = if self.busy { pal.accent } else { pal.green };
-                                    let (dot_rect, _) =
-                                        ui.allocate_exact_size(Vec2::splat(9.0), Sense::hover());
-                                    ui.painter().circle_filled(dot_rect.center(), 4.2, dot_col);
-                                    ui.label(
-                                        egui::RichText::new(&headline)
-                                            .size(19.5)
-                                            .strong()
-                                            .color(pal.text_primary),
-                                    );
-                                });
-                                ui.add_space(3.0);
-                                ui.horizontal(|ui| {
-                                    ui.label(
-                                        egui::RichText::new(&sub_left)
-                                            .size(12.4)
-                                            .color(pal.green)
-                                            .strong(),
-                                    );
-                                    if !sub_right.is_empty() {
-                                        ui.label(egui::RichText::new("·").color(pal.text_muted));
-                                        ui.label(
-                                            egui::RichText::new(&sub_right)
-                                                .size(12.4)
-                                                .color(pal.text_secondary),
-                                        );
-                                    }
-                                });
+                                ui.label(
+                                    egui::RichText::new(&headline)
+                                        .size(19.0)
+                                        .strong()
+                                        .color(pal.text_primary),
+                                );
 
                                 let total = self.progress_total.load(Ordering::Relaxed);
                                 if self.busy && total > 0 {
                                     let done =
                                         self.progress_done.load(Ordering::Relaxed).min(total);
-                                    ui.add_space(4.0);
+                                    ui.add_space(6.0);
                                     ui.add(
                                         egui::ProgressBar::new(done as f32 / total as f32)
                                             .desired_width(240.0)
@@ -606,6 +695,9 @@ impl WCleanerApp {
                                             }
                                             13 => self.start_migration_precheck(),
                                             14 => self.mig_confirm_open = true,
+                                            15 => self.start_overview_check(),
+                                            16 => self.start_scan_large_files(),
+                                            17 => self.start_scan_empty_folders(),
                                             _ => {}
                                         }
                                     }
@@ -634,14 +726,26 @@ impl WCleanerApp {
                     .inner_margin(Margin::symmetric(10.0, 12.0)),
             )
             .show(ctx, |ui| {
-                let mig_label = if matches!(self.settings.language, Lang::EnUs) {
-                    "Migration"
-                } else {
-                    "目录迁移"
-                };
+                let en = matches!(self.settings.language, Lang::EnUs);
+                let mig_label = if en { "Migration" } else { "目录迁移" };
                 let primary_tabs = [
+                    (
+                        ActiveTab::Overview,
+                        VecIcon::Sun,
+                        if en { "Overview" } else { "状态总览" },
+                    ),
                     (ActiveTab::Cleaner, VecIcon::Shield, s.nav_clean),
                     (ActiveTab::Duplicates, VecIcon::Layers, s.nav_dups),
+                    (
+                        ActiveTab::LargeFiles,
+                        VecIcon::FileDoc,
+                        if en { "Large Files" } else { "大文件查找" },
+                    ),
+                    (
+                        ActiveTab::EmptyFolders,
+                        VecIcon::Folder,
+                        if en { "Empty Folders" } else { "空文件夹清理" },
+                    ),
                     (ActiveTab::Uninstall, VecIcon::AppRemove, s.nav_uninstall),
                     (ActiveTab::Disk, VecIcon::Folder, s.nav_disk),
                     (ActiveTab::Migration, VecIcon::Export, mig_label),

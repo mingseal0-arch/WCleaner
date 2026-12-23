@@ -32,7 +32,7 @@ impl WCleanerApp {
                     .inner_margin(Margin::symmetric(12.0, 8.0))
                     .show(ui, |ui| {
                         ui.set_min_width(ui.available_width());
-                        ui.horizontal(|ui| {
+                        ui.horizontal_centered(|ui| {
                             ui.label(
                                 egui::RichText::new(fill(
                                     s.uninstall_heading,

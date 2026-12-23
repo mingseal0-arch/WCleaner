@@ -319,34 +319,52 @@ pub fn scan_registry_issues(cancel: &AtomicBool) -> Vec<RegIssue> {
         }
     }
 
-    // 3. Invalid Startup Entries (Run / RunOnce)
-    let run_keys: &[(&str, HKEY, &str)] = &[
+    // 3. Invalid Startup Entries (Run / RunOnce, 64-bit & 32-bit views)
+    let kf64 = KEY_READ | KEY_WOW64_64KEY;
+    let kf32 = KEY_READ | KEY_WOW64_32KEY;
+    let run_keys: &[(&str, HKEY, u32, &str)] = &[
         (
             "HKCU",
             HKEY_CURRENT_USER,
+            KEY_READ,
             r"Software\Microsoft\Windows\CurrentVersion\Run",
         ),
         (
             "HKCU",
             HKEY_CURRENT_USER,
+            KEY_READ,
             r"Software\Microsoft\Windows\CurrentVersion\RunOnce",
         ),
         (
             "HKLM",
             HKEY_LOCAL_MACHINE,
+            kf64,
             r"SOFTWARE\Microsoft\Windows\CurrentVersion\Run",
         ),
         (
             "HKLM",
             HKEY_LOCAL_MACHINE,
+            kf64,
+            r"SOFTWARE\Microsoft\Windows\CurrentVersion\RunOnce",
+        ),
+        (
+            "HKLM",
+            HKEY_LOCAL_MACHINE,
+            kf32,
             r"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Run",
         ),
+        (
+            "HKLM",
+            HKEY_LOCAL_MACHINE,
+            kf32,
+            r"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\RunOnce",
+        ),
     ];
-    for &(hive_name, hive, sub_key) in run_keys {
+    for &(hive_name, hive, flags, sub_key) in run_keys {
         if cancel.load(Ordering::Relaxed) {
             break;
         }
-        if let Ok(key) = RegKey::predef(hive).open_subkey_with_flags(sub_key, KEY_READ) {
+        if let Ok(key) = RegKey::predef(hive).open_subkey_with_flags(sub_key, flags) {
             for item in key.enum_values().flatten() {
                 if cancel.load(Ordering::Relaxed) {
                     break;
@@ -373,29 +391,37 @@ pub fn scan_registry_issues(cancel: &AtomicBool) -> Vec<RegIssue> {
         }
     }
 
-    // 4. Invalid App Paths
-    let app_paths_keys: &[(&str, HKEY, &str)] = &[
+    // 4. Invalid App Paths (64-bit & 32-bit views)
+    let app_paths_keys: &[(&str, HKEY, u32, &str)] = &[
         (
             "HKCU",
             HKEY_CURRENT_USER,
+            KEY_READ,
             r"Software\Microsoft\Windows\CurrentVersion\App Paths",
         ),
         (
             "HKLM",
             HKEY_LOCAL_MACHINE,
+            kf64,
             r"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths",
         ),
+        (
+            "HKLM",
+            HKEY_LOCAL_MACHINE,
+            kf32,
+            r"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\App Paths",
+        ),
     ];
-    for &(hive_name, hive, base_key) in app_paths_keys {
+    for &(hive_name, hive, flags, base_key) in app_paths_keys {
         if cancel.load(Ordering::Relaxed) {
             break;
         }
-        if let Ok(root) = RegKey::predef(hive).open_subkey_with_flags(base_key, KEY_READ) {
+        if let Ok(root) = RegKey::predef(hive).open_subkey_with_flags(base_key, flags) {
             for sub_name in root.enum_keys().flatten() {
                 if cancel.load(Ordering::Relaxed) {
                     break;
                 }
-                if let Ok(sub) = root.open_subkey_with_flags(&sub_name, KEY_READ) {
+                if let Ok(sub) = root.open_subkey_with_flags(&sub_name, flags) {
                     if let Ok(default_val) = sub.get_value::<String, _>("") {
                         if let Some(exe_path) = extract_local_exe_path(&default_val, &expander) {
                             if !Path::new(&exe_path).exists() {
@@ -418,34 +444,37 @@ pub fn scan_registry_issues(cancel: &AtomicBool) -> Vec<RegIssue> {
         }
     }
 
-    // 5. Invalid Uninstall Entries
-    let uninstall_keys: &[(&str, HKEY, &str)] = &[
+    // 5. Invalid Uninstall Entries (64-bit & 32-bit views, plus QuietUninstallString)
+    let uninstall_keys: &[(&str, HKEY, u32, &str)] = &[
         (
             "HKCU",
             HKEY_CURRENT_USER,
+            KEY_READ,
             r"Software\Microsoft\Windows\CurrentVersion\Uninstall",
         ),
         (
             "HKLM",
             HKEY_LOCAL_MACHINE,
+            kf64,
             r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall",
         ),
         (
             "HKLM",
             HKEY_LOCAL_MACHINE,
+            kf32,
             r"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall",
         ),
     ];
-    for &(hive_name, hive, base_key) in uninstall_keys {
+    for &(hive_name, hive, flags, base_key) in uninstall_keys {
         if cancel.load(Ordering::Relaxed) {
             break;
         }
-        if let Ok(root) = RegKey::predef(hive).open_subkey_with_flags(base_key, KEY_READ) {
+        if let Ok(root) = RegKey::predef(hive).open_subkey_with_flags(base_key, flags) {
             for sub_name in root.enum_keys().flatten() {
                 if cancel.load(Ordering::Relaxed) {
                     break;
                 }
-                let Ok(sub) = root.open_subkey_with_flags(&sub_name, KEY_READ) else {
+                let Ok(sub) = root.open_subkey_with_flags(&sub_name, flags) else {
                     continue;
                 };
                 // Skip Windows system components
@@ -456,10 +485,18 @@ pub fn scan_registry_issues(cancel: &AtomicBool) -> Vec<RegIssue> {
                     .get_value::<String, _>("DisplayName")
                     .unwrap_or_else(|_| sub_name.clone());
                 let uninstall_str: String = sub.get_value("UninstallString").unwrap_or_default();
+                let quiet_str: String = sub
+                    .get_value("QuietUninstallString")
+                    .unwrap_or_default();
                 let install_loc: String = sub.get_value("InstallLocation").unwrap_or_default();
+                let effective_uninst = if !uninstall_str.trim().is_empty() {
+                    &uninstall_str
+                } else {
+                    &quiet_str
+                };
 
-                // Check UninstallString first (skip MSI installers)
-                if let Some(uninst_exe) = extract_local_exe_path(&uninstall_str, &expander) {
+                // Check UninstallString/QuietUninstallString first (skip MSI wrappers)
+                if let Some(uninst_exe) = extract_local_exe_path(effective_uninst, &expander) {
                     let loc_exists = !install_loc.trim().is_empty()
                         && Path::new(install_loc.trim().trim_matches('"')).exists();
                     if !Path::new(&uninst_exe).exists() && !loc_exists {
@@ -682,16 +719,43 @@ pub fn scan_registry_issues(cancel: &AtomicBool) -> Vec<RegIssue> {
         }
     }
 
-    // 11. Broken user-level context menu commands (HKCU\Software\Classes\{*,Directory,Directory\Background}\shell\*\command)
+    // 11. Broken context menu commands (HKCU default checked; HKLM unchecked by default for safety)
     if !cancel.load(Ordering::Relaxed) {
-        let roots = [
-            r"Software\Classes\*\shell",
-            r"Software\Classes\Directory\shell",
-            r"Software\Classes\Directory\Background\shell",
+        let roots: &[(&str, HKEY, &str, bool)] = &[
+            ("HKCU", HKEY_CURRENT_USER, r"Software\Classes\*\shell", true),
+            (
+                "HKCU",
+                HKEY_CURRENT_USER,
+                r"Software\Classes\Directory\shell",
+                true,
+            ),
+            (
+                "HKCU",
+                HKEY_CURRENT_USER,
+                r"Software\Classes\Directory\Background\shell",
+                true,
+            ),
+            (
+                "HKLM",
+                HKEY_LOCAL_MACHINE,
+                r"SOFTWARE\Classes\*\shell",
+                false,
+            ),
+            (
+                "HKLM",
+                HKEY_LOCAL_MACHINE,
+                r"SOFTWARE\Classes\Directory\shell",
+                false,
+            ),
+            (
+                "HKLM",
+                HKEY_LOCAL_MACHINE,
+                r"SOFTWARE\Classes\Directory\Background\shell",
+                false,
+            ),
         ];
-        for shell_root in roots {
-            let Ok(root_key) =
-                RegKey::predef(HKEY_CURRENT_USER).open_subkey_with_flags(shell_root, KEY_READ)
+        for &(hive_name, hkey, shell_root, default_sel) in roots {
+            let Ok(root_key) = RegKey::predef(hkey).open_subkey_with_flags(shell_root, KEY_READ)
             else {
                 continue;
             };
@@ -701,7 +765,7 @@ pub fn scan_registry_issues(cancel: &AtomicBool) -> Vec<RegIssue> {
                 }
                 let cmd_path = format!(r"{shell_root}\{menu_name}\command");
                 let Ok(cmd_key) =
-                    RegKey::predef(HKEY_CURRENT_USER).open_subkey_with_flags(&cmd_path, KEY_READ)
+                    RegKey::predef(hkey).open_subkey_with_flags(&cmd_path, KEY_READ)
                 else {
                     continue;
                 };
@@ -712,14 +776,14 @@ pub fn scan_registry_issues(cancel: &AtomicBool) -> Vec<RegIssue> {
                     if !Path::new(&exe_path).exists() {
                         push_issue(
                             RegIssueKind::InvalidContextMenu,
-                            "HKCU",
+                            hive_name,
                             format!(r"{shell_root}\{menu_name}"),
                             None,
                             format!("失效右键菜单: {}", menu_name),
                             exe_path,
                             "右键菜单指向的程序文件已不存在".to_string(),
                             "Context menu command points to a missing executable".to_string(),
-                            true,
+                            default_sel,
                         );
                     }
                 }

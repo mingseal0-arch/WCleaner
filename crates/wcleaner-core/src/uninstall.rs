@@ -564,6 +564,59 @@ pub struct ResidualCleanupItem {
     pub ok: bool,
 }
 
+/// Normalizes a directory path for case-insensitive deduplication, stripping
+/// trailing path separators so `C:\Program Files\App\` and
+/// `C:\Program Files\App` map to the same key. Drive roots (`c:\`) keep their
+/// separator.
+pub fn normalize_dir_key(path: &Path) -> String {
+    let raw = path.to_string_lossy().replace('/', "\\");
+    let trimmed = raw.trim().trim_end_matches('\\');
+    if trimmed.len() == 2 && trimmed.ends_with(':') {
+        format!("{}\\", trimmed.to_ascii_lowercase())
+    } else {
+        trimmed.to_ascii_lowercase()
+    }
+}
+
+/// Removes a directory recursively, clearing read-only attributes on files and
+/// nested directories first so Windows doesn't reject read-only program files.
+fn remove_dir_all_clearing_readonly(path: &Path) -> std::io::Result<()> {
+    match std::fs::remove_dir_all(path) {
+        Ok(()) => return Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
+            clear_readonly_recursive(path);
+        }
+        Err(e) => return Err(e),
+    }
+    match std::fs::remove_dir_all(path) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e),
+    }
+}
+
+fn clear_readonly_recursive(path: &Path) {
+    let Ok(meta) = std::fs::symlink_metadata(path) else {
+        return;
+    };
+    if meta.file_type().is_symlink() {
+        return;
+    }
+    if meta.permissions().readonly() {
+        let mut perms = meta.permissions();
+        perms.set_readonly(false);
+        let _ = std::fs::set_permissions(path, perms);
+    }
+    if meta.is_dir() {
+        if let Ok(rd) = std::fs::read_dir(path) {
+            for entry in rd.flatten() {
+                clear_readonly_recursive(&entry.path());
+            }
+        }
+    }
+}
+
 /// Aggregated outcome of a residual cleanup run.
 #[derive(Debug, Clone, Default)]
 pub struct ResidualCleanSummary {
@@ -572,6 +625,10 @@ pub struct ResidualCleanSummary {
     /// Restorable `.reg` backup written before registry keys were removed.
     pub backup_path: Option<PathBuf>,
     pub items: Vec<ResidualCleanupItem>,
+    /// Human-readable error snippets for failed items (bounded).
+    pub errors: Vec<String>,
+    /// True when at least one failure was caused by missing admin rights.
+    pub needs_elevation: bool,
 }
 
 /// Scans for leftovers belonging to an app after its uninstaller finished.
@@ -591,7 +648,7 @@ pub fn scan_residuals(app: &InstalledApp) -> Vec<ResidualCleanupItem> {
     let mut out: Vec<ResidualCleanupItem> = Vec::new();
 
     let mut push_dir = |p: PathBuf, reason: &str, out: &mut Vec<ResidualCleanupItem>| {
-        let norm = p.to_string_lossy().to_ascii_lowercase();
+        let norm = normalize_dir_key(&p);
         if p.is_dir() && seen_dirs.insert(norm) {
             out.push(ResidualCleanupItem {
                 kind: ResidualKind::Directory(p),
@@ -698,7 +755,7 @@ pub fn clean_residuals(items: &mut [ResidualCleanupItem]) -> ResidualCleanSummar
     };
 
     for item in items.iter_mut() {
-        let result = match &item.kind {
+        let (label, result) = match &item.kind {
             ResidualKind::Directory(path) => {
                 // Safety: never wipe drive roots or anything under Windows.
                 let protected = path.parent().is_none()
@@ -708,30 +765,41 @@ pub fn clean_residuals(items: &mut [ResidualCleanupItem]) -> ResidualCleanSummar
                         }
                         _ => false,
                     });
-                if protected {
-                    Err("protected path".to_string())
+                let res = if protected {
+                    Err((false, "受保护的系统路径".to_string()))
                 } else {
-                    std::fs::remove_dir_all(path)
+                    remove_dir_all_clearing_readonly(path)
                         .map(|_| ())
-                        .map_err(|e| e.to_string())
-                }
+                        .map_err(|e| {
+                            let elev = e.kind() == std::io::ErrorKind::PermissionDenied
+                                || matches!(e.raw_os_error(), Some(5) | Some(740));
+                            (elev, e.to_string())
+                        })
+                };
+                (path.to_string_lossy().to_string(), res)
             }
             ResidualKind::RegistryKey(path) => {
                 #[cfg(windows)]
-                {
+                let res = {
                     if backup_path.is_none() {
-                        Err("registry backup unavailable".to_string())
+                        Err((false, "注册表备份失败，已跳过删除".to_string()))
                     } else {
                         crate::registry::delete_key_tree(path)
                             .map(|_| ())
-                            .map_err(|e| e.to_string())
+                            .map_err(|e| {
+                                let msg = e.to_string();
+                                let elev = msg.contains("5")
+                                    || msg.to_ascii_lowercase().contains("access");
+                                (elev, msg)
+                            })
                     }
-                }
+                };
                 #[cfg(not(windows))]
-                {
+                let res: Result<(), (bool, String)> = {
                     let _ = path;
                     Ok(())
-                }
+                };
+                (path.clone(), res)
             }
         };
         match result {
@@ -739,7 +807,15 @@ pub fn clean_residuals(items: &mut [ResidualCleanupItem]) -> ResidualCleanSummar
                 item.ok = true;
                 summary.cleaned += 1;
             }
-            Err(_) => summary.failed += 1,
+            Err((elev, msg)) => {
+                summary.failed += 1;
+                if elev {
+                    summary.needs_elevation = true;
+                }
+                if summary.errors.len() < 4 {
+                    summary.errors.push(format!("{label}: {msg}"));
+                }
+            }
         }
         summary.items.push(item.clone());
     }
@@ -944,7 +1020,7 @@ fn collect_matching_dirs(
         }
         let matched = candidates.iter().any(|c| lower.contains(c.as_str()));
         if matched {
-            let norm = path.to_string_lossy().to_ascii_lowercase();
+            let norm = normalize_dir_key(&path);
             if seen.insert(norm) {
                 out.push(ResidualCleanupItem {
                     kind: ResidualKind::Directory(path),
@@ -984,6 +1060,51 @@ pub struct OrphanItem {
     pub reg_path: Option<String>,
     /// Filesystem path of an orphan directory.
     pub dir_path: Option<PathBuf>,
+    /// Approximate size in bytes (for `OrphanDir`).
+    pub size_bytes: u64,
+    /// Last modified date `yyyy-MM-dd` (for `OrphanDir`).
+    pub modified: String,
+}
+
+#[cfg(windows)]
+fn dir_size_and_modified(dir: &Path) -> (u64, String) {
+    let mut size = 0u64;
+    let mut latest: Option<std::time::SystemTime> = None;
+    let mut stack = vec![(dir.to_path_buf(), 0usize)];
+    while let Some((cur, depth)) = stack.pop() {
+        if depth > 4 {
+            continue;
+        }
+        let Ok(rd) = std::fs::read_dir(&cur) else {
+            continue;
+        };
+        for entry in rd.flatten() {
+            let p = entry.path();
+            let Ok(meta) = std::fs::symlink_metadata(&p) else {
+                continue;
+            };
+            if meta.file_type().is_symlink() {
+                continue;
+            }
+            if let Ok(mt) = meta.modified() {
+                if latest.is_none_or(|prev| mt > prev) {
+                    latest = Some(mt);
+                }
+            }
+            if meta.is_dir() {
+                stack.push((p, depth + 1));
+            } else if meta.is_file() {
+                size = size.saturating_add(meta.len());
+            }
+        }
+    }
+    let modified = latest
+        .map(|t| {
+            let dt: chrono::DateTime<chrono::Local> = t.into();
+            dt.format("%Y-%m-%d").to_string()
+        })
+        .unwrap_or_default();
+    (size, modified)
 }
 
 /// Aggregated outcome of an orphan cleanup run.
@@ -998,12 +1119,18 @@ pub struct OrphanCleanSummary {
 }
 
 /// True when `path` is `parent` itself or sits inside it (string-wise,
-/// separator-aware, so `App` does not match `Apple`).
+/// separator-aware, so `App` does not match `Apple`). Trailing separators are
+/// ignored on both sides.
 fn path_within(path: &str, parent: &str) -> bool {
-    if path == parent {
+    let p = path.trim_end_matches(['\\', '/']);
+    let par = parent.trim_end_matches(['\\', '/']);
+    if p.is_empty() || par.is_empty() {
+        return false;
+    }
+    if p == par {
         return true;
     }
-    if let Some(rest) = path.strip_prefix(parent) {
+    if let Some(rest) = p.strip_prefix(par) {
         return rest.starts_with('\\') || rest.starts_with('/');
     }
     false
@@ -1084,37 +1211,273 @@ mod orphan {
             .to_ascii_lowercase()
     }
 
-    /// True when a top-level program folder plausibly belongs to one of the
-    /// installed apps (path containment in either direction, or a fuzzy name
-    /// match). Any ambiguity counts as "installed" — over-reporting an
-    /// orphan folder would risk deleting live data.
-    pub fn folder_matches_apps(dir: &Path, apps: &[InstalledApp]) -> bool {
-        let dir_norm = dir.to_string_lossy().to_ascii_lowercase();
+    /// Evidence collected from the system that proves a program directory is
+    /// still registered, installed as a service/driver, or currently running.
+    pub struct KnownActivePaths {
+        /// Normalized absolute file or directory paths (lowercased, `/` -> `\`).
+        pub paths: Vec<String>,
+        /// Normalized alphanumeric display/publisher names (`len >= 4`).
+        pub names: Vec<String>,
+    }
+
+    impl KnownActivePaths {
+        pub fn from_apps(apps: &[InstalledApp]) -> Self {
+            let mut paths = Vec::new();
+            let mut names = Vec::new();
+            let expander = PathExpander::new();
+            for app in apps {
+                let loc = app.install_location.trim();
+                if !loc.is_empty() {
+                    let expanded = expander.expand_variables(loc);
+                    paths.push(normalize_dir_key(Path::new(&expanded)));
+                }
+                for cmd_raw in [
+                    app.uninstall_string.trim(),
+                    app.quiet_uninstall_string.trim(),
+                ] {
+                    if let Some(p) = extract_reg_exe_path(cmd_raw, &expander) {
+                        paths.push(p);
+                    }
+                }
+                let app_norm = normalize_name(&app.name);
+                if app_norm.len() >= 4 {
+                    names.push(app_norm);
+                }
+                let pub_norm = normalize_name(&app.publisher);
+                if pub_norm.len() >= 4 {
+                    names.push(pub_norm);
+                }
+                // Significant vendor/product tokens (e.g. "Sangfor Technologies" -> "sangfor").
+                for tok in app
+                    .publisher
+                    .split(|c: char| !c.is_alphanumeric())
+                    .chain(app.name.split(|c: char| !c.is_alphanumeric()))
+                {
+                    let lt = tok.to_ascii_lowercase();
+                    if lt.len() >= 4 && !CANDIDATE_STOPWORDS.contains(&lt.as_str()) {
+                        names.push(lt);
+                    }
+                }
+            }
+            paths.sort();
+            paths.dedup();
+            names.sort();
+            names.dedup();
+            Self { paths, names }
+        }
+    }
+
+    /// Extracts an absolute Windows path from a registry command, icon path,
+    /// or service `ImagePath` string (handling quotes, `\??\`, `,0`, args).
+    pub fn extract_reg_exe_path(raw: &str, expander: &PathExpander) -> Option<String> {
+        let mut s = raw.trim();
+        if s.is_empty() {
+            return None;
+        }
+        if let Some(stripped) = s.strip_prefix(r"\??\") {
+            s = stripped;
+        }
+        let expanded = expander.expand_variables(s);
+        let mut candidate = if let Some(rest) = expanded.strip_prefix('"') {
+            rest.split('"').next().unwrap_or(rest).trim().to_string()
+        } else {
+            let trimmed = expanded.trim();
+            // Strip icon index like `foo.exe,0`
+            let no_icon = match trimmed.rfind(',') {
+                Some(idx) if trimmed[idx + 1..].trim().chars().all(|c| c.is_ascii_digit() || c == '-') => {
+                    trimmed[..idx].trim()
+                }
+                _ => trimmed,
+            };
+            // Truncate after `.exe`/`.sys`/`.dll` if arguments follow unquoted.
+            let lower = no_icon.to_ascii_lowercase();
+            let mut cut = no_icon.len();
+            for ext in [".exe ", ".sys ", ".dll ", ".bat ", ".cmd "] {
+                if let Some(pos) = lower.find(ext) {
+                    cut = cut.min(pos + 4);
+                }
+            }
+            no_icon[..cut].trim().to_string()
+        };
+        if candidate.starts_with(r"\SystemRoot\") {
+            if let Ok(sr) = std::env::var("SystemRoot") {
+                candidate = format!(r"{}\{}", sr.trim_end_matches('\\'), &candidate[12..]);
+            }
+        }
+        let p = Path::new(&candidate);
+        if p.is_absolute() {
+            Some(normalize_dir_key(p))
+        } else {
+            None
+        }
+    }
+
+    /// Collects all registered active paths from:
+    /// - Uninstall keys (including hidden `SystemComponent=1` entries & `DisplayIcon`)
+    /// - `App Paths` registry keys (HKLM 64/32 + HKCU)
+    /// - `Services` & driver `ImagePath` entries (catches `Npcap`, `QCMUDiskSvr`, `Sangfor`, etc.)
+    /// - Running process executable paths
+    pub fn collect_known_active_paths(apps: &[InstalledApp]) -> KnownActivePaths {
+        use winreg::enums::{
+            HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, KEY_WOW64_32KEY, KEY_WOW64_64KEY,
+        };
+        use winreg::RegKey;
+
+        let mut known = KnownActivePaths::from_apps(apps);
+        let expander = PathExpander::new();
+
+        let kf64 = KEY_READ | KEY_WOW64_64KEY;
+        let kf32 = KEY_READ | KEY_WOW64_32KEY;
+
+        // 1. All Uninstall entries (including SystemComponent=1) & DisplayIcon.
+        for (root, flags) in [
+            (HKEY_LOCAL_MACHINE, kf64),
+            (HKEY_LOCAL_MACHINE, kf32),
+            (HKEY_CURRENT_USER, KEY_READ),
+        ] {
+            let root_key = RegKey::predef(root);
+            let Ok(base) = root_key.open_subkey_with_flags(UNINSTALL_SUBKEY, flags) else {
+                continue;
+            };
+            for sub_name in base.enum_keys().flatten() {
+                let Ok(key) = base.open_subkey_with_flags(&sub_name, flags) else {
+                    continue;
+                };
+                for val in ["InstallLocation", "DisplayIcon", "UninstallString", "QuietUninstallString"] {
+                    let s = read_reg_string(&key, val);
+                    if let Some(p) = extract_reg_exe_path(&s, &expander) {
+                        known.paths.push(p);
+                    }
+                }
+                let disp = read_reg_string(&key, "DisplayName");
+                let disp_norm = normalize_name(&disp);
+                if disp_norm.len() >= 4 {
+                    known.names.push(disp_norm);
+                }
+                let pub_str = read_reg_string(&key, "Publisher");
+                let pub_norm = normalize_name(&pub_str);
+                if pub_norm.len() >= 4 {
+                    known.names.push(pub_norm);
+                }
+            }
+        }
+
+        // 2. App Paths (registered executables).
+        const APP_PATHS: &str = r"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths";
+        for (root, flags) in [
+            (HKEY_LOCAL_MACHINE, kf64),
+            (HKEY_LOCAL_MACHINE, kf32),
+            (HKEY_CURRENT_USER, KEY_READ),
+        ] {
+            let root_key = RegKey::predef(root);
+            let Ok(base) = root_key.open_subkey_with_flags(APP_PATHS, flags) else {
+                continue;
+            };
+            for sub_name in base.enum_keys().flatten() {
+                let Ok(key) = base.open_subkey_with_flags(&sub_name, flags) else {
+                    continue;
+                };
+                for val in ["", "Path"] {
+                    let s = read_reg_string(&key, val);
+                    if let Some(p) = extract_reg_exe_path(&s, &expander) {
+                        known.paths.push(p);
+                    }
+                }
+            }
+        }
+
+        // 3. Windows Services & kernel drivers (ImagePath).
+        if let Ok(services) = RegKey::predef(HKEY_LOCAL_MACHINE)
+            .open_subkey_with_flags(r"SYSTEM\CurrentControlSet\Services", KEY_READ)
+        {
+            for svc_name in services.enum_keys().flatten() {
+                let Ok(svc_key) = services.open_subkey_with_flags(&svc_name, KEY_READ) else {
+                    continue;
+                };
+                let image = read_reg_string(&svc_key, "ImagePath");
+                if let Some(p) = extract_reg_exe_path(&image, &expander) {
+                    known.paths.push(p);
+                }
+            }
+        }
+
+        // 4. Currently running process executable paths (best-effort single query).
+        for p in running_process_paths() {
+            known.paths.push(p);
+        }
+
+        known.paths.sort();
+        known.paths.dedup();
+        known.names.sort();
+        known.names.dedup();
+        known
+    }
+
+    /// Best-effort list of normalized executable paths of running processes.
+    fn running_process_paths() -> Vec<String> {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let output = std::process::Command::new("powershell.exe")
+            .args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                "Get-CimInstance Win32_Process | Where-Object { $_.ExecutablePath } | Select-Object -ExpandProperty ExecutablePath -Unique",
+            ])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output();
+        let Ok(output) = output else {
+            return Vec::new();
+        };
+        if !output.status.success() {
+            return Vec::new();
+        }
+        String::from_utf8_lossy(&output.stdout)
+            .lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty())
+            .map(|l| normalize_dir_key(Path::new(l)))
+            .collect()
+    }
+
+    /// True when a top-level program folder matches any registered app path,
+    /// service/driver image path, running process, or display/publisher name.
+    /// Any ambiguity counts as "in use" — over-reporting an orphan folder
+    /// risks deleting live programs.
+    pub fn folder_matches_known(dir: &Path, known: &KnownActivePaths) -> bool {
+        let dir_norm = normalize_dir_key(dir);
+        for p in &known.paths {
+            if path_within(p, &dir_norm) || path_within(&dir_norm, p) {
+                return true;
+            }
+        }
         let name_norm = normalize_name(
             dir.file_name()
                 .map(|n| n.to_string_lossy())
                 .unwrap_or_default()
                 .as_ref(),
         );
-        for app in apps {
-            let loc = app.install_location.trim();
-            if !loc.is_empty() {
-                let loc_norm = Path::new(loc).to_string_lossy().to_ascii_lowercase();
-                if path_within(&loc_norm, &dir_norm) || path_within(&dir_norm, &loc_norm) {
+        if name_norm.len() >= 4 {
+            for kn in &known.names {
+                if kn == &name_norm
+                    || (name_norm.len() >= 5 && kn.contains(&name_norm))
+                    || (kn.len() >= 5 && name_norm.contains(kn))
+                {
                     return true;
                 }
             }
-            let app_norm = normalize_name(&app.name);
-            if name_norm.len() >= 4
-                && app_norm.len() >= 4
-                && (app_norm == name_norm
-                    || app_norm.contains(&name_norm)
-                    || name_norm.contains(&app_norm))
-            {
-                return true;
-            }
         }
         false
+    }
+
+    /// True when a top-level program folder plausibly belongs to one of the
+    /// installed apps (path containment in either direction, or a fuzzy name
+    /// match). Any ambiguity counts as "installed" — over-reporting an
+    /// orphan folder would risk deleting live data.
+    #[cfg(test)]
+    pub fn folder_matches_apps(dir: &Path, apps: &[InstalledApp]) -> bool {
+        let known = KnownActivePaths::from_apps(apps);
+        folder_matches_known(dir, &known)
     }
 
     /// True when the folder looks like a program location: it contains (or
@@ -1220,10 +1583,15 @@ pub fn scan_orphans() -> Vec<OrphanItem> {
             detail,
             reg_path: Some(reg),
             dir_path: None,
+            size_bytes: 0,
+            modified: String::new(),
         });
     }
 
-    // 2. Orphan program folders.
+    // 2. Orphan program folders (cross-checked against all Uninstall entries,
+    // hidden SystemComponent entries, DisplayIcon, App Paths, Services/Drivers,
+    // and currently running processes).
+    let known = orphan::collect_known_active_paths(&apps);
     for root in orphan::scan_roots() {
         let Ok(entries) = std::fs::read_dir(&root) else {
             continue;
@@ -1240,18 +1608,21 @@ pub fn scan_orphans() -> Vec<OrphanItem> {
             if orphan::CONTAINER_DIRS.contains(&name.to_ascii_lowercase().as_str()) {
                 continue;
             }
-            if orphan::folder_matches_apps(&path, &apps) {
+            if orphan::folder_matches_known(&path, &known) {
                 continue;
             }
             if !orphan::folder_looks_like_program(&path) {
                 continue;
             }
+            let (size_bytes, modified) = dir_size_and_modified(&path);
             out.push(OrphanItem {
                 kind: OrphanKind::OrphanDir,
                 label: name,
                 detail: path.to_string_lossy().to_string(),
                 reg_path: None,
                 dir_path: Some(path),
+                size_bytes,
+                modified,
             });
         }
     }
@@ -1322,7 +1693,7 @@ pub fn clean_orphans(items: &[OrphanItem]) -> OrphanCleanSummary {
                 if protected {
                     Err("protected path".to_string())
                 } else {
-                    std::fs::remove_dir_all(dir)
+                    remove_dir_all_clearing_readonly(dir)
                         .map(|_| ())
                         .map_err(|e| e.to_string())
                 }
@@ -1716,5 +2087,73 @@ mod tests {
         std::fs::remove_file(&unins).ok();
         std::fs::remove_dir(&app_dir).ok();
         std::fs::remove_dir(&dir).ok();
+    }
+
+    #[test]
+    fn normalize_dir_key_deduplicates_trailing_slash_and_case() {
+        assert_eq!(
+            normalize_dir_key(Path::new(r"C:\Program Files\QCMUDiskSvr\")),
+            normalize_dir_key(Path::new(r"c:\program files\qcmudisksvr"))
+        );
+        assert_eq!(
+            normalize_dir_key(Path::new("C:/Program Files/App/")),
+            r"c:\program files\app"
+        );
+        assert_eq!(normalize_dir_key(Path::new(r"C:\")), r"c:\");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn orphan_extract_reg_exe_path_handles_common_formats() {
+        let exp = PathExpander::new();
+        assert_eq!(
+            orphan::extract_reg_exe_path(r#""C:\Program Files\WXWork\WXWork.exe",0"#, &exp),
+            Some(r"c:\program files\wxwork\wxwork.exe".to_string())
+        );
+        assert_eq!(
+            orphan::extract_reg_exe_path(r"C:\Program Files\Npcap\NPF.sys", &exp),
+            Some(r"c:\program files\npcap\npf.sys".to_string())
+        );
+        assert_eq!(
+            orphan::extract_reg_exe_path(r"\??\C:\Program Files\Sangfor\drv.sys", &exp),
+            Some(r"c:\program files\sangfor\drv.sys".to_string())
+        );
+        assert_eq!(
+            orphan::extract_reg_exe_path(r"C:\Program Files\App\unins.exe /S", &exp),
+            Some(r"c:\program files\app\unins.exe".to_string())
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn orphan_matches_uninstall_string_publisher_and_active_paths() {
+        let apps = vec![InstalledApp {
+            name: "EasyConnect".to_string(),
+            publisher: "Sangfor Technologies Inc.".to_string(),
+            uninstall_string: r#""C:\Program Files (x86)\WXWork\uninst.exe" /S"#.to_string(),
+            ..Default::default()
+        }];
+        let mut known = orphan::KnownActivePaths::from_apps(&apps);
+        known.paths.push(r"c:\program files\npcap\npf.sys".to_string());
+        // Matched via uninstall_string even when install_location is empty.
+        assert!(orphan::folder_matches_known(
+            Path::new(r"C:\Program Files (x86)\WXWork"),
+            &known
+        ));
+        // Matched via publisher token ("Sangfor Technologies Inc." -> "sangfor").
+        assert!(orphan::folder_matches_known(
+            Path::new(r"C:\Program Files\sangfor"),
+            &known
+        ));
+        // Matched via service/driver/process path.
+        assert!(orphan::folder_matches_known(
+            Path::new(r"C:\Program Files\Npcap"),
+            &known
+        ));
+        // Unrelated folder stays a candidate.
+        assert!(!orphan::folder_matches_known(
+            Path::new(r"C:\Program Files\TrulyRemovedApp"),
+            &known
+        ));
     }
 }
