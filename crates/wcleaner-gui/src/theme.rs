@@ -38,71 +38,69 @@ impl Palette {
     pub fn light() -> Self {
         Self {
             dark: false,
-            bg_canvas: Color32::from_rgb(244, 247, 251),
-            bg_card: Color32::WHITE,
-            bg_sidebar: Color32::from_rgb(239, 243, 249),
+            // Microsoft Fluent 2 (Windows 11) Light Ramp:
+            // Communication Blue #0F6CBD + Neutral Background layering.
+            bg_canvas: Color32::from_rgb(245, 245, 245), // NeutralBackground3
+            bg_card: Color32::WHITE,                     // NeutralBackground1
+            bg_sidebar: Color32::from_rgb(240, 240, 240), // Mica NavigationView base
             bg_page: Color32::WHITE,
-            bg_surface: Color32::from_rgb(248, 250, 252),
-            bg_subtle: Color32::from_rgb(241, 244, 249),
-            // Fluent-aligned palette (ref: ShiftSpaceTool FluentTheme.xaml):
-            // Microsoft blue primary, Slate-700 secondary text, soft-blue
-            // selection tint.
-            bg_row_selected: Color32::from_rgb(235, 245, 255),
-            bg_row_hover: Color32::from_rgb(246, 248, 252),
-            border: Color32::from_rgb(226, 232, 240),
-            border_light: Color32::from_rgb(238, 242, 247),
-            text_primary: Color32::from_rgb(15, 23, 42),
-            text_secondary: Color32::from_rgb(51, 65, 85),
-            text_muted: Color32::from_rgb(148, 163, 184),
-            accent: Color32::from_rgb(0, 120, 212),
-            accent_hover: Color32::from_rgb(0, 90, 158),
-            accent_soft: Color32::from_rgb(235, 245, 255),
-            accent_border: Color32::from_rgb(191, 219, 254),
-            seg_active_bg: Color32::from_rgb(15, 23, 42),
+            bg_surface: Color32::from_rgb(250, 250, 250), // NeutralBackground2
+            bg_subtle: Color32::from_rgb(235, 235, 235),  // Subtle hover fill
+            bg_row_selected: Color32::from_rgb(235, 243, 252), // BrandBackground2
+            bg_row_hover: Color32::from_rgb(245, 245, 245),
+            border: Color32::from_rgb(224, 224, 224),       // NeutralStroke2
+            border_light: Color32::from_rgb(235, 235, 235), // NeutralStroke3
+            text_primary: Color32::from_rgb(36, 36, 36),    // NeutralForeground1
+            text_secondary: Color32::from_rgb(97, 97, 97),  // NeutralForeground2
+            text_muted: Color32::from_rgb(112, 112, 112),   // NeutralForeground3
+            accent: Color32::from_rgb(15, 108, 189),        // BrandBackground #0F6CBD
+            accent_hover: Color32::from_rgb(17, 94, 163),   // BrandBackgroundHover #115EA3
+            accent_soft: Color32::from_rgb(235, 243, 252),  // BrandBackground2 #EBF3FC
+            accent_border: Color32::from_rgb(180, 214, 250), // BrandStroke2 #B4D6FA
+            seg_active_bg: Color32::from_rgb(15, 108, 189),
             seg_active_text: Color32::WHITE,
-            // Visible-but-soft track so the segmented control reads as one unit
-            // on the white page (bg_subtle alone is invisible there).
-            seg_track_bg: Color32::from_rgb(238, 242, 246),
-            seg_track_border: Color32::from_rgb(222, 228, 238),
-            green: Color32::from_rgb(22, 163, 74),
-            orange: Color32::from_rgb(234, 88, 12),
-            red: Color32::from_rgb(220, 38, 38),
-            purple: Color32::from_rgb(124, 58, 237),
-            teal: Color32::from_rgb(13, 148, 136),
-            amber: Color32::from_rgb(217, 119, 6),
+            seg_track_bg: Color32::TRANSPARENT,
+            seg_track_border: Color32::from_rgb(224, 224, 224),
+            green: Color32::from_rgb(16, 124, 16),   // Success #107C10
+            orange: Color32::from_rgb(218, 59, 1),   // Severe #DA3B01
+            red: Color32::from_rgb(196, 43, 28),     // Danger #C42B1C
+            purple: Color32::from_rgb(135, 100, 184),
+            teal: Color32::from_rgb(3, 131, 135),    // #038387
+            amber: Color32::from_rgb(157, 93, 0),    // Warning #9D5D00
         }
     }
 
     pub fn dark() -> Self {
         Self {
             dark: true,
-            bg_canvas: Color32::from_rgb(16, 19, 26),
-            bg_card: Color32::from_rgb(24, 28, 38),
-            bg_sidebar: Color32::from_rgb(20, 24, 33),
-            bg_page: Color32::from_rgb(18, 21, 28),
-            bg_surface: Color32::from_rgb(24, 28, 38),
-            bg_subtle: Color32::from_rgb(31, 36, 48),
-            bg_row_selected: Color32::from_rgb(27, 42, 72),
-            bg_row_hover: Color32::from_rgb(28, 33, 44),
-            border: Color32::from_rgb(46, 53, 68),
-            border_light: Color32::from_rgb(36, 42, 55),
-            text_primary: Color32::from_rgb(241, 245, 249),
-            text_secondary: Color32::from_rgb(166, 178, 198),
-            text_muted: Color32::from_rgb(108, 120, 140),
-            accent: Color32::from_rgb(59, 130, 246),
-            accent_hover: Color32::from_rgb(96, 165, 250),
-            accent_soft: Color32::from_rgb(29, 46, 78),
-            accent_border: Color32::from_rgb(59, 130, 246),
-            seg_active_bg: Color32::from_rgb(241, 245, 249),
-            seg_active_text: Color32::from_rgb(15, 23, 42),
-            seg_track_bg: Color32::from_rgb(31, 36, 48),
-            seg_track_border: Color32::from_rgb(46, 53, 68),
-            green: Color32::from_rgb(52, 211, 153),
-            orange: Color32::from_rgb(251, 146, 60),
-            red: Color32::from_rgb(248, 113, 113),
-            purple: Color32::from_rgb(167, 139, 250),
-            teal: Color32::from_rgb(45, 212, 191),
-            amber: Color32::from_rgb(250, 204, 21),
+            // Microsoft Fluent 2 (Windows 11) Dark Ramp:
+            bg_canvas: Color32::from_rgb(31, 31, 31),   // NeutralBackground3
+            bg_card: Color32::from_rgb(41, 41, 41),     // NeutralBackground1
+            bg_sidebar: Color32::from_rgb(20, 20, 20),  // Mica NavigationView base
+            bg_page: Color32::from_rgb(41, 41, 41),
+            bg_surface: Color32::from_rgb(36, 36, 36),  // NeutralBackground2
+            bg_subtle: Color32::from_rgb(56, 56, 56),   // Subtle hover
+            bg_row_selected: Color32::from_rgb(22, 44, 66),
+            bg_row_hover: Color32::from_rgb(51, 51, 51),
+            border: Color32::from_rgb(61, 61, 61),
+            border_light: Color32::from_rgb(51, 51, 51),
+            text_primary: Color32::WHITE,
+            text_secondary: Color32::from_rgb(214, 214, 214),
+            text_muted: Color32::from_rgb(173, 173, 173),
+            accent: Color32::from_rgb(71, 158, 245),       // Brand #479EF5
+            accent_hover: Color32::from_rgb(98, 171, 245), // #62ABF5
+            accent_soft: Color32::from_rgb(22, 44, 66),
+            accent_border: Color32::from_rgb(43, 91, 138),
+            seg_active_bg: Color32::from_rgb(71, 158, 245),
+            seg_active_text: Color32::WHITE,
+            seg_track_bg: Color32::TRANSPARENT,
+            seg_track_border: Color32::from_rgb(61, 61, 61),
+            green: Color32::from_rgb(84, 176, 84),
+            orange: Color32::from_rgb(247, 99, 12),
+            red: Color32::from_rgb(255, 153, 164),
+            purple: Color32::from_rgb(180, 160, 255),
+            teal: Color32::from_rgb(76, 194, 255),
+            amber: Color32::from_rgb(252, 225, 0),
         }
     }
 
@@ -129,21 +127,22 @@ pub fn apply_theme(ctx: &egui::Context, mode: ThemeMode) {
         Visuals::light()
     };
 
-    visuals.panel_fill = pal.bg_page;
-    visuals.window_fill = pal.bg_page;
+    visuals.panel_fill = pal.bg_canvas;
+    visuals.window_fill = pal.bg_card;
     visuals.extreme_bg_color = if dark {
         Color32::from_rgb(14, 17, 23)
     } else {
-        Color32::WHITE
+        Color32::from_rgb(248, 250, 252)
     };
     visuals.faint_bg_color = pal.bg_surface;
     visuals.override_text_color = Some(pal.text_primary);
-    visuals.window_rounding = Rounding::same(10.0);
+    visuals.window_rounding = Rounding::same(8.0);
     visuals.window_stroke = Stroke::new(1.0_f32, pal.border);
     visuals.selection.bg_fill = pal.accent_soft;
     visuals.selection.stroke = Stroke::new(1.0_f32, pal.accent);
 
-    let r = Rounding::same(8.0);
+    // Fluent 2 control radius: crisp 4px
+    let r = Rounding::same(4.0);
     visuals.widgets.noninteractive.rounding = r;
     visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, pal.border);
     visuals.widgets.inactive.rounding = r;
@@ -173,13 +172,56 @@ pub fn apply_theme(ctx: &egui::Context, mode: ThemeMode) {
     ctx.set_style(style);
 }
 
-/// Shared Fluent semantic status badge pill used across all views.
+/// Shared Fluent 2 rounded card container wrapping scrollable list views on `bg_canvas`
+/// so every tab aligns with the exact same 16px horizontal gutter.
+pub fn render_list_panel(
+    ui: &mut egui::Ui,
+    pal: Palette,
+    add_contents: impl FnOnce(&mut egui::Ui),
+) {
+    egui::Frame::none()
+        .fill(pal.bg_canvas)
+        .inner_margin(Margin {
+            left: 16.0,
+            right: 16.0,
+            top: 4.0,
+            bottom: 12.0,
+        })
+        .show(ui, |ui| {
+            egui::Frame::none()
+                .fill(pal.bg_card)
+                .stroke(Stroke::new(1.0_f32, pal.border))
+                .rounding(Rounding::same(8.0))
+                .inner_margin(Margin::same(1.0))
+                .show(ui, |ui| {
+                    ui.set_min_width(ui.available_width());
+                    add_contents(ui);
+                });
+        });
+}
+
+/// Shared Fluent 2 ContentDialog frame used across all modals.
+pub fn modal_frame(ctx: &egui::Context, pal: Palette) -> egui::Frame {
+    egui::Frame::window(&ctx.style())
+        .fill(pal.bg_card)
+        .stroke(Stroke::new(1.0_f32, pal.border))
+        .rounding(Rounding::same(8.0))
+        .shadow(egui::epaint::Shadow {
+            offset: Vec2::new(0.0, 8.0),
+            blur: 24.0,
+            spread: 0.0,
+            color: Color32::from_black_alpha(if pal.dark { 110 } else { 42 }),
+        })
+        .inner_margin(Margin::same(20.0))
+}
+
+/// Shared Fluent 2 semantic status badge.
 pub fn status_badge(ui: &mut egui::Ui, text: &str, color: Color32) {
     egui::Frame::none()
-        .fill(color.gamma_multiply(0.11))
-        .stroke(Stroke::new(1.0_f32, color.gamma_multiply(0.32)))
-        .rounding(Rounding::same(6.0))
-        .inner_margin(Margin::symmetric(8.0, 2.5))
+        .fill(color.gamma_multiply(0.10))
+        .stroke(Stroke::new(1.0_f32, color.gamma_multiply(0.28)))
+        .rounding(Rounding::same(4.0))
+        .inner_margin(Margin::symmetric(8.0, 2.0))
         .show(ui, |ui| {
             ui.label(egui::RichText::new(text).size(11.0).strong().color(color));
         });
@@ -628,7 +670,7 @@ pub fn draw_vec_icon(painter: &egui::Painter, rect: Rect, icon: VecIcon, color: 
     }
 }
 
-/// Top-bar icon-only button.
+/// Top-bar icon-only button (Fluent 2 subtle 4px radius).
 pub fn icon_button(
     ui: &mut egui::Ui,
     pal: Palette,
@@ -641,27 +683,27 @@ pub fn icon_button(
     let hovered = resp.hovered();
     if active {
         ui.painter()
-            .rect_filled(rect, Rounding::same(7.0), pal.accent_soft);
+            .rect_filled(rect, Rounding::same(4.0), pal.accent_soft);
     } else if hovered {
         let bg = if danger_hover {
-            Color32::from_rgba_unmultiplied(pal.red.r(), pal.red.g(), pal.red.b(), 28)
+            Color32::from_rgb(196, 43, 28)
         } else {
             pal.bg_subtle
         };
-        ui.painter().rect_filled(rect, Rounding::same(7.0), bg);
+        ui.painter().rect_filled(rect, Rounding::same(4.0), bg);
     }
     let col = if active {
         pal.accent
     } else if hovered && danger_hover {
-        pal.red
+        Color32::WHITE
     } else {
         pal.text_secondary
     };
-    draw_vec_icon(ui.painter(), rect.shrink(6.5), icon, col);
+    draw_vec_icon(ui.painter(), rect.shrink(7.0), icon, col);
     resp.on_hover_text(tooltip)
 }
 
-/// Primary filled royal-blue button (optional leading vector icon; `None` = crisp text-only).
+/// Primary filled Fluent 2 Brand button (`#0F6CBD`, 4px radius, 32px standard height).
 pub fn primary_cta_button(
     ui: &mut egui::Ui,
     pal: Palette,
@@ -677,9 +719,9 @@ pub fn primary_cta_button(
     };
     let galley =
         ui.painter()
-            .layout_no_wrap(label.to_string(), egui::FontId::proportional(13.5), fg);
-    let extra_w = if icon.is_some() { 38.0 } else { 28.0 };
-    let desired = Vec2::new(galley.size().x + extra_w, 28.0);
+            .layout_no_wrap(label.to_string(), egui::FontId::proportional(13.0), fg);
+    let extra_w = if icon.is_some() { 40.0 } else { 30.0 };
+    let desired = Vec2::new(galley.size().x + extra_w, 32.0);
     let sense = if enabled {
         Sense::click()
     } else {
@@ -687,12 +729,24 @@ pub fn primary_cta_button(
     };
     let (rect, resp) = ui.allocate_exact_size(desired, sense);
 
-    let fill = if enabled && resp.hovered() {
+    let fill = if enabled && resp.is_pointer_button_down_on() {
+        Color32::from_rgb(12, 59, 94)
+    } else if enabled && resp.hovered() {
         pal.accent_hover
     } else {
         bg
     };
-    ui.painter().rect_filled(rect, Rounding::same(8.0), fill);
+    ui.painter().rect_filled(rect, Rounding::same(4.0), fill);
+    if enabled {
+        // Subtle WinUI 3 bottom depth edge
+        ui.painter().line_segment(
+            [
+                Pos2::new(rect.left() + 3.0, rect.bottom() - 0.5),
+                Pos2::new(rect.right() - 3.0, rect.bottom() - 0.5),
+            ],
+            Stroke::new(1.0_f32, Color32::from_black_alpha(55)),
+        );
+    }
 
     if let Some(ic) = icon {
         let icon_rect = Rect::from_center_size(
@@ -701,7 +755,7 @@ pub fn primary_cta_button(
         );
         draw_vec_icon(ui.painter(), icon_rect, ic, fg);
         ui.painter().galley(
-            Pos2::new(rect.left() + 28.0, rect.center().y - galley.size().y * 0.5),
+            Pos2::new(rect.left() + 29.0, rect.center().y - galley.size().y * 0.5),
             galley,
             fg,
         );
@@ -718,7 +772,7 @@ pub fn primary_cta_button(
     resp
 }
 
-/// Outlined pill action button (optional leading vector icon).
+/// Fluent 2 standard secondary button (4px radius, subtle bottom bevel stroke).
 pub fn action_pill_button(
     ui: &mut egui::Ui,
     pal: Palette,
@@ -740,29 +794,29 @@ pub fn action_pill_button(
     let bg = if !enabled {
         pal.bg_surface
     } else if danger {
-        Color32::from_rgba_unmultiplied(pal.red.r(), pal.red.g(), pal.red.b(), 18)
+        pal.red.gamma_multiply(0.08)
     } else if highlighted {
         pal.accent_soft
     } else {
-        pal.bg_page
+        pal.bg_card
     };
     let border = if !enabled {
         pal.border_light
     } else if danger {
-        Color32::from_rgba_unmultiplied(pal.red.r(), pal.red.g(), pal.red.b(), 120)
+        pal.red.gamma_multiply(0.45)
     } else if highlighted {
-        pal.accent
+        pal.accent_border
     } else {
         pal.border
     };
 
     let galley = ui.painter().layout_no_wrap(
         label.to_string(),
-        egui::FontId::proportional(12.8),
+        egui::FontId::proportional(12.6),
         text_color,
     );
-    let extra_w = if icon.is_some() { 32.0 } else { 22.0 };
-    let desired = Vec2::new(galley.size().x + extra_w, 28.0);
+    let extra_w = if icon.is_some() { 34.0 } else { 24.0 };
+    let desired = Vec2::new(galley.size().x + extra_w, 30.0);
     let sense = if enabled {
         Sense::click()
     } else {
@@ -771,25 +825,34 @@ pub fn action_pill_button(
     let (rect, resp) = ui.allocate_exact_size(desired, sense);
 
     let fill = if enabled && resp.hovered() && !highlighted && !danger {
-        pal.bg_subtle
+        pal.bg_surface
     } else {
         bg
     };
-    let border = if enabled && resp.hovered() && !highlighted && !danger {
-        pal.accent_border
-    } else {
-        border
-    };
     ui.painter().rect(
         rect,
-        Rounding::same(8.0),
+        Rounding::same(4.0),
         fill,
         Stroke::new(1.0_f32, border),
     );
+    if enabled && !highlighted && !danger {
+        let bevel = if pal.dark {
+            Color32::from_rgb(78, 78, 78)
+        } else {
+            Color32::from_rgb(209, 209, 209)
+        };
+        ui.painter().line_segment(
+            [
+                Pos2::new(rect.left() + 3.0, rect.bottom() - 0.5),
+                Pos2::new(rect.right() - 3.0, rect.bottom() - 0.5),
+            ],
+            Stroke::new(1.0_f32, bevel),
+        );
+    }
 
     if let Some((ic, ic_col)) = icon {
         let icon_rect = Rect::from_center_size(
-            Pos2::new(rect.left() + 13.0, rect.center().y),
+            Pos2::new(rect.left() + 14.0, rect.center().y),
             Vec2::splat(12.5),
         );
         draw_vec_icon(
@@ -799,7 +862,7 @@ pub fn action_pill_button(
             if enabled { ic_col } else { pal.text_muted },
         );
         ui.painter().galley(
-            Pos2::new(rect.left() + 23.0, rect.center().y - galley.size().y * 0.5),
+            Pos2::new(rect.left() + 24.0, rect.center().y - galley.size().y * 0.5),
             galley,
             text_color,
         );
@@ -816,7 +879,7 @@ pub fn action_pill_button(
     resp
 }
 
-/// Compact outlined text pill button.
+/// Compact Fluent 2 button (4px radius, subtle border + bottom bevel).
 pub fn compact_pill_button(
     ui: &mut egui::Ui,
     pal: Palette,
@@ -826,9 +889,9 @@ pub fn compact_pill_button(
     let fg = if active {
         pal.accent
     } else {
-        pal.text_secondary
+        pal.text_primary
     };
-    let bg = if active { pal.accent_soft } else { pal.bg_page };
+    let bg = if active { pal.accent_soft } else { pal.bg_card };
     let border = if active {
         pal.accent_border
     } else {
@@ -837,34 +900,43 @@ pub fn compact_pill_button(
 
     let galley =
         ui.painter()
-            .layout_no_wrap(label.to_string(), egui::FontId::proportional(11.8), fg);
-    let desired = Vec2::new(galley.size().x + 16.0, 28.0);
+            .layout_no_wrap(label.to_string(), egui::FontId::proportional(12.0), fg);
+    let desired = Vec2::new(galley.size().x + 18.0, 28.0);
     let (rect, resp) = ui.allocate_exact_size(desired, Sense::click());
     let fill = if resp.hovered() && !active {
         pal.bg_subtle
     } else {
         bg
     };
-    let border = if resp.hovered() && !active {
-        pal.accent_border
-    } else {
-        border
-    };
     ui.painter().rect(
         rect,
-        Rounding::same(8.0),
+        Rounding::same(4.0),
         fill,
         Stroke::new(1.0_f32, border),
     );
+    if !active {
+        let bevel = if pal.dark {
+            Color32::from_rgb(78, 78, 78)
+        } else {
+            Color32::from_rgb(209, 209, 209)
+        };
+        ui.painter().line_segment(
+            [
+                Pos2::new(rect.left() + 3.0, rect.bottom() - 0.5),
+                Pos2::new(rect.right() - 3.0, rect.bottom() - 0.5),
+            ],
+            Stroke::new(1.0_f32, bevel),
+        );
+    }
     ui.painter().galley(
-        Pos2::new(rect.left() + 8.0, rect.center().y - galley.size().y * 0.5),
+        Pos2::new(rect.left() + 9.0, rect.center().y - galley.size().y * 0.5),
         galley,
         fg,
     );
     resp
 }
 
-/// Segmented pill control (solid dark active pill on soft track).
+/// Fluent 2 TabList / Pivot control — clean horizontal tabs with 2px Brand bottom indicator.
 pub fn segmented_pills<T: Copy + PartialEq>(
     ui: &mut egui::Ui,
     pal: Palette,
@@ -872,53 +944,49 @@ pub fn segmented_pills<T: Copy + PartialEq>(
     options: &[(T, &str)],
 ) -> bool {
     let mut changed = false;
-    egui::Frame::none()
-        .fill(pal.seg_track_bg)
-        .stroke(Stroke::new(1.0_f32, pal.seg_track_border))
-        .rounding(Rounding::same(8.0))
-        .inner_margin(Margin::same(3.0))
-        .show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 2.0;
-                for &(val, label) in options {
-                    let active = *current == val;
-                    let text_col = if active {
-                        pal.seg_active_text
-                    } else {
-                        pal.text_secondary
-                    };
-                    let galley = ui.painter().layout_no_wrap(
-                        label.to_string(),
-                        egui::FontId::proportional(12.4),
-                        text_col,
-                    );
-                    let desired = Vec2::new(galley.size().x + 16.0, 24.0);
-                    let (rect, resp) = ui.allocate_exact_size(desired, Sense::click());
-                    if active {
-                        ui.painter()
-                            .rect_filled(rect, Rounding::same(7.0), pal.seg_active_bg);
-                    } else if resp.hovered() {
-                        ui.painter().rect_filled(
-                            rect,
-                            Rounding::same(7.0),
-                            Color32::from_rgba_unmultiplied(128, 128, 128, 22),
-                        );
-                    }
-                    ui.painter().galley(
-                        Pos2::new(
-                            rect.center().x - galley.size().x * 0.5,
-                            rect.center().y - galley.size().y * 0.5,
-                        ),
-                        galley,
-                        text_col,
-                    );
-                    if resp.clicked() && !active {
-                        *current = val;
-                        changed = true;
-                    }
-                }
-            });
-        });
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 4.0;
+        for &(val, label) in options {
+            let active = *current == val;
+            let text_col = if active {
+                pal.text_primary
+            } else {
+                pal.text_secondary
+            };
+            let galley = ui.painter().layout_no_wrap(
+                label.to_string(),
+                egui::FontId::proportional(13.0),
+                text_col,
+            );
+            let desired = Vec2::new(galley.size().x + 18.0, 30.0);
+            let (rect, resp) = ui.allocate_exact_size(desired, Sense::click());
+            if resp.hovered() && !active {
+                ui.painter()
+                    .rect_filled(rect, Rounding::same(4.0), pal.bg_subtle);
+            }
+            if active {
+                // Signature Fluent 2 TabList bottom indicator bar
+                let ind = Rect::from_min_max(
+                    Pos2::new(rect.left() + 8.0, rect.bottom() - 2.5),
+                    Pos2::new(rect.right() - 8.0, rect.bottom()),
+                );
+                ui.painter()
+                    .rect_filled(ind, Rounding::same(1.5), pal.accent);
+            }
+            ui.painter().galley(
+                Pos2::new(
+                    rect.center().x - galley.size().x * 0.5,
+                    rect.center().y - galley.size().y * 0.5 - 1.0,
+                ),
+                galley,
+                text_col,
+            );
+            if resp.clicked() && !active {
+                *current = val;
+                changed = true;
+            }
+        }
+    });
     changed
 }
 
@@ -973,11 +1041,16 @@ fn draw_vector_checkbox_in_rect(p: &egui::Painter, rect: Rect, pal: Palette, che
         p.line_segment([c + Vec2::new(-3.8, 0.2), c + Vec2::new(-1.0, 3.0)], st);
         p.line_segment([c + Vec2::new(-1.0, 3.0), c + Vec2::new(4.2, -3.0)], st);
     } else {
+        let cb_border = if pal.dark {
+            Color32::from_rgb(100, 116, 139)
+        } else {
+            Color32::from_rgb(148, 163, 184)
+        };
         p.rect(
             rect,
             Rounding::same(4.0),
-            pal.bg_page,
-            Stroke::new(1.3_f32, pal.border),
+            pal.bg_card,
+            Stroke::new(1.5_f32, cb_border),
         );
     }
 }

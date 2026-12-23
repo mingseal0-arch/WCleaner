@@ -14,8 +14,8 @@ impl WCleanerApp {
                 egui::Frame::none()
                     .fill(pal.bg_sidebar)
                     .rounding(Rounding {
-                        nw: 12.0,
-                        ne: 12.0,
+                        nw: 8.0,
+                        ne: 8.0,
                         sw: 0.0,
                         se: 0.0,
                     })
@@ -476,7 +476,7 @@ impl WCleanerApp {
                 egui::Frame::none()
                     .fill(pal.bg_card)
                     .stroke(Stroke::new(1.0_f32, pal.border))
-                    .rounding(Rounding::same(12.0))
+                    .rounding(Rounding::same(8.0))
                     .inner_margin(Margin::symmetric(18.0, 14.0))
                     .show(ui, |ui| {
                         ui.horizontal(|ui| {
@@ -628,7 +628,7 @@ impl WCleanerApp {
     pub(crate) fn render_sidebar_nav(&mut self, ctx: &egui::Context, pal: Palette) {
         let s = strings(self.settings.language);
         egui::SidePanel::left("sidebar_nav")
-            .exact_width(176.0)
+            .exact_width(208.0)
             .resizable(false)
             .frame(
                 egui::Frame::none()
@@ -636,7 +636,7 @@ impl WCleanerApp {
                     .rounding(Rounding {
                         nw: 0.0,
                         ne: 0.0,
-                        sw: 12.0,
+                        sw: 8.0,
                         se: 0.0,
                     })
                     .stroke(Stroke::new(1.0_f32, pal.border_light))
@@ -730,39 +730,32 @@ impl WCleanerApp {
 
         let bg = if active {
             if pal.dark {
-                pal.accent_soft
+                Color32::from_rgb(45, 45, 45)
             } else {
-                Color32::WHITE
+                Color32::from_rgb(229, 229, 229)
             }
         } else if resp.hovered() {
             if pal.dark {
-                Color32::from_rgb(28, 33, 44)
+                Color32::from_rgb(38, 38, 38)
             } else {
-                Color32::from_rgb(233, 238, 246)
+                Color32::from_rgb(233, 233, 233)
             }
         } else {
             Color32::TRANSPARENT
         };
 
         if bg != Color32::TRANSPARENT {
-            ui.painter().rect_filled(rect, Rounding::same(8.0), bg);
-        }
-        if active && !pal.dark {
-            ui.painter().rect_stroke(
-                rect,
-                Rounding::same(8.0),
-                Stroke::new(1.0_f32, pal.border),
-            );
+            ui.painter().rect_filled(rect, Rounding::same(4.0), bg);
         }
 
-        // Fluent left accent pill indicator
+        // Signature Windows 11 NavigationView left accent pill (3px × 16px)
         if active {
             let pill = Rect::from_min_size(
-                Pos2::new(rect.left() + 2.0, rect.center().y - 9.0),
-                Vec2::new(3.2, 18.0),
+                Pos2::new(rect.left() + 1.5, rect.center().y - 8.0),
+                Vec2::new(3.0, 16.0),
             );
             ui.painter()
-                .rect_filled(pill, Rounding::same(2.0), pal.accent);
+                .rect_filled(pill, Rounding::same(1.5), pal.accent);
         }
 
         let col = if active {
@@ -802,14 +795,15 @@ impl WCleanerApp {
     }
 
     pub(crate) fn render_search_bar(&mut self, ui: &mut egui::Ui, pal: Palette, placeholder: &str) {
+        // Signature Fluent 2 TextBox SearchBox (4px radius + bottom emphasis line)
         egui::Frame::none()
             .fill(pal.bg_canvas)
             .inner_margin(Margin::symmetric(16.0, 6.0))
             .show(ui, |ui| {
-                egui::Frame::none()
+                let box_resp = egui::Frame::none()
                     .fill(pal.bg_card)
                     .stroke(Stroke::new(1.0_f32, pal.border))
-                    .rounding(Rounding::same(8.0))
+                    .rounding(Rounding::same(4.0))
                     .inner_margin(Margin::symmetric(10.0, 2.0))
                     .show(ui, |ui| {
                         ui.horizontal(|ui| {
@@ -826,7 +820,7 @@ impl WCleanerApp {
                             } else {
                                 28.0
                             };
-                            ui.add(
+                            let te_resp = ui.add(
                                 egui::TextEdit::singleline(&mut self.search_query)
                                     .frame(false)
                                     .desired_width((ui.available_width() - clear_w).max(80.0))
@@ -847,8 +841,28 @@ impl WCleanerApp {
                             {
                                 self.search_query.clear();
                             }
-                        });
+                            te_resp.has_focus()
+                        })
+                        .inner
                     });
+                let r = box_resp.response.rect;
+                let focused = box_resp.inner;
+                let line_col = if focused {
+                    pal.accent
+                } else if pal.dark {
+                    Color32::from_rgb(138, 138, 138)
+                } else {
+                    Color32::from_rgb(138, 138, 138)
+                };
+                let line_h = if focused { 2.0 } else { 1.0 };
+                ui.painter().rect_filled(
+                    Rect::from_min_max(
+                        Pos2::new(r.left() + 1.0, r.bottom() - line_h),
+                        Pos2::new(r.right() - 1.0, r.bottom()),
+                    ),
+                    Rounding::same(1.0),
+                    line_col,
+                );
             });
     }
 }

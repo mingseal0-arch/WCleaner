@@ -14,7 +14,7 @@ impl WCleanerApp {
                 egui::Frame::none()
                     .fill(pal.bg_card)
                     .stroke(Stroke::new(1.0_f32, pal.border))
-                    .rounding(Rounding::same(10.0))
+                    .rounding(Rounding::same(8.0))
                     .inner_margin(Margin::symmetric(12.0, 8.0))
                     .show(ui, |ui| {
                         let opts: &[(RegFilter, &str)] = &[
@@ -103,10 +103,10 @@ impl WCleanerApp {
                     });
                 });
             });
-        draw_hairline(ui, pal);
 
         self.render_search_bar(ui, pal, s.reg_search_placeholder);
 
+        render_list_panel(ui, pal, |ui| {
         egui::ScrollArea::vertical()
             .id_salt("registry_scroll")
             .auto_shrink([false, false])
@@ -225,5 +225,6 @@ impl WCleanerApp {
                 }
                 ui.add_space(10.0);
             });
+        });
     }
 }

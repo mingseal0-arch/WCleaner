@@ -18,6 +18,7 @@ impl WCleanerApp {
             .collapsible(false)
             .resizable(false)
             .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+            .frame(modal_frame(ctx, pal))
             .show(ctx, |ui| {
                 ui.set_min_width(480.0);
                 ui.add(
@@ -100,8 +101,9 @@ impl WCleanerApp {
             .collapsible(false)
             .resizable(false)
             .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+            .frame(modal_frame(ctx, pal))
             .show(ctx, |ui| {
-                ui.set_min_width(520.0);
+                ui.set_min_width(540.0);
                 ui.add(
                     egui::Label::new(
                         egui::RichText::new(s.orphan_modal_note).color(pal.text_secondary),
@@ -217,6 +219,7 @@ impl WCleanerApp {
                 .collapsible(false)
                 .resizable(false)
                 .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+                .frame(modal_frame(ctx, pal))
                 .show(ctx, |ui| {
                     ui.set_min_width(360.0);
                     ui.add(
@@ -283,6 +286,7 @@ impl WCleanerApp {
                 .collapsible(false)
                 .resizable(true)
                 .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+                .frame(modal_frame(ctx, pal))
                 .show(ctx, |ui| {
                     ui.set_min_width(500.0);
                     ui.label(s.modal_uninstall_proc_body);
@@ -367,6 +371,7 @@ impl WCleanerApp {
                 .collapsible(false)
                 .resizable(false)
                 .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+                .frame(modal_frame(ctx, pal))
                 .show(ctx, |ui| {
                     ui.set_min_width(360.0);
                     ui.add(
@@ -423,6 +428,7 @@ impl WCleanerApp {
                 .collapsible(false)
                 .resizable(false)
                 .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+                .frame(modal_frame(ctx, pal))
                 .show(ctx, |ui| {
                     ui.set_min_width(360.0);
                     let msg = fill(s.modal_reg_body, &[&issues.len().to_string()]);
@@ -472,6 +478,7 @@ impl WCleanerApp {
                 .collapsible(false)
                 .resizable(false)
                 .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+                .frame(modal_frame(ctx, pal))
                 .show(ctx, |ui| {
                     ui.set_min_width(420.0);
                     let names: Vec<&str> = apps.iter().map(|a| a.name.as_str()).collect();
@@ -534,6 +541,7 @@ impl WCleanerApp {
             .collapsible(false)
             .resizable(false)
             .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+            .frame(modal_frame(ctx, pal))
             .show(ctx, |ui| {
                 ui.set_min_width(360.0);
                 let msg = fill(
@@ -628,6 +636,7 @@ impl WCleanerApp {
             .collapsible(false)
             .resizable(false)
             .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+            .frame(modal_frame(ctx, pal))
             .show(ctx, |ui| {
                 ui.set_min_width(560.0);
                 ui.add(

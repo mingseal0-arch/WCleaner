@@ -40,15 +40,17 @@ impl WCleanerApp {
                     .fill(Color32::TRANSPARENT)
                     .inner_margin(Margin::symmetric(16.0, 6.0))
                     .show(ui, |ui| {
+                        ui.set_min_width(ui.available_width());
                         ui.spacing_mut().item_spacing.y = 12.0;
 
                         // Card 1: Source & Target Configuration
                         egui::Frame::none()
                             .fill(card_bg)
                             .stroke(Stroke::new(1.0_f32, pal.border))
-                            .rounding(Rounding::same(12.0))
+                            .rounding(Rounding::same(8.0))
                             .inner_margin(Margin::same(16.0))
                             .show(ui, |ui| {
+                                ui.set_min_width(ui.available_width());
                                 ui.spacing_mut().item_spacing.y = 10.0;
                                 ui.horizontal(|ui| {
                                     ui.label(
@@ -78,15 +80,29 @@ impl WCleanerApp {
                                             },
                                         );
                                     });
-                                    let w = (ui.available_width() - 96.0).max(160.0);
-                                    let changed = ui
-                                        .add_enabled(
-                                            !self.busy,
-                                            egui::TextEdit::singleline(&mut self.mig_source_input)
-                                                .desired_width(w)
-                                                .hint_text("例如：C:\\Users\\Name\\AppData\\Local\\..."),
-                                        )
-                                        .changed();
+                                    let w = (ui.available_width() - 92.0).max(160.0);
+                                    let mut changed = false;
+                                    egui::Frame::none()
+                                        .fill(pal.bg_surface)
+                                        .stroke(Stroke::new(1.0_f32, pal.border))
+                                        .rounding(Rounding::same(4.0))
+                                        .inner_margin(Margin::symmetric(10.0, 2.0))
+                                        .show(ui, |ui| {
+                                            changed = ui
+                                                .add_enabled(
+                                                    !self.busy,
+                                                    egui::TextEdit::singleline(
+                                                        &mut self.mig_source_input,
+                                                    )
+                                                    .frame(false)
+                                                    .desired_width((w - 20.0).max(120.0))
+                                                    .margin(Vec2::new(2.0, 5.0))
+                                                    .hint_text(
+                                                        "例如：C:\\Users\\Name\\AppData\\Local\\...",
+                                                    ),
+                                                )
+                                                .changed();
+                                        });
                                     if changed {
                                         self.mig_precheck = None;
                                     }
@@ -115,15 +131,27 @@ impl WCleanerApp {
                                             },
                                         );
                                     });
-                                    let w = (ui.available_width() - 96.0).max(160.0);
-                                    let changed = ui
-                                        .add_enabled(
-                                            !self.busy,
-                                            egui::TextEdit::singleline(&mut self.mig_target_input)
-                                                .desired_width(w)
-                                                .hint_text("例如：D:\\Migrated"),
-                                        )
-                                        .changed();
+                                    let w = (ui.available_width() - 92.0).max(160.0);
+                                    let mut changed = false;
+                                    egui::Frame::none()
+                                        .fill(pal.bg_surface)
+                                        .stroke(Stroke::new(1.0_f32, pal.border))
+                                        .rounding(Rounding::same(4.0))
+                                        .inner_margin(Margin::symmetric(10.0, 2.0))
+                                        .show(ui, |ui| {
+                                            changed = ui
+                                                .add_enabled(
+                                                    !self.busy,
+                                                    egui::TextEdit::singleline(
+                                                        &mut self.mig_target_input,
+                                                    )
+                                                    .frame(false)
+                                                    .desired_width((w - 20.0).max(120.0))
+                                                    .margin(Vec2::new(2.0, 5.0))
+                                                    .hint_text("例如：D:\\Migrated"),
+                                                )
+                                                .changed();
+                                        });
                                     if changed {
                                         self.mig_precheck = None;
                                     }
@@ -253,9 +281,10 @@ impl WCleanerApp {
                                         pal.orange.gamma_multiply(0.45)
                                     },
                                 ))
-                                .rounding(Rounding::same(12.0))
+                                .rounding(Rounding::same(8.0))
                                 .inner_margin(Margin::same(16.0))
                                 .show(ui, |ui| {
+                                    ui.set_min_width(ui.available_width());
                                     ui.spacing_mut().item_spacing.y = 8.0;
                                     ui.horizontal_wrapped(|ui| {
                                         if report.ok() {
@@ -304,9 +333,10 @@ impl WCleanerApp {
                         egui::Frame::none()
                             .fill(card_bg)
                             .stroke(Stroke::new(1.0_f32, pal.border))
-                            .rounding(Rounding::same(12.0))
+                            .rounding(Rounding::same(8.0))
                             .inner_margin(Margin::same(16.0))
                             .show(ui, |ui| {
+                                ui.set_min_width(ui.available_width());
                                 ui.spacing_mut().item_spacing.y = 8.0;
                                 ui.horizontal(|ui| {
                                     ui.label(
@@ -402,6 +432,7 @@ impl WCleanerApp {
                 .collapsible(false)
                 .resizable(false)
                 .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+                .frame(modal_frame(ui.ctx(), pal))
                 .show(ui.ctx(), |ui| {
                     ui.label(format!("源目录：{}", self.mig_source_input.trim()));
                     ui.label(format!("目标位置：{}", self.mig_target_input.trim()));
@@ -431,6 +462,7 @@ impl WCleanerApp {
                 .collapsible(false)
                 .resizable(false)
                 .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+                .frame(modal_frame(ui.ctx(), pal))
                 .show(ui.ctx(), |ui| {
                     ui.label("将移除原路径的 Junction，并将目标数据复制回原路径。失败时会保留目标副本。");
                     ui.add_space(10.0);

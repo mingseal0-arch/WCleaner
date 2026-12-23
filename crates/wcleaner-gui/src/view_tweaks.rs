@@ -14,7 +14,7 @@ impl WCleanerApp {
                 egui::Frame::none()
                     .fill(pal.bg_card)
                     .stroke(Stroke::new(1.0_f32, pal.border))
-                    .rounding(Rounding::same(10.0))
+                    .rounding(Rounding::same(8.0))
                     .inner_margin(Margin::symmetric(12.0, 8.0))
                     .show(ui, |ui| {
                         ui.horizontal_wrapped(|ui| {
@@ -60,6 +60,7 @@ impl WCleanerApp {
 
         let query = self.search_query.to_lowercase();
         let mut shown = 0usize;
+        render_list_panel(ui, pal, |ui| {
         egui::ScrollArea::vertical().show(ui, |ui| {
             for rule in &self.tweak_db.rules {
                 if !rule.applies_to_current_os() {
@@ -136,6 +137,7 @@ impl WCleanerApp {
             if shown == 0 {
                 render_empty_state(ui, pal, s.tweaks_empty_hint);
             }
+        });
         });
     }
 }

@@ -28,8 +28,8 @@ use std::sync::Arc;
 use theme::{
     action_pill_button, apply_theme, build_app_icon, compact_pill_button, draw_brand_badge,
     draw_square_tag, draw_subtle_tag, draw_vec_icon, draw_vector_checkbox, icon_button,
-    primary_cta_button, section_card, segmented_pills, status_badge, vector_checkbox_row,
-    Palette, VecIcon,
+    modal_frame, primary_cta_button, render_list_panel, section_card, segmented_pills,
+    status_badge, vector_checkbox_row, Palette, VecIcon,
 };
 use wcleaner_core::ai_cache::{
     clean_ai_cache_items, scan_ai_and_build_caches, AiCacheItem, AiCacheKind,
@@ -354,35 +354,48 @@ impl eframe::App for WCleanerApp {
                     let bg =
                         Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 20);
                     egui::Frame::none()
-                        .fill(bg)
-                        .stroke(Stroke::new(
-                            1.0_f32,
-                            Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 65),
-                        ))
-                        .inner_margin(Margin::symmetric(14.0, 6.0))
+                        .fill(pal.bg_canvas)
+                        .inner_margin(Margin::symmetric(16.0, 2.0))
                         .show(ui, |ui| {
-                            ui.horizontal(|ui| {
-                                let text_w = (ui.available_width() - 32.0).max(160.0);
-                                ui.allocate_ui(Vec2::new(text_w, 0.0), |ui| {
-                                    ui.add(
-                                        egui::Label::new(
-                                            egui::RichText::new(msg)
-                                                .size(12.2)
-                                                .color(accent)
-                                                .strong(),
-                                        )
-                                        .wrap(),
-                                    );
+                            egui::Frame::none()
+                                .fill(bg)
+                                .stroke(Stroke::new(
+                                    1.0_f32,
+                                    Color32::from_rgba_unmultiplied(
+                                        accent.r(),
+                                        accent.g(),
+                                        accent.b(),
+                                        75,
+                                    ),
+                                ))
+                                .rounding(Rounding::same(8.0))
+                                .inner_margin(Margin::symmetric(14.0, 8.0))
+                                .show(ui, |ui| {
+                                    ui.horizontal(|ui| {
+                                        let text_w = (ui.available_width() - 36.0).max(160.0);
+                                        ui.allocate_ui(Vec2::new(text_w, 0.0), |ui| {
+                                            ui.add(
+                                                egui::Label::new(
+                                                    egui::RichText::new(msg)
+                                                        .size(12.2)
+                                                        .color(accent)
+                                                        .strong(),
+                                                )
+                                                .wrap(),
+                                            );
+                                        });
+                                        ui.with_layout(
+                                            egui::Layout::right_to_left(egui::Align::Center),
+                                            |ui| {
+                                                if compact_pill_button(ui, pal, "×", false)
+                                                    .clicked()
+                                                {
+                                                    self.toast = None;
+                                                }
+                                            },
+                                        );
+                                    });
                                 });
-                                ui.with_layout(
-                                    egui::Layout::right_to_left(egui::Align::Center),
-                                    |ui| {
-                                        if compact_pill_button(ui, pal, "×", false).clicked() {
-                                            self.toast = None;
-                                        }
-                                    },
-                                );
-                            });
                         });
                 }
 
@@ -415,6 +428,7 @@ impl eframe::App for WCleanerApp {
                 .collapsible(false)
                 .resizable(false)
                 .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+                .frame(modal_frame(ctx, pal))
                 .default_width(460.0)
                 .show(ctx, |ui| {
                     let mut text = src;
@@ -454,8 +468,8 @@ impl eframe::App for WCleanerApp {
         ))
         .rect_stroke(
             screen.shrink(0.5),
-            Rounding::same(12.0),
-            Stroke::new(1.2_f32, border_col),
+            Rounding::same(8.0),
+            Stroke::new(1.0_f32, border_col),
         );
     }
 }
@@ -475,8 +489,8 @@ fn main() -> eframe::Result<()> {
             .with_decorations(false)
             .with_transparent(true)
             .with_icon(Arc::new(build_app_icon()))
-            .with_inner_size([640.0, 780.0])
-            .with_min_inner_size([580.0, 620.0]),
+            .with_inner_size([1080.0, 760.0])
+            .with_min_inner_size([920.0, 640.0]),
         ..Default::default()
     };
 
