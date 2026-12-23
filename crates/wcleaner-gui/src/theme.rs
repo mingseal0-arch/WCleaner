@@ -5,6 +5,9 @@ use wcleaner_core::settings::ThemeMode;
 #[derive(Clone, Copy)]
 pub struct Palette {
     pub dark: bool,
+    pub bg_canvas: Color32,
+    pub bg_card: Color32,
+    pub bg_sidebar: Color32,
     pub bg_page: Color32,
     pub bg_surface: Color32,
     pub bg_subtle: Color32,
@@ -35,6 +38,9 @@ impl Palette {
     pub fn light() -> Self {
         Self {
             dark: false,
+            bg_canvas: Color32::from_rgb(244, 247, 251),
+            bg_card: Color32::WHITE,
+            bg_sidebar: Color32::from_rgb(239, 243, 249),
             bg_page: Color32::WHITE,
             bg_surface: Color32::from_rgb(248, 250, 252),
             bg_subtle: Color32::from_rgb(241, 244, 249),
@@ -70,6 +76,9 @@ impl Palette {
     pub fn dark() -> Self {
         Self {
             dark: true,
+            bg_canvas: Color32::from_rgb(16, 19, 26),
+            bg_card: Color32::from_rgb(24, 28, 38),
+            bg_sidebar: Color32::from_rgb(20, 24, 33),
             bg_page: Color32::from_rgb(18, 21, 28),
             bg_surface: Color32::from_rgb(24, 28, 38),
             bg_subtle: Color32::from_rgb(31, 36, 48),
@@ -162,6 +171,18 @@ pub fn apply_theme(ctx: &egui::Context, mode: ThemeMode) {
     style.spacing.button_padding = Vec2::new(12.0, 6.0);
     style.spacing.window_margin = Margin::same(16.0);
     ctx.set_style(style);
+}
+
+/// Shared Fluent semantic status badge pill used across all views.
+pub fn status_badge(ui: &mut egui::Ui, text: &str, color: Color32) {
+    egui::Frame::none()
+        .fill(color.gamma_multiply(0.11))
+        .stroke(Stroke::new(1.0_f32, color.gamma_multiply(0.32)))
+        .rounding(Rounding::same(6.0))
+        .inner_margin(Margin::symmetric(8.0, 2.5))
+        .show(ui, |ui| {
+            ui.label(egui::RichText::new(text).size(11.0).strong().color(color));
+        });
 }
 
 /// Generates a crisp 32x32 royal-blue circular app icon for the Windows taskbar.

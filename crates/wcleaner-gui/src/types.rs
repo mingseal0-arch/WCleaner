@@ -8,6 +8,7 @@ pub(crate) enum ActiveTab {
     Duplicates,
     Uninstall,
     Disk,
+    Migration,
     Registry,
     Tweaks,
     Custom,
@@ -75,6 +76,8 @@ pub(crate) enum FolderPickTarget {
     Duplicates,
     AiProject,
     DiskAnalyze,
+    MigrationSource,
+    MigrationTarget,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -187,4 +190,6 @@ pub(crate) enum WorkerEvent {
         id: String,
         result: Result<(), String>,
     },
+    MigrationPrechecked(wcleaner_core::migration::PrecheckReport),
+    MigrationExecuted(Result<wcleaner_core::migration::MigrationRecord, String>),
 }

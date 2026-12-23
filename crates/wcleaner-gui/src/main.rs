@@ -9,6 +9,7 @@ mod view_ai_cache;
 mod view_cleaner;
 mod view_custom;
 mod view_disk;
+mod view_migration;
 mod view_duplicates;
 mod view_registry;
 mod view_settings;
@@ -27,7 +28,8 @@ use std::sync::Arc;
 use theme::{
     action_pill_button, apply_theme, build_app_icon, compact_pill_button, draw_brand_badge,
     draw_square_tag, draw_subtle_tag, draw_vec_icon, draw_vector_checkbox, icon_button,
-    primary_cta_button, section_card, segmented_pills, vector_checkbox_row, Palette, VecIcon,
+    primary_cta_button, section_card, segmented_pills, status_badge, vector_checkbox_row,
+    Palette, VecIcon,
 };
 use wcleaner_core::ai_cache::{
     clean_ai_cache_items, scan_ai_and_build_caches, AiCacheItem, AiCacheKind,
@@ -128,13 +130,12 @@ pub(crate) struct WCleanerApp {
     disk_capability: Option<VolumeScanCapability>,
     migration_records: Vec<wcleaner_core::migration::MigrationRecord>,
     migration_restore_id: Option<String>,
-    application_catalog_path: String,
-    application_catalog_installed:
-        Vec<wcleaner_core::application_catalog::InstalledSoftwareEvidence>,
-    application_catalog_match: Option<wcleaner_core::application_catalog::CatalogMatch>,
-    application_catalog_checked: bool,
-    disk_rules_open: bool,
-    disk_records_open: bool,
+
+    // Migration state
+    mig_source_input: String,
+    mig_target_input: String,
+    mig_precheck: Option<wcleaner_core::migration::PrecheckReport>,
+    mig_confirm_open: bool,
 
     // Tweaks state
     tweak_filter: TweakFilter,
@@ -240,12 +241,10 @@ impl WCleanerApp {
             disk_capability: None,
             migration_records: wcleaner_core::migration::list_records(),
             migration_restore_id: None,
-            application_catalog_path: String::new(),
-            application_catalog_installed: Vec::new(),
-            application_catalog_match: None,
-            application_catalog_checked: false,
-            disk_rules_open: false,
-            disk_records_open: false,
+            mig_source_input: String::new(),
+            mig_target_input: String::new(),
+            mig_precheck: None,
+            mig_confirm_open: false,
             tweak_filter: TweakFilter::All,
             tweak_db,
             tweak_states: HashMap::new(),
@@ -338,7 +337,7 @@ impl eframe::App for WCleanerApp {
         egui::CentralPanel::default()
             .frame(
                 egui::Frame::none()
-                    .fill(pal.bg_page)
+                    .fill(pal.bg_canvas)
                     .inner_margin(Margin::same(0.0)),
             )
             .show(ctx, |ui| {
@@ -395,6 +394,7 @@ impl eframe::App for WCleanerApp {
                     ActiveTab::Duplicates => self.render_duplicates_body(ui, pal),
                     ActiveTab::Uninstall => self.render_uninstall_body(ui, pal),
                     ActiveTab::Disk => self.render_disk_body(ui, pal),
+                    ActiveTab::Migration => self.render_migration_body(ui, pal),
                     ActiveTab::Registry => self.render_registry_body(ui, pal),
                     ActiveTab::Tweaks => self.render_tweaks_body(ui, pal),
                     ActiveTab::Custom => self.render_custom_view(ui, pal),

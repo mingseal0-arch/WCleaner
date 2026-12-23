@@ -13,8 +13,8 @@ impl WCleanerApp {
         let s = strings(lang);
         egui::ScrollArea::vertical().show(ui, |ui| {
             egui::Frame::none()
-                .fill(pal.bg_page)
-                .inner_margin(Margin::same(14.0))
+                .fill(pal.bg_canvas)
+                .inner_margin(Margin::same(16.0))
                 .show(ui, |ui| {
                     ui.horizontal(|ui| {
                         if action_pill_button(

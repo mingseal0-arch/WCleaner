@@ -8,11 +8,11 @@ impl WCleanerApp {
         let s = strings(lang);
 
         egui::Frame::none()
-            .fill(pal.bg_page)
+            .fill(pal.bg_canvas)
             .inner_margin(Margin::symmetric(16.0, 4.0))
             .show(ui, |ui| {
                 egui::Frame::none()
-                    .fill(pal.bg_surface)
+                    .fill(pal.bg_card)
                     .stroke(Stroke::new(1.0_f32, pal.border))
                     .rounding(Rounding::same(10.0))
                     .inner_margin(Margin::symmetric(12.0, 8.0))
@@ -60,7 +60,7 @@ impl WCleanerApp {
 
         // Action toolbar
         egui::Frame::none()
-            .fill(pal.bg_page)
+            .fill(pal.bg_canvas)
             .inner_margin(Margin::symmetric(16.0, 8.0))
             .show(ui, |ui| {
                 ui.horizontal(|ui| {

@@ -20,6 +20,8 @@ impl WCleanerApp {
             FolderPickTarget::Duplicates => s.pick_title_dups,
             FolderPickTarget::AiProject => s.pick_title_ai,
             FolderPickTarget::DiskAnalyze => s.pick_title_disk,
+            FolderPickTarget::MigrationSource => "选择要迁移的源目录",
+            FolderPickTarget::MigrationTarget => "选择迁移目标根目录",
         }
         .to_string();
 
@@ -822,6 +824,8 @@ impl WCleanerApp {
             return;
         }
         self.busy = true;
+        self.cancel_flag.store(true, Ordering::Relaxed);
+        self.cancel_flag = Arc::new(AtomicBool::new(false));
         let cancel = self.cancel_flag.clone();
         let (tx, rx) = mpsc::channel();
         let ctx = self.egui_ctx.clone();
@@ -830,6 +834,66 @@ impl WCleanerApp {
             let result = wcleaner_core::migration::restore_record(&id, &cancel, |_| {})
                 .map_err(|e| format!("{e:?}"));
             let _ = tx.send(WorkerEvent::MigrationRestored { id, result });
+            ctx.request_repaint();
+        });
+    }
+
+    pub(crate) fn start_migration_precheck(&mut self) {
+        let src = self.mig_source_input.trim().trim_matches('"');
+        let dst = self.mig_target_input.trim().trim_matches('"');
+        if src.is_empty() || dst.is_empty() {
+            self.toast = Some(("请先填写或选择源目录与目标目录".into(), ToastKind::Warning));
+            return;
+        }
+        let source = PathBuf::from(src);
+        let target_root = PathBuf::from(dst);
+        if self.busy {
+            return;
+        }
+        self.busy = true;
+        self.mig_precheck = None;
+        let (tx, rx) = mpsc::channel();
+        let ctx = self.egui_ctx.clone();
+        self.rx = Some(rx);
+        std::thread::spawn(move || {
+            let report = wcleaner_core::migration::precheck(&source, &target_root);
+            let _ = tx.send(WorkerEvent::MigrationPrechecked(report));
+            ctx.request_repaint();
+        });
+    }
+
+    pub(crate) fn start_execute_migration(&mut self) {
+        let src = self.mig_source_input.trim().trim_matches('"');
+        let dst = self.mig_target_input.trim().trim_matches('"');
+        if src.is_empty() || dst.is_empty() || self.busy {
+            return;
+        }
+        let source = PathBuf::from(src);
+        let target_root = PathBuf::from(dst);
+        self.busy = true;
+        self.mig_confirm_open = false;
+        self.cancel_flag.store(true, Ordering::Relaxed);
+        self.cancel_flag = Arc::new(AtomicBool::new(false));
+        self.progress_done.store(0, Ordering::Relaxed);
+        self.progress_total.store(100, Ordering::Relaxed);
+        let cancel = self.cancel_flag.clone();
+        let pd = self.progress_done.clone();
+        let pt = self.progress_total.clone();
+        let (tx, rx) = mpsc::channel();
+        let ctx = self.egui_ctx.clone();
+        self.rx = Some(rx);
+        std::thread::spawn(move || {
+            let result = wcleaner_core::migration::execute(&source, &target_root, &cancel, |p| {
+                if p.bytes_total > 0 {
+                    pt.store(p.bytes_total, Ordering::Relaxed);
+                    pd.store(p.bytes_done, Ordering::Relaxed);
+                } else if p.files_total > 0 {
+                    pt.store(p.files_total, Ordering::Relaxed);
+                    pd.store(p.files_done, Ordering::Relaxed);
+                }
+            })
+            .map_err(|e| format!("{e:?}"));
+            let _ = tx.send(WorkerEvent::MigrationExecuted(result));
             ctx.request_repaint();
         });
     }
@@ -926,6 +990,14 @@ impl WCleanerApp {
                             if !self.busy {
                                 self.start_analyze_disk();
                             }
+                        }
+                        FolderPickTarget::MigrationSource => {
+                            self.mig_source_input = dir.display().to_string();
+                            self.mig_precheck = None;
+                        }
+                        FolderPickTarget::MigrationTarget => {
+                            self.mig_target_input = dir.display().to_string();
+                            self.mig_precheck = None;
                         }
                     }
                 }
@@ -1554,6 +1626,47 @@ impl WCleanerApp {
                             ToastKind::Warning,
                         ),
                     });
+                }
+                WorkerEvent::MigrationPrechecked(report) => {
+                    self.busy = false;
+                    let ok = report.ok();
+                    self.toast = Some(if ok {
+                        (
+                            format!(
+                                "预检通过：{} 个文件（{}），可以执行迁移",
+                                report.source_files,
+                                format_bytes(report.source_size)
+                            ),
+                            ToastKind::Success,
+                        )
+                    } else {
+                        (
+                            format!("预检发现 {} 项阻断问题，请先处理", report.issues.len()),
+                            ToastKind::Warning,
+                        )
+                    });
+                    self.mig_precheck = Some(report);
+                }
+                WorkerEvent::MigrationExecuted(result) => {
+                    self.busy = false;
+                    self.progress_total.store(0, Ordering::Relaxed);
+                    self.progress_done.store(0, Ordering::Relaxed);
+                    self.migration_records = wcleaner_core::migration::list_records();
+                    match result {
+                        Ok(rec) => {
+                            self.mig_precheck = None;
+                            self.toast = Some((
+                                format!("迁移完成：{} → {}（已建立 Junction）", rec.source, rec.target),
+                                ToastKind::Success,
+                            ));
+                        }
+                        Err(e) => {
+                            self.toast = Some((
+                                format!("迁移未完成（已自动回滚/保留原数据）：{e}"),
+                                ToastKind::Warning,
+                            ));
+                        }
+                    }
                 }
                 WorkerEvent::DiskAnalyzed(node) => {
                     self.disk_nav_path.clear();

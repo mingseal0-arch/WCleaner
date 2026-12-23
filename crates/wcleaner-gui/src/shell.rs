@@ -8,17 +8,11 @@ impl WCleanerApp {
         let s = strings(lang);
         let is_maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
 
-        let sidebar_bg = if pal.dark {
-            Color32::from_rgb(20, 24, 33)
-        } else {
-            Color32::from_rgb(243, 246, 251)
-        };
-
         egui::TopBottomPanel::top("merged_titlebar")
             .exact_height(46.0)
             .frame(
                 egui::Frame::none()
-                    .fill(sidebar_bg)
+                    .fill(pal.bg_sidebar)
                     .rounding(Rounding {
                         nw: 12.0,
                         ne: 12.0,
@@ -44,6 +38,13 @@ impl WCleanerApp {
                         ActiveTab::Duplicates => s.nav_dups,
                         ActiveTab::Uninstall => s.nav_uninstall,
                         ActiveTab::Disk => s.nav_disk,
+                        ActiveTab::Migration => {
+                            if matches!(lang, Lang::EnUs) {
+                                "Migration"
+                            } else {
+                                "目录迁移"
+                            }
+                        }
                         ActiveTab::Registry => s.nav_registry,
                         ActiveTab::Tweaks => s.nav_tweaks,
                         ActiveTab::Custom => s.nav_custom,
@@ -430,15 +431,50 @@ impl WCleanerApp {
                     )
                 }
             }
+            ActiveTab::Migration => {
+                let active_count = self
+                    .migration_records
+                    .iter()
+                    .filter(|r| r.status == wcleaner_core::migration::RecordStatus::Active)
+                    .count();
+                if self.busy {
+                    (
+                        "正在执行目录迁移事务…".to_string(),
+                        self.mig_source_input.clone(),
+                        String::new(),
+                        Some(VecIcon::Ban),
+                        s.btn_cancel.to_string(),
+                        0u8,
+                    )
+                } else if self.mig_precheck.as_ref().is_some_and(|r| r.ok()) {
+                    (
+                        "目录无感迁移".to_string(),
+                        "预检已通过，可执行迁移".to_string(),
+                        format!("生效中的迁移：{active_count}"),
+                        Some(VecIcon::Export),
+                        "执行无感迁移…".to_string(),
+                        14u8,
+                    )
+                } else {
+                    (
+                        "目录无感迁移".to_string(),
+                        format!("生效中的迁移：{active_count}"),
+                        format!("历史记录：{}", self.migration_records.len()),
+                        Some(VecIcon::Search),
+                        "运行预检".to_string(),
+                        13u8,
+                    )
+                }
+            }
             _ => return,
         };
 
         egui::Frame::none()
-            .fill(pal.bg_page)
+            .fill(pal.bg_canvas)
             .inner_margin(Margin::symmetric(16.0, 10.0))
             .show(ui, |ui| {
                 egui::Frame::none()
-                    .fill(pal.bg_surface)
+                    .fill(pal.bg_card)
                     .stroke(Stroke::new(1.0_f32, pal.border))
                     .rounding(Rounding::same(12.0))
                     .inner_margin(Margin::symmetric(18.0, 14.0))
@@ -510,15 +546,23 @@ impl WCleanerApp {
                                         {
                                             self.cancel_current_task();
                                         }
-                                    } else if primary_cta_button(
-                                        ui,
-                                        pal,
-                                        cta_icon,
-                                        &cta_label,
-                                        true,
-                                    )
-                                    .clicked()
-                                    {
+                                    } else if {
+                                        let cta_enabled = if cta_action == 13 {
+                                            !self.mig_source_input.trim().is_empty()
+                                                && !self.mig_target_input.trim().is_empty()
+                                        } else {
+                                            true
+                                        };
+                                        primary_cta_button(
+                                            ui,
+                                            pal,
+                                            cta_icon,
+                                            &cta_label,
+                                            cta_enabled,
+                                        )
+                                        .clicked()
+                                            && cta_enabled
+                                    } {
                                         match cta_action {
                                             1 => self.start_clean(),
                                             2 => self.start_scan(),
@@ -569,6 +613,8 @@ impl WCleanerApp {
                                                 self.confirm_modal =
                                                     Some(ConfirmAction::Uninstall(apps));
                                             }
+                                            13 => self.start_migration_precheck(),
+                                            14 => self.mig_confirm_open = true,
                                             _ => {}
                                         }
                                     }
@@ -581,18 +627,12 @@ impl WCleanerApp {
 
     pub(crate) fn render_sidebar_nav(&mut self, ctx: &egui::Context, pal: Palette) {
         let s = strings(self.settings.language);
-        let sidebar_bg = if pal.dark {
-            Color32::from_rgb(20, 24, 33)
-        } else {
-            Color32::from_rgb(243, 246, 251)
-        };
-
         egui::SidePanel::left("sidebar_nav")
             .exact_width(176.0)
             .resizable(false)
             .frame(
                 egui::Frame::none()
-                    .fill(sidebar_bg)
+                    .fill(pal.bg_sidebar)
                     .rounding(Rounding {
                         nw: 0.0,
                         ne: 0.0,
@@ -603,11 +643,17 @@ impl WCleanerApp {
                     .inner_margin(Margin::symmetric(10.0, 12.0)),
             )
             .show(ctx, |ui| {
+                let mig_label = if matches!(self.settings.language, Lang::EnUs) {
+                    "Migration"
+                } else {
+                    "目录迁移"
+                };
                 let primary_tabs = [
                     (ActiveTab::Cleaner, VecIcon::Shield, s.nav_clean),
                     (ActiveTab::Duplicates, VecIcon::Layers, s.nav_dups),
                     (ActiveTab::Uninstall, VecIcon::AppRemove, s.nav_uninstall),
                     (ActiveTab::Disk, VecIcon::Folder, s.nav_disk),
+                    (ActiveTab::Migration, VecIcon::Export, mig_label),
                     (ActiveTab::Registry, VecIcon::FileDoc, s.nav_registry),
                     (ActiveTab::Tweaks, VecIcon::Wrench, s.nav_tweaks),
                 ];
@@ -619,6 +665,7 @@ impl WCleanerApp {
                         if self.tab != t {
                             self.toast = None;
                             self.search_query.clear();
+                            self.mig_confirm_open = false;
                         }
                         self.tab = t;
                         self.last_main_tab = t;
@@ -756,11 +803,11 @@ impl WCleanerApp {
 
     pub(crate) fn render_search_bar(&mut self, ui: &mut egui::Ui, pal: Palette, placeholder: &str) {
         egui::Frame::none()
-            .fill(pal.bg_page)
+            .fill(pal.bg_canvas)
             .inner_margin(Margin::symmetric(16.0, 6.0))
             .show(ui, |ui| {
                 egui::Frame::none()
-                    .fill(pal.bg_surface)
+                    .fill(pal.bg_card)
                     .stroke(Stroke::new(1.0_f32, pal.border))
                     .rounding(Rounding::same(8.0))
                     .inner_margin(Margin::symmetric(10.0, 2.0))
