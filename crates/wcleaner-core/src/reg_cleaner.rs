@@ -13,6 +13,8 @@ pub enum RegIssueKind {
     InvalidCompat,
     InvalidSharedDll,
     InvalidFirewallRule,
+    InvalidFileAssoc,
+    InvalidContextMenu,
     HistoryMru,
 }
 
@@ -26,6 +28,8 @@ impl RegIssueKind {
             (Lang::ZhCn, Self::InvalidCompat) => "失效兼容性记录",
             (Lang::ZhCn, Self::InvalidSharedDll) => "失效共享 DLL",
             (Lang::ZhCn, Self::InvalidFirewallRule) => "失效防火墙规则",
+            (Lang::ZhCn, Self::InvalidFileAssoc) => "无关联文件扩展名",
+            (Lang::ZhCn, Self::InvalidContextMenu) => "失效右键菜单项",
             (Lang::ZhCn, Self::HistoryMru) => "历史记录与 MRU",
             (Lang::EnUs, Self::InvalidUninstall) => "Invalid Uninstall",
             (Lang::EnUs, Self::InvalidStartup) => "Invalid Startup",
@@ -34,6 +38,8 @@ impl RegIssueKind {
             (Lang::EnUs, Self::InvalidCompat) => "Invalid Compat Flags",
             (Lang::EnUs, Self::InvalidSharedDll) => "Invalid Shared DLLs",
             (Lang::EnUs, Self::InvalidFirewallRule) => "Invalid Firewall Rule",
+            (Lang::EnUs, Self::InvalidFileAssoc) => "Broken File Association",
+            (Lang::EnUs, Self::InvalidContextMenu) => "Broken Context Menu",
             (Lang::EnUs, Self::HistoryMru) => "History & MRU",
         }
     }
@@ -47,6 +53,8 @@ impl RegIssueKind {
             Self::InvalidCompat => "CMP",
             Self::InvalidSharedDll => "DLL",
             Self::InvalidFirewallRule => "FW",
+            Self::InvalidFileAssoc => "EXT",
+            Self::InvalidContextMenu => "MENU",
             Self::HistoryMru => "MRU",
         }
     }
@@ -622,6 +630,97 @@ pub fn scan_registry_issues(cancel: &AtomicBool) -> Vec<RegIssue> {
                                 );
                             }
                         }
+                    }
+                }
+            }
+        }
+    }
+
+    // 10. Broken user-level file extension associations (HKCU\Software\Classes\.* -> missing ProgID)
+    if !cancel.load(Ordering::Relaxed) {
+        let hkcu_classes = RegKey::predef(HKEY_CURRENT_USER)
+            .open_subkey_with_flags(r"Software\Classes", KEY_READ);
+        let hklm_classes = RegKey::predef(HKEY_LOCAL_MACHINE)
+            .open_subkey_with_flags(r"Software\Classes", KEY_READ);
+        if let Ok(classes) = hkcu_classes {
+            for name in classes.enum_keys().flatten() {
+                if cancel.load(Ordering::Relaxed) {
+                    break;
+                }
+                if !name.starts_with('.') || name.len() < 2 {
+                    continue;
+                }
+                let Ok(ext_key) = classes.open_subkey_with_flags(&name, KEY_READ) else {
+                    continue;
+                };
+                let Ok(prog_id) = ext_key.get_value::<String, _>("") else {
+                    continue;
+                };
+                let prog_id = prog_id.trim();
+                if prog_id.is_empty() || prog_id.contains('\\') || prog_id.contains('/') {
+                    continue;
+                }
+                let exists_cu = classes.open_subkey_with_flags(prog_id, KEY_READ).is_ok();
+                let exists_lm = hklm_classes
+                    .as_ref()
+                    .ok()
+                    .is_some_and(|lm| lm.open_subkey_with_flags(prog_id, KEY_READ).is_ok());
+                if !exists_cu && !exists_lm {
+                    push_issue(
+                        RegIssueKind::InvalidFileAssoc,
+                        "HKCU",
+                        format!(r"Software\Classes\{}", name),
+                        None,
+                        format!("无关联扩展名: {}", name),
+                        prog_id.to_string(),
+                        format!("指向的程序标识（{prog_id}）已不存在"),
+                        format!("Referenced ProgID ({prog_id}) no longer exists"),
+                        false,
+                    );
+                }
+            }
+        }
+    }
+
+    // 11. Broken user-level context menu commands (HKCU\Software\Classes\{*,Directory,Directory\Background}\shell\*\command)
+    if !cancel.load(Ordering::Relaxed) {
+        let roots = [
+            r"Software\Classes\*\shell",
+            r"Software\Classes\Directory\shell",
+            r"Software\Classes\Directory\Background\shell",
+        ];
+        for shell_root in roots {
+            let Ok(root_key) =
+                RegKey::predef(HKEY_CURRENT_USER).open_subkey_with_flags(shell_root, KEY_READ)
+            else {
+                continue;
+            };
+            for menu_name in root_key.enum_keys().flatten() {
+                if cancel.load(Ordering::Relaxed) {
+                    break;
+                }
+                let cmd_path = format!(r"{shell_root}\{menu_name}\command");
+                let Ok(cmd_key) =
+                    RegKey::predef(HKEY_CURRENT_USER).open_subkey_with_flags(&cmd_path, KEY_READ)
+                else {
+                    continue;
+                };
+                let Ok(cmd_val) = cmd_key.get_value::<String, _>("") else {
+                    continue;
+                };
+                if let Some(exe_path) = extract_local_exe_path(&cmd_val, &expander) {
+                    if !Path::new(&exe_path).exists() {
+                        push_issue(
+                            RegIssueKind::InvalidContextMenu,
+                            "HKCU",
+                            format!(r"{shell_root}\{menu_name}"),
+                            None,
+                            format!("失效右键菜单: {}", menu_name),
+                            exe_path,
+                            "右键菜单指向的程序文件已不存在".to_string(),
+                            "Context menu command points to a missing executable".to_string(),
+                            true,
+                        );
                     }
                 }
             }

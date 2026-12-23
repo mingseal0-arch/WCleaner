@@ -1,4 +1,4 @@
-// Tweaks tab view.
+// Tweaks tab view — Fluent 2 sub-tabs: System Tweaks, Startup Manager, Context Menu Manager.
 
 use super::*;
 
@@ -6,7 +6,9 @@ impl WCleanerApp {
     pub(crate) fn render_tweaks_body(&mut self, ui: &mut egui::Ui, pal: Palette) {
         let lang = self.settings.language;
         let s = strings(lang);
+        let en = matches!(lang, Lang::EnUs);
 
+        // Top Fluent 2 Sub-Tab Bar
         egui::Frame::none()
             .fill(pal.bg_canvas)
             .inner_margin(Margin::symmetric(16.0, 4.0))
@@ -17,41 +19,208 @@ impl WCleanerApp {
                     .rounding(Rounding::same(8.0))
                     .inner_margin(Margin::symmetric(12.0, 8.0))
                     .show(ui, |ui| {
+                        ui.set_min_width(ui.available_width());
+                        ui.horizontal(|ui| {
+                            let sub_opts = [
+                                (
+                                    TweakSubTab::Rules,
+                                    if en { "System Tweaks" } else { "系统调整" },
+                                ),
+                                (
+                                    TweakSubTab::Startup,
+                                    if en { "Startup Items" } else { "开机启动项" },
+                                ),
+                                (
+                                    TweakSubTab::ContextMenu,
+                                    if en { "Context Menu" } else { "右键菜单" },
+                                ),
+                            ];
+                            if segmented_pills(ui, pal, &mut self.tweak_sub_tab, &sub_opts) {
+                                if self.tweak_sub_tab == TweakSubTab::Startup && !self.startup_loaded
+                                {
+                                    self.startup_entries =
+                                        wcleaner_core::tweaks::list_startup_entries();
+                                    self.startup_loaded = true;
+                                }
+                                if self.tweak_sub_tab == TweakSubTab::ContextMenu
+                                    && !self.context_menu_loaded
+                                {
+                                    self.context_menu_entries =
+                                        wcleaner_core::tweaks::list_context_menu_entries();
+                                    self.context_menu_loaded = true;
+                                }
+                            }
+
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    ui.spacing_mut().item_spacing.x = 6.0;
+                                    match self.tweak_sub_tab {
+                                        TweakSubTab::Rules => {
+                                            if compact_pill_button(
+                                                ui,
+                                                pal,
+                                                s.tweaks_btn_explorer,
+                                                false,
+                                            )
+                                            .clicked()
+                                            {
+                                                let _ = TweakDatabase::restart_explorer();
+                                            }
+                                            if compact_pill_button(
+                                                ui,
+                                                pal,
+                                                s.tweaks_btn_reset,
+                                                false,
+                                            )
+                                            .clicked()
+                                                && !self.busy
+                                            {
+                                                self.start_tweak_action(false);
+                                            }
+                                            if compact_pill_button(
+                                                ui,
+                                                pal,
+                                                s.tweaks_btn_apply,
+                                                !self.tweak_selected.is_empty(),
+                                            )
+                                            .clicked()
+                                                && !self.busy
+                                            {
+                                                self.start_tweak_action(true);
+                                            }
+                                        }
+                                        TweakSubTab::Startup => {
+                                            if compact_pill_button(
+                                                ui,
+                                                pal,
+                                                if en { "Refresh" } else { "刷新" },
+                                                false,
+                                            )
+                                            .clicked()
+                                            {
+                                                self.startup_entries =
+                                                    wcleaner_core::tweaks::list_startup_entries();
+                                                self.startup_loaded = true;
+                                            }
+                                        }
+                                        TweakSubTab::ContextMenu => {
+                                            if compact_pill_button(
+                                                ui,
+                                                pal,
+                                                s.tweaks_btn_explorer,
+                                                false,
+                                            )
+                                            .clicked()
+                                            {
+                                                let _ = TweakDatabase::restart_explorer();
+                                            }
+                                            if compact_pill_button(
+                                                ui,
+                                                pal,
+                                                if en { "Refresh" } else { "刷新" },
+                                                false,
+                                            )
+                                            .clicked()
+                                            {
+                                                self.context_menu_entries =
+                                                    wcleaner_core::tweaks::list_context_menu_entries();
+                                                self.context_menu_loaded = true;
+                                            }
+                                        }
+                                    }
+                                },
+                            );
+                        });
+                    });
+            });
+
+        match self.tweak_sub_tab {
+            TweakSubTab::Rules => self.render_tweak_rules_subtab(ui, pal),
+            TweakSubTab::Startup => self.render_startup_subtab(ui, pal),
+            TweakSubTab::ContextMenu => self.render_context_menu_subtab(ui, pal),
+        }
+    }
+
+    fn render_tweak_rules_subtab(&mut self, ui: &mut egui::Ui, pal: Palette) {
+        let lang = self.settings.language;
+        let s = strings(lang);
+        let en = matches!(lang, Lang::EnUs);
+
+        // Quick safe system optimization actions + filter row
+        egui::Frame::none()
+            .fill(pal.bg_canvas)
+            .inner_margin(Margin::symmetric(16.0, 2.0))
+            .show(ui, |ui| {
+                egui::Frame::none()
+                    .fill(pal.bg_card)
+                    .stroke(Stroke::new(1.0_f32, pal.border))
+                    .rounding(Rounding::same(8.0))
+                    .inner_margin(Margin::symmetric(12.0, 8.0))
+                    .show(ui, |ui| {
+                        ui.set_min_width(ui.available_width());
                         ui.horizontal_wrapped(|ui| {
+                            ui.spacing_mut().item_spacing.x = 6.0;
                             let opts = [
                                 (TweakFilter::All, s.tweaks_filter_all),
                                 (TweakFilter::Open, s.tweaks_open),
                                 (TweakFilter::Applied, s.tweaks_applied),
                             ];
-                            segmented_pills(ui, pal, &mut self.tweak_filter, &opts);
-
-                            ui.with_layout(
-                                egui::Layout::right_to_left(egui::Align::Center),
-                                |ui| {
-                                    if compact_pill_button(ui, pal, s.tweaks_btn_explorer, false)
-                                        .clicked()
-                                    {
-                                        let _ = TweakDatabase::restart_explorer();
-                                    }
-                                    if compact_pill_button(ui, pal, s.tweaks_btn_reset, false)
-                                        .clicked()
-                                        && !self.busy
-                                    {
-                                        self.start_tweak_action(false);
-                                    }
-                                    if compact_pill_button(
-                                        ui,
-                                        pal,
-                                        s.tweaks_btn_apply,
-                                        !self.tweak_selected.is_empty(),
-                                    )
-                                    .clicked()
-                                        && !self.busy
-                                    {
-                                        self.start_tweak_action(true);
-                                    }
-                                },
-                            );
+                            for (val, lbl) in opts {
+                                let active = self.tweak_filter == val;
+                                if compact_pill_button(ui, pal, lbl, active).clicked() {
+                                    self.tweak_filter = val;
+                                }
+                            }
+                            ui.add_space(10.0);
+                            if compact_pill_button(
+                                ui,
+                                pal,
+                                if en { "Flush DNS" } else { "刷新 DNS 缓存" },
+                                false,
+                            )
+                            .clicked()
+                            {
+                                let msg = TweakDatabase::flush_dns_cache()
+                                    .unwrap_or_else(|e| format!("操作失败：{e}"));
+                                self.toast = Some((msg, ToastKind::Success));
+                            }
+                            if compact_pill_button(
+                                ui,
+                                pal,
+                                if en { "Check SSD TRIM" } else { "检查 SSD TRIM" },
+                                false,
+                            )
+                            .clicked()
+                            {
+                                let msg = TweakDatabase::query_ssd_trim()
+                                    .unwrap_or_else(|e| format!("查询失败：{e}"));
+                                self.toast = Some((msg, ToastKind::Info));
+                            }
+                            if compact_pill_button(
+                                ui,
+                                pal,
+                                if en { "Balanced" } else { "平衡电源" },
+                                false,
+                            )
+                            .clicked()
+                            {
+                                let msg = TweakDatabase::set_power_plan(false)
+                                    .unwrap_or_else(|e| format!("切换失败：{e}"));
+                                self.toast = Some((msg, ToastKind::Success));
+                            }
+                            if compact_pill_button(
+                                ui,
+                                pal,
+                                if en { "High Perf" } else { "高性能电源" },
+                                false,
+                            )
+                            .clicked()
+                            {
+                                let msg = TweakDatabase::set_power_plan(true)
+                                    .unwrap_or_else(|e| format!("切换失败：{e}"));
+                                self.toast = Some((msg, ToastKind::Success));
+                            }
                         });
                     });
             });
@@ -61,83 +230,409 @@ impl WCleanerApp {
         let query = self.search_query.to_lowercase();
         let mut shown = 0usize;
         render_list_panel(ui, pal, |ui| {
-        egui::ScrollArea::vertical().show(ui, |ui| {
-            for rule in &self.tweak_db.rules {
-                if !rule.applies_to_current_os() {
-                    continue;
-                }
-                let state = self
-                    .tweak_states
-                    .get(&rule.id)
-                    .copied()
-                    .unwrap_or(TweakState::Open);
-                let ok_filter = match self.tweak_filter {
-                    TweakFilter::All => true,
-                    TweakFilter::Open => state == TweakState::Open,
-                    TweakFilter::Applied => state == TweakState::Applied,
-                };
-                if !ok_filter {
-                    continue;
-                }
-                let name = self.tweak_db.display_name(rule, lang);
-                let detail = self.tweak_db.display_detail(rule, lang);
-                if !query.is_empty()
-                    && !name.to_lowercase().contains(&query)
-                    && !detail.to_lowercase().contains(&query)
-                {
-                    continue;
-                }
+            egui::ScrollArea::vertical()
+                .id_salt("tweaks_rules_scroll")
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    for rule in &self.tweak_db.rules {
+                        if !rule.applies_to_current_os() {
+                            continue;
+                        }
+                        let state = self
+                            .tweak_states
+                            .get(&rule.id)
+                            .copied()
+                            .unwrap_or(TweakState::Open);
+                        let ok_filter = match self.tweak_filter {
+                            TweakFilter::All => true,
+                            TweakFilter::Open => state == TweakState::Open,
+                            TweakFilter::Applied => state == TweakState::Applied,
+                        };
+                        if !ok_filter {
+                            continue;
+                        }
+                        let name = self.tweak_db.display_name(rule, lang);
+                        let detail = self.tweak_db.display_detail(rule, lang);
+                        if !query.is_empty()
+                            && !name.to_lowercase().contains(&query)
+                            && !detail.to_lowercase().contains(&query)
+                        {
+                            continue;
+                        }
 
-                let selected = self.tweak_selected.contains(&rule.id);
-                let (code, col) = match rule.category.as_str() {
-                    "Ads" => ("AD", pal.orange),
-                    "AI" => ("AI", pal.purple),
-                    "Privacy" => ("PRV", pal.green),
-                    "Gaming" => ("GAM", pal.red),
-                    _ => ("SYS", pal.accent),
-                };
-                let (right_txt, right_col) = match state {
-                    TweakState::Applied => (s.tweaks_applied, pal.green),
-                    TweakState::Open => (s.tweaks_open, pal.text_muted),
-                };
-                shown += 1;
-                let resp = render_flat_row(
-                    ui,
-                    pal,
-                    selected,
-                    true,
-                    code,
-                    col,
-                    name,
-                    localize_tweak_category(&rule.category, lang),
-                    right_txt,
-                    right_col,
-                );
-                if resp.on_hover_text(detail).clicked() {
-                    if selected {
-                        self.tweak_selected.remove(&rule.id);
-                    } else {
-                        // Group mutual exclusion: only one rule per group stays selected.
-                        if let Some(g) = rule.group.as_deref() {
-                            let same_group: Vec<String> = self
-                                .tweak_db
-                                .rules
-                                .iter()
-                                .filter(|r| r.group.as_deref() == Some(g) && r.id != rule.id)
-                                .map(|r| r.id.clone())
-                                .collect();
-                            for id in same_group {
-                                self.tweak_selected.remove(&id);
+                        let selected = self.tweak_selected.contains(&rule.id);
+                        let (code, col) = match rule.category.as_str() {
+                            "Ads" => ("AD", pal.orange),
+                            "AI" => ("AI", pal.purple),
+                            "Privacy" => ("PRV", pal.green),
+                            "Gaming" => ("GAM", pal.red),
+                            _ => ("SYS", pal.accent),
+                        };
+                        let (right_txt, right_col) = match state {
+                            TweakState::Applied => (s.tweaks_applied, pal.green),
+                            TweakState::Open => (s.tweaks_open, pal.text_muted),
+                        };
+                        shown += 1;
+                        let mut meta_parts: Vec<&str> =
+                            vec![localize_tweak_category(&rule.category, lang)];
+                        if rule.needs_admin {
+                            meta_parts.push(if en { "Admin" } else { "需管理员" });
+                        }
+                        if let Some(restart) = &rule.restart {
+                            match restart.to_ascii_lowercase().as_str() {
+                                "explorer" => meta_parts.push(if en {
+                                    "Restart Explorer"
+                                } else {
+                                    "重启资源管理器生效"
+                                }),
+                                "system" => meta_parts.push(if en {
+                                    "Reboot Required"
+                                } else {
+                                    "需重启系统生效"
+                                }),
+                                _ => {}
                             }
                         }
-                        self.tweak_selected.insert(rule.id.clone());
+                        let subtitle = meta_parts.join(" · ");
+                        let resp = render_flat_row(
+                            ui, pal, selected, true, code, col, name, &subtitle, right_txt,
+                            right_col,
+                        );
+                        if resp.on_hover_text(detail).clicked() {
+                            if selected {
+                                self.tweak_selected.remove(&rule.id);
+                            } else {
+                                if let Some(g) = &rule.group {
+                                    let same_group: Vec<String> = self
+                                        .tweak_db
+                                        .rules
+                                        .iter()
+                                        .filter(|r| {
+                                            r.group.as_deref() == Some(g) && r.id != rule.id
+                                        })
+                                        .map(|r| r.id.clone())
+                                        .collect();
+                                    for id in same_group {
+                                        self.tweak_selected.remove(&id);
+                                    }
+                                }
+                                self.tweak_selected.insert(rule.id.clone());
+                            }
+                        }
                     }
+                    if shown == 0 {
+                        render_empty_state(ui, pal, s.tweaks_empty_hint);
+                    }
+                });
+        });
+    }
+
+    fn render_startup_subtab(&mut self, ui: &mut egui::Ui, pal: Palette) {
+        let lang = self.settings.language;
+        let en = matches!(lang, Lang::EnUs);
+        self.render_search_bar(
+            ui,
+            pal,
+            if en {
+                "Search startup items…"
+            } else {
+                "搜索开机启动项或路径…"
+            },
+        );
+        let query = self.search_query.to_lowercase();
+        let mut toggle_idx: Option<usize> = None;
+
+        render_list_panel(ui, pal, |ui| {
+            egui::ScrollArea::vertical()
+                .id_salt("startup_scroll")
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    let entries = &self.startup_entries;
+                    let mut shown = 0usize;
+                    for (idx, item) in entries.iter().enumerate() {
+                        if !query.is_empty()
+                            && !item.name.to_lowercase().contains(&query)
+                            && !item.command.to_lowercase().contains(&query)
+                        {
+                            continue;
+                        }
+                        shown += 1;
+                        let row_w = ui.available_width();
+                        let (rect, resp) =
+                            ui.allocate_exact_size(Vec2::new(row_w, 52.0), Sense::hover());
+                        if resp.hovered() {
+                            ui.painter()
+                                .rect_filled(rect, Rounding::ZERO, pal.bg_row_hover);
+                        }
+                        ui.painter().line_segment(
+                            [
+                                Pos2::new(rect.left() + 12.0, rect.bottom()),
+                                Pos2::new(rect.right() - 12.0, rect.bottom()),
+                            ],
+                            Stroke::new(1.0_f32, pal.border_light),
+                        );
+                        let left_rect = Rect::from_min_max(
+                            Pos2::new(rect.left() + 14.0, rect.top() + 4.0),
+                            Pos2::new((rect.right() - 150.0).max(rect.left() + 120.0), rect.bottom() - 4.0),
+                        );
+                        let mut left_ui = ui.new_child(
+                            egui::UiBuilder::new()
+                                .max_rect(left_rect)
+                                .layout(egui::Layout::left_to_right(egui::Align::Center)),
+                        );
+                        left_ui.spacing_mut().item_spacing.x = 10.0;
+                        draw_square_tag(
+                            &mut left_ui,
+                            if item.scope == "HKLM" { "LM" } else { "CU" },
+                            if item.enabled { pal.accent } else { pal.text_muted },
+                        );
+                        left_ui.vertical(|ui| {
+                            ui.spacing_mut().item_spacing.y = 1.5;
+                            ui.add(
+                                egui::Label::new(
+                                    egui::RichText::new(&item.name)
+                                        .size(13.0)
+                                        .strong()
+                                        .color(if item.enabled {
+                                            pal.text_primary
+                                        } else {
+                                            pal.text_muted
+                                        }),
+                                )
+                                .truncate(),
+                            );
+                            ui.add(
+                                egui::Label::new(
+                                    egui::RichText::new(truncate_middle(&item.command, 72))
+                                        .size(11.2)
+                                        .color(pal.text_muted),
+                                )
+                                .truncate(),
+                            )
+                            .on_hover_text(&item.command);
+                        });
+                        let right_rect = Rect::from_min_max(
+                            Pos2::new(rect.right() - 144.0, rect.top()),
+                            Pos2::new(rect.right() - 14.0, rect.bottom()),
+                        );
+                        let mut right_ui = ui.new_child(
+                            egui::UiBuilder::new()
+                                .max_rect(right_rect)
+                                .layout(egui::Layout::right_to_left(egui::Align::Center)),
+                        );
+                        let btn_lbl = if item.enabled {
+                            if en { "Disable" } else { "禁用" }
+                        } else if en {
+                            "Enable"
+                        } else {
+                            "启用"
+                        };
+                        if compact_pill_button(&mut right_ui, pal, btn_lbl, !item.enabled).clicked()
+                        {
+                            toggle_idx = Some(idx);
+                        }
+                        right_ui.add_space(6.0);
+                        status_badge(
+                            &mut right_ui,
+                            if item.enabled {
+                                if en { "Enabled" } else { "已启用" }
+                            } else if en {
+                                "Disabled"
+                            } else {
+                                "已禁用"
+                            },
+                            if item.enabled { pal.green } else { pal.text_muted },
+                        );
+                    }
+                    if shown == 0 {
+                        render_empty_state(
+                            ui,
+                            pal,
+                            if en {
+                                "No startup entries found."
+                            } else {
+                                "未检测到启动项。"
+                            },
+                        );
+                    }
+                });
+        });
+
+        if let Some(idx) = toggle_idx {
+            let item = self.startup_entries[idx].clone();
+            match wcleaner_core::tweaks::set_startup_enabled(&item, !item.enabled) {
+                Ok(()) => {
+                    self.startup_entries = wcleaner_core::tweaks::list_startup_entries();
+                    self.toast = Some((
+                        format!(
+                            "已{}启动项：{}",
+                            if !item.enabled { "启用" } else { "禁用" },
+                            item.name
+                        ),
+                        ToastKind::Success,
+                    ));
+                }
+                Err(e) => {
+                    self.toast = Some((
+                        format!("操作失败（HKLM 项需管理员权限）：{e}"),
+                        ToastKind::Warning,
+                    ));
                 }
             }
-            if shown == 0 {
-                render_empty_state(ui, pal, s.tweaks_empty_hint);
+        }
+    }
+
+    fn render_context_menu_subtab(&mut self, ui: &mut egui::Ui, pal: Palette) {
+        let lang = self.settings.language;
+        let en = matches!(lang, Lang::EnUs);
+        self.render_search_bar(
+            ui,
+            pal,
+            if en {
+                "Search context menu items…"
+            } else {
+                "搜索右键菜单项或命令…"
+            },
+        );
+        let query = self.search_query.to_lowercase();
+        let mut toggle_idx: Option<usize> = None;
+
+        render_list_panel(ui, pal, |ui| {
+            egui::ScrollArea::vertical()
+                .id_salt("context_menu_scroll")
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    let entries = &self.context_menu_entries;
+                    let mut shown = 0usize;
+                    for (idx, item) in entries.iter().enumerate() {
+                        if !query.is_empty()
+                            && !item.name.to_lowercase().contains(&query)
+                            && !item.command.to_lowercase().contains(&query)
+                        {
+                            continue;
+                        }
+                        shown += 1;
+                        let row_w = ui.available_width();
+                        let (rect, resp) =
+                            ui.allocate_exact_size(Vec2::new(row_w, 52.0), Sense::hover());
+                        if resp.hovered() {
+                            ui.painter()
+                                .rect_filled(rect, Rounding::ZERO, pal.bg_row_hover);
+                        }
+                        ui.painter().line_segment(
+                            [
+                                Pos2::new(rect.left() + 12.0, rect.bottom()),
+                                Pos2::new(rect.right() - 12.0, rect.bottom()),
+                            ],
+                            Stroke::new(1.0_f32, pal.border_light),
+                        );
+                        let left_rect = Rect::from_min_max(
+                            Pos2::new(rect.left() + 14.0, rect.top() + 4.0),
+                            Pos2::new((rect.right() - 150.0).max(rect.left() + 120.0), rect.bottom() - 4.0),
+                        );
+                        let mut left_ui = ui.new_child(
+                            egui::UiBuilder::new()
+                                .max_rect(left_rect)
+                                .layout(egui::Layout::left_to_right(egui::Align::Center)),
+                        );
+                        left_ui.spacing_mut().item_spacing.x = 10.0;
+                        draw_square_tag(
+                            &mut left_ui,
+                            "MENU",
+                            if item.enabled { pal.purple } else { pal.text_muted },
+                        );
+                        left_ui.vertical(|ui| {
+                            ui.spacing_mut().item_spacing.y = 1.5;
+                            ui.add(
+                                egui::Label::new(
+                                    egui::RichText::new(format!("{}  ·  {}", item.name, item.location))
+                                        .size(13.0)
+                                        .strong()
+                                        .color(if item.enabled {
+                                            pal.text_primary
+                                        } else {
+                                            pal.text_muted
+                                        }),
+                                )
+                                .truncate(),
+                            );
+                            if !item.command.is_empty() {
+                                ui.add(
+                                    egui::Label::new(
+                                        egui::RichText::new(truncate_middle(&item.command, 72))
+                                            .size(11.2)
+                                            .color(pal.text_muted),
+                                    )
+                                    .truncate(),
+                                )
+                                .on_hover_text(&item.command);
+                            }
+                        });
+                        let right_rect = Rect::from_min_max(
+                            Pos2::new(rect.right() - 144.0, rect.top()),
+                            Pos2::new(rect.right() - 14.0, rect.bottom()),
+                        );
+                        let mut right_ui = ui.new_child(
+                            egui::UiBuilder::new()
+                                .max_rect(right_rect)
+                                .layout(egui::Layout::right_to_left(egui::Align::Center)),
+                        );
+                        let btn_lbl = if item.enabled {
+                            if en { "Disable" } else { "禁用" }
+                        } else if en {
+                            "Enable"
+                        } else {
+                            "启用"
+                        };
+                        if compact_pill_button(&mut right_ui, pal, btn_lbl, !item.enabled).clicked()
+                        {
+                            toggle_idx = Some(idx);
+                        }
+                        right_ui.add_space(6.0);
+                        status_badge(
+                            &mut right_ui,
+                            if item.enabled {
+                                if en { "Enabled" } else { "已启用" }
+                            } else if en {
+                                "Disabled"
+                            } else {
+                                "已禁用"
+                            },
+                            if item.enabled { pal.green } else { pal.text_muted },
+                        );
+                    }
+                    if shown == 0 {
+                        render_empty_state(
+                            ui,
+                            pal,
+                            if en {
+                                "No user context menu entries found."
+                            } else {
+                                "未检测到用户级右键菜单项。"
+                            },
+                        );
+                    }
+                });
+        });
+
+        if let Some(idx) = toggle_idx {
+            let item = self.context_menu_entries[idx].clone();
+            match wcleaner_core::tweaks::set_context_menu_enabled(&item, !item.enabled) {
+                Ok(()) => {
+                    self.context_menu_entries = wcleaner_core::tweaks::list_context_menu_entries();
+                    self.toast = Some((
+                        format!(
+                            "已{}右键菜单项：{}",
+                            if !item.enabled { "启用" } else { "禁用" },
+                            item.name
+                        ),
+                        ToastKind::Success,
+                    ));
+                }
+                Err(e) => {
+                    self.toast = Some((format!("操作失败：{e}"), ToastKind::Warning));
+                }
             }
-        });
-        });
+        }
     }
 }

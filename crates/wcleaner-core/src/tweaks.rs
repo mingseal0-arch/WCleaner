@@ -149,29 +149,137 @@ impl TweakDatabase {
     }
 
     pub fn apply(rule: &TweakRule) -> Result<()> {
+        save_rule_snapshot(rule);
         for op in &rule.ops {
             execute_action(&op.path, &op.value_name, &op.recommended)?;
+        }
+        #[cfg(windows)]
+        if rule.id.eq_ignore_ascii_case("Disable Hibernation") {
+            let _ = run_powercfg_hibernate(false);
         }
         Ok(())
     }
 
     pub fn reset(rule: &TweakRule) -> Result<()> {
-        // Validate the complete rule before the first registry mutation so a
-        // missing default cannot leave a multi-operation rule half-reset.
-        let defaults: Vec<&TweakActionValue> = rule
-            .ops
-            .iter()
-            .map(|op| {
-                op.default_value
-                    .as_ref()
-                    .ok_or_else(|| anyhow!("Rule {} has no default value", rule.id))
-            })
-            .collect::<Result<_>>()?;
+        if let Some(snapshot) = take_rule_snapshot(&rule.id) {
+            for (op, prev) in rule.ops.iter().zip(snapshot) {
+                match prev {
+                    Some(RegValueData::Dword(v)) => {
+                        execute_action(&op.path, &op.value_name, &TweakActionValue::Dword(v))?;
+                    }
+                    Some(RegValueData::Qword(v)) => {
+                        execute_action(&op.path, &op.value_name, &TweakActionValue::Qword(v))?;
+                    }
+                    Some(RegValueData::String(s)) => {
+                        execute_action(&op.path, &op.value_name, &TweakActionValue::String(s))?;
+                    }
+                    Some(RegValueData::ExpandString(s)) => {
+                        execute_action(
+                            &op.path,
+                            &op.value_name,
+                            &TweakActionValue::ExpandString(s),
+                        )?;
+                    }
+                    Some(RegValueData::Binary(b)) => {
+                        execute_action(&op.path, &op.value_name, &TweakActionValue::Binary(b))?;
+                    }
+                    None => {
+                        execute_action(&op.path, &op.value_name, &TweakActionValue::DeleteValue)?;
+                    }
+                }
+            }
+        } else {
+            // Fallback to embedded defaults when no snapshot was recorded.
+            let defaults: Vec<&TweakActionValue> = rule
+                .ops
+                .iter()
+                .map(|op| {
+                    op.default_value
+                        .as_ref()
+                        .ok_or_else(|| anyhow!("Rule {} has no default value", rule.id))
+                })
+                .collect::<Result<_>>()?;
 
-        for (op, default) in rule.ops.iter().zip(defaults) {
-            execute_action(&op.path, &op.value_name, default)?;
+            for (op, default) in rule.ops.iter().zip(defaults) {
+                execute_action(&op.path, &op.value_name, default)?;
+            }
+        }
+        #[cfg(windows)]
+        if rule.id.eq_ignore_ascii_case("Disable Hibernation") {
+            let _ = run_powercfg_hibernate(true);
         }
         Ok(())
+    }
+
+    /// Flushes the Windows DNS resolver cache (`ipconfig /flushdns`).
+    pub fn flush_dns_cache() -> Result<String> {
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            let status = std::process::Command::new("ipconfig")
+                .args(["/flushdns"])
+                .creation_flags(CREATE_NO_WINDOW)
+                .status()?;
+            if status.success() {
+                Ok("已刷新 DNS 缓存".into())
+            } else {
+                Err(anyhow!("ipconfig /flushdns failed: {status}"))
+            }
+        }
+        #[cfg(not(windows))]
+        Ok("non-windows".into())
+    }
+
+    /// Switches the active Windows power plan (`balanced` or `high_perf`).
+    pub fn set_power_plan(high_perf: bool) -> Result<String> {
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            let (guid, label) = if high_perf {
+                ("8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c", "高性能")
+            } else {
+                ("381b4222-f694-41f0-9685-ff5bb260df2e", "平衡")
+            };
+            let status = std::process::Command::new("powercfg")
+                .args(["/setactive", guid])
+                .creation_flags(CREATE_NO_WINDOW)
+                .status()?;
+            if status.success() {
+                Ok(format!("已切换至「{label}」电源计划"))
+            } else {
+                Err(anyhow!("powercfg /setactive failed: {status}"))
+            }
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = high_perf;
+            Ok("non-windows".into())
+        }
+    }
+
+    /// Checks whether SSD TRIM (`DisableDeleteNotify`) is enabled.
+    pub fn query_ssd_trim() -> Result<String> {
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            let out = std::process::Command::new("fsutil")
+                .args(["behavior", "query", "DisableDeleteNotify"])
+                .creation_flags(CREATE_NO_WINDOW)
+                .output()?;
+            let text = String::from_utf8_lossy(&out.stdout);
+            if text.contains("= 0") {
+                Ok("SSD TRIM 已开启".into())
+            } else if text.contains("= 1") {
+                Ok("SSD TRIM 当前已关闭".into())
+            } else {
+                Ok("已完成 TRIM 状态查询".into())
+            }
+        }
+        #[cfg(not(windows))]
+        Ok("non-windows".into())
     }
 
     pub fn restart_explorer() -> Result<()> {
@@ -185,6 +293,62 @@ impl TweakDatabase {
         }
         Ok(())
     }
+}
+
+fn snapshot_file_path() -> std::path::PathBuf {
+    crate::app_data_dir().join("tweak_snapshots.json")
+}
+
+fn load_snapshots() -> HashMap<String, Vec<Option<RegValueData>>> {
+    let path = snapshot_file_path();
+    let Ok(raw) = std::fs::read_to_string(path) else {
+        return HashMap::new();
+    };
+    serde_json::from_str(&raw).unwrap_or_default()
+}
+
+fn save_snapshots(map: &HashMap<String, Vec<Option<RegValueData>>>) {
+    let path = snapshot_file_path();
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    if let Ok(json) = serde_json::to_string_pretty(map) {
+        let _ = std::fs::write(path, json);
+    }
+}
+
+fn save_rule_snapshot(rule: &TweakRule) {
+    let mut map = load_snapshots();
+    if map.contains_key(&rule.id) {
+        // Keep the very first pre-tweak state intact across repeated applies.
+        return;
+    }
+    let values: Vec<Option<RegValueData>> = rule
+        .ops
+        .iter()
+        .map(|op| registry::read_value(&op.path, &op.value_name))
+        .collect();
+    map.insert(rule.id.clone(), values);
+    save_snapshots(&map);
+}
+
+fn take_rule_snapshot(rule_id: &str) -> Option<Vec<Option<RegValueData>>> {
+    let mut map = load_snapshots();
+    let prev = map.remove(rule_id)?;
+    save_snapshots(&map);
+    Some(prev)
+}
+
+#[cfg(windows)]
+fn run_powercfg_hibernate(enable: bool) -> Result<()> {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let arg = if enable { "on" } else { "off" };
+    std::process::Command::new("powercfg")
+        .args(["/h", arg])
+        .creation_flags(CREATE_NO_WINDOW)
+        .status()?;
+    Ok(())
 }
 
 fn check_op_applied(op: &TweakRegOp) -> bool {
@@ -451,5 +615,176 @@ pub fn localize_tweak_category<'a>(cat: &'a str, lang: Lang) -> &'a str {
         "Taskbar" => "任务栏",
         "Updates" => "更新",
         other => other,
+    }
+}
+
+/// An entry discovered in `HKCU/HKLM\Software\Microsoft\Windows\CurrentVersion\Run`
+/// or safely parked in `HKCU\Software\WCleaner\DisabledRun`.
+#[derive(Debug, Clone)]
+pub struct StartupEntry {
+    pub name: String,
+    pub command: String,
+    /// `"HKCU"` or `"HKLM"`
+    pub scope: &'static str,
+    pub enabled: bool,
+}
+
+const DISABLED_RUN_KEY: &str = r"Software\WCleaner\DisabledRun";
+const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
+
+pub fn list_startup_entries() -> Vec<StartupEntry> {
+    #[cfg(windows)]
+    {
+        use winreg::enums::*;
+        use winreg::RegKey;
+        let mut out = Vec::new();
+        for (scope, root) in [("HKCU", RegKey::predef(HKEY_CURRENT_USER)), ("HKLM", RegKey::predef(HKEY_LOCAL_MACHINE))] {
+            if let Ok(key) = root.open_subkey_with_flags(RUN_KEY, KEY_READ) {
+                for (name, _) in key.enum_values().flatten() {
+                    if let Ok(cmd) = key.get_value::<String, _>(&name) {
+                        out.push(StartupEntry {
+                            name,
+                            command: cmd,
+                            scope,
+                            enabled: true,
+                        });
+                    }
+                }
+            }
+        }
+        // Disabled items saved safely under HKCU\Software\WCleaner\DisabledRun
+        if let Ok(key) = RegKey::predef(HKEY_CURRENT_USER).open_subkey_with_flags(DISABLED_RUN_KEY, KEY_READ) {
+            for (name, _) in key.enum_values().flatten() {
+                if let Ok(raw) = key.get_value::<String, _>(&name) {
+                    let (scope, cmd) = if let Some(rest) = raw.strip_prefix("HKLM|") {
+                        ("HKLM", rest.to_string())
+                    } else if let Some(rest) = raw.strip_prefix("HKCU|") {
+                        ("HKCU", rest.to_string())
+                    } else {
+                        ("HKCU", raw)
+                    };
+                    out.push(StartupEntry {
+                        name,
+                        command: cmd,
+                        scope,
+                        enabled: false,
+                    });
+                }
+            }
+        }
+        out.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+        out
+    }
+    #[cfg(not(windows))]
+    Vec::new()
+}
+
+/// Safely enables or disables a startup entry without losing its original command.
+pub fn set_startup_enabled(entry: &StartupEntry, enable: bool) -> Result<()> {
+    #[cfg(windows)]
+    {
+        use winreg::enums::*;
+        use winreg::RegKey;
+        let hive = if entry.scope == "HKLM" {
+            RegKey::predef(HKEY_LOCAL_MACHINE)
+        } else {
+            RegKey::predef(HKEY_CURRENT_USER)
+        };
+        let cu = RegKey::predef(HKEY_CURRENT_USER);
+        if enable {
+            let run = hive.create_subkey(RUN_KEY)?.0;
+            run.set_value(&entry.name, &entry.command)?;
+            if let Ok(dis) = cu.open_subkey_with_flags(DISABLED_RUN_KEY, KEY_SET_VALUE) {
+                let _ = dis.delete_value(&entry.name);
+            }
+        } else {
+            let dis = cu.create_subkey(DISABLED_RUN_KEY)?.0;
+            let encoded = format!("{}|{}", entry.scope, entry.command);
+            dis.set_value(&entry.name, &encoded)?;
+            if let Ok(run) = hive.open_subkey_with_flags(RUN_KEY, KEY_SET_VALUE) {
+                let _ = run.delete_value(&entry.name);
+            }
+        }
+        Ok(())
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (entry, enable);
+        Ok(())
+    }
+}
+
+/// A shell context menu entry under `HKCU\Software\Classes\{*,Directory,Directory\Background}\shell\*`.
+#[derive(Debug, Clone)]
+pub struct ContextMenuEntry {
+    pub name: String,
+    pub sub_key: String,
+    pub location: &'static str,
+    pub command: String,
+    pub enabled: bool,
+}
+
+pub fn list_context_menu_entries() -> Vec<ContextMenuEntry> {
+    #[cfg(windows)]
+    {
+        use winreg::enums::*;
+        use winreg::RegKey;
+        let roots = [
+            (r"Software\Classes\*\shell", "文件右键"),
+            (r"Software\Classes\Directory\shell", "文件夹右键"),
+            (r"Software\Classes\Directory\Background\shell", "目录空白处"),
+        ];
+        let cu = RegKey::predef(HKEY_CURRENT_USER);
+        let mut out = Vec::new();
+        for (root_path, location) in roots {
+            let Ok(root_key) = cu.open_subkey_with_flags(root_path, KEY_READ) else {
+                continue;
+            };
+            for name in root_key.enum_keys().flatten() {
+                let sub_key = format!(r"{root_path}\{name}");
+                let Ok(item_key) = cu.open_subkey_with_flags(&sub_key, KEY_READ) else {
+                    continue;
+                };
+                let command = cu
+                    .open_subkey_with_flags(format!(r"{sub_key}\command"), KEY_READ)
+                    .ok()
+                    .and_then(|k| k.get_value::<String, _>("").ok())
+                    .unwrap_or_default();
+                let enabled = item_key.get_value::<String, _>("LegacyDisable").is_err();
+                out.push(ContextMenuEntry {
+                    name,
+                    sub_key,
+                    location,
+                    command,
+                    enabled,
+                });
+            }
+        }
+        out.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+        out
+    }
+    #[cfg(not(windows))]
+    Vec::new()
+}
+
+/// Losslessly enables or disables a context menu entry using Windows' native `LegacyDisable` value.
+pub fn set_context_menu_enabled(entry: &ContextMenuEntry, enable: bool) -> Result<()> {
+    #[cfg(windows)]
+    {
+        use winreg::enums::*;
+        use winreg::RegKey;
+        let cu = RegKey::predef(HKEY_CURRENT_USER);
+        let key = cu.open_subkey_with_flags(&entry.sub_key, KEY_SET_VALUE)?;
+        if enable {
+            let _ = key.delete_value("LegacyDisable");
+        } else {
+            key.set_value("LegacyDisable", &"")?;
+        }
+        Ok(())
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (entry, enable);
+        Ok(())
     }
 }

@@ -11,18 +11,12 @@ pub(crate) enum ActiveTab {
     Migration,
     Registry,
     Tweaks,
-    Custom,
-    Settings,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum CleanerFilter {
     DefaultClean,
-    AiCaches,
     CustomSelect,
-    ChineseApps,
-    SystemBrowser,
-    ScanResults,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -69,6 +63,13 @@ pub(crate) enum TweakFilter {
     All,
     Open,
     Applied,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TweakSubTab {
+    Rules,
+    Startup,
+    ContextMenu,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -186,6 +187,8 @@ pub(crate) enum WorkerEvent {
         cleaned_ids: Vec<String>,
     },
     DiskAnalyzed(Option<DiskNode>),
+    DirectScanDone(Vec<wcleaner_core::direct_cleaner::DirectCleanItem>),
+    DirectCleanDone(wcleaner_core::direct_cleaner::DirectCleanSummary),
     MigrationRestored {
         id: String,
         result: Result<(), String>,

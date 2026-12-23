@@ -47,8 +47,6 @@ impl WCleanerApp {
                         }
                         ActiveTab::Registry => s.nav_registry,
                         ActiveTab::Tweaks => s.nav_tweaks,
-                        ActiveTab::Custom => s.nav_custom,
-                        ActiveTab::Settings => s.nav_settings,
                     };
                     ui.label(egui::RichText::new("/").size(13.0).color(pal.text_muted));
                     ui.label(
@@ -129,96 +127,72 @@ impl WCleanerApp {
 
         let (headline, sub_left, sub_right, cta_icon, cta_label, cta_action) = match self.tab {
             ActiveTab::Cleaner => {
-                if self.cleaner_filter == CleanerFilter::AiCaches {
-                    let total: u64 = self.ai_items.iter().map(|i| i.size).sum();
-                    let sel_bytes: u64 = self
-                        .ai_items
+                let en = matches!(self.settings.language, Lang::EnUs);
+                if self.busy {
+                    (
+                        if en {
+                            "Scanning Windows, Browser, App & AI caches…".to_string()
+                        } else {
+                            "正在统一扫描 Windows、浏览器、应用与 AI 缓存…".to_string()
+                        },
+                        if en {
+                            "Direct multi-category engine".to_string()
+                        } else {
+                            "多维度直检引擎".to_string()
+                        },
+                        String::new(),
+                        Some(VecIcon::Ban),
+                        s.btn_cancel.to_string(),
+                        0u8,
+                    )
+                } else if self.direct_showing_results {
+                    let reclaim: u64 = self
+                        .direct_results
                         .iter()
-                        .filter(|i| self.ai_selected.contains(&i.id))
+                        .filter(|i| self.direct_selected_results.contains(&i.id))
                         .map(|i| i.size)
                         .sum();
-                    if self.busy {
-                        (
-                            s.hdr_ai_busy.to_string(),
-                            fill(s.hdr_ai_dirs, &[&self.ai_project_roots.len().to_string()]),
-                            String::new(),
-                            Some(VecIcon::Ban),
-                            s.btn_cancel.to_string(),
-                            0u8,
-                        )
-                    } else if !self.ai_selected.is_empty() {
-                        (
-                            format!("{} {}", s.hdr_ai_label, format_bytes(total)),
-                            fill(s.hdr_ai_detected, &[&self.ai_items.len().to_string()]),
-                            fill(s.hdr_ai_selected, &[&format_bytes(sel_bytes)]),
-                            Some(VecIcon::Trash),
-                            fill(s.cta_delete_count, &[&self.ai_selected.len().to_string()]),
-                            11u8,
-                        )
-                    } else {
-                        (
-                            format!("{} {}", s.hdr_ai_label, format_bytes(total)),
-                            fill(s.hdr_ai_detected, &[&self.ai_items.len().to_string()]),
-                            fill(s.hdr_ai_selected, &[&format_bytes(sel_bytes)]),
-                            None,
-                            s.ai_btn_rescan.to_string(),
-                            4u8,
-                        )
-                    }
-                } else {
-                    let reclaim: u64 = self
-                        .scan_results
-                        .iter()
-                        .flat_map(|r| r.files.iter())
-                        .filter(|f| self.scan_selected_files.contains(&f.path))
-                        .map(|f| f.size)
-                        .sum();
-                    let files: usize = self
-                        .scan_results
-                        .iter()
-                        .flat_map(|r| r.files.iter())
-                        .filter(|f| self.scan_selected_files.contains(&f.path))
-                        .count();
-                    if self.busy {
-                        let stage = self.clean_stage.load(Ordering::Relaxed);
-                        let (hl, sub_r) = if stage == 2 {
-                            (s.hdr_clean_busy_sys, s.hdr_clean_busy_sys_sub)
+                    let count = self.direct_selected_results.len();
+                    let total_hits = self.direct_results.len();
+                    (
+                        format!("{} {}", s.hdr_reclaimable, format_bytes(reclaim)),
+                        if en {
+                            format!("{total_hits} categories found")
                         } else {
-                            (s.hdr_clean_busy, s.hdr_clean_busy_sub)
-                        };
-                        (
-                            hl.to_string(),
-                            fill(
-                                s.hdr_selected_rules,
-                                &[&self.selected_entries.len().to_string()],
-                            ),
-                            sub_r.to_string(),
-                            Some(VecIcon::Ban),
-                            s.btn_cancel.to_string(),
-                            0u8,
-                        )
-                    } else if !self.scan_results.is_empty() {
-                        (
-                            format!("{} {}", s.hdr_reclaimable, format_bytes(reclaim)),
-                            fill(s.hdr_hits, &[&self.scan_results.len().to_string()]),
-                            fill(s.hdr_files, &[&files.to_string()]),
-                            Some(VecIcon::Trash),
-                            s.btn_clean_now.to_string(),
-                            1u8,
-                        )
-                    } else {
-                        (
-                            fill(s.hdr_rules_detected, &[&self.entries.len().to_string()]),
-                            fill(
-                                s.hdr_selected_count,
-                                &[&self.selected_entries.len().to_string()],
-                            ),
-                            fill(s.hdr_rules_total, &[&self.total_parsed_rules.to_string()]),
-                            None,
-                            s.btn_scan_now.to_string(),
-                            2u8,
-                        )
-                    }
+                            format!("发现 {total_hits} 项可清理缓存")
+                        },
+                        if en {
+                            format!("{count} selected")
+                        } else {
+                            format!("已勾选 {count} 项")
+                        },
+                        Some(VecIcon::Trash),
+                        s.btn_clean_now.to_string(),
+                        1u8,
+                    )
+                } else {
+                    let sel = self.direct_catalog_selected.len();
+                    let total = self.direct_catalog.len();
+                    (
+                        if en {
+                            "Junk & Cache Cleaner".to_string()
+                        } else {
+                            "垃圾与缓存清理".to_string()
+                        },
+                        if en {
+                            "Windows · Browser · App · AI/Dev".to_string()
+                        } else {
+                            "Windows · 浏览器 · 应用 · AI 与开发缓存".to_string()
+                        },
+                        if en {
+                            format!("{sel}/{total} selected")
+                        } else {
+                            format!("已选 {sel}/{total} 项（含 AI 缓存）")
+                        },
+                        None,
+                        s.btn_scan_now.to_string(),
+                        2u8,
+                    )
                 }
             }
             ActiveTab::Duplicates => {
@@ -399,6 +373,19 @@ impl WCleanerApp {
                 }
             }
             ActiveTab::Disk => {
+                let current_path = if let Some(tree) = &self.disk_tree {
+                    tree.resolve_by_indices(&self.disk_nav_path).path.clone()
+                } else {
+                    self.disk_target.clone()
+                };
+                let admission = wcleaner_core::safety::evaluate_path(&current_path);
+                let disk_status = if admission.level
+                    == wcleaner_core::safety::AdmissionLevel::HardDenied
+                {
+                    "系统、卷根或程序安装保护路径，不可迁移。".to_string()
+                } else {
+                    admission.summary.clone()
+                };
                 if self.busy {
                     let files = self.disk_progress_files.load(Ordering::Relaxed);
                     let bytes = self.disk_progress_bytes.load(Ordering::Relaxed);
@@ -414,8 +401,12 @@ impl WCleanerApp {
                     let cur = tree.resolve_by_indices(&self.disk_nav_path);
                     (
                         format!("{} · {}", cur.name, format_bytes(cur.size)),
-                        fill(s.hdr_disk_dirs, &[&cur.dir_count.to_string()]),
-                        fill(s.hdr_files, &[&cur.file_count.to_string()]),
+                        format!(
+                            "{} · {}",
+                            fill(s.hdr_disk_dirs, &[&cur.dir_count.to_string()]),
+                            fill(s.hdr_files, &[&cur.file_count.to_string()])
+                        ),
+                        disk_status,
                         None,
                         s.disk_btn_rescan.to_string(),
                         8u8,
@@ -424,7 +415,7 @@ impl WCleanerApp {
                     (
                         s.hdr_disk_title.to_string(),
                         self.disk_target.display().to_string(),
-                        s.hdr_disk_sort.to_string(),
+                        disk_status,
                         None,
                         s.btn_analyze.to_string(),
                         8u8,
@@ -564,8 +555,8 @@ impl WCleanerApp {
                                             && cta_enabled
                                     } {
                                         match cta_action {
-                                            1 => self.start_clean(),
-                                            2 => self.start_scan(),
+                                            1 => self.start_direct_clean(),
+                                            2 => self.start_direct_scan(),
                                             3 => self.start_scan_duplicates(),
                                             4 => self.start_scan_ai_cache(),
                                             5 => self.start_check_tweaks(false),
@@ -678,41 +669,7 @@ impl WCleanerApp {
                     }
                 }
 
-                ui.with_layout(egui::Layout::bottom_up(egui::Align::LEFT), |ui| {
-                    ui.spacing_mut().item_spacing.y = 4.0;
-                    if self.render_nav_item(
-                        ui,
-                        pal,
-                        ActiveTab::Settings,
-                        VecIcon::Gear,
-                        s.nav_settings,
-                    ) {
-                        self.toast = None;
-                        self.tab = if self.tab == ActiveTab::Settings {
-                            self.last_main_tab
-                        } else {
-                            ActiveTab::Settings
-                        };
-                    }
-                    if self.render_nav_item(
-                        ui,
-                        pal,
-                        ActiveTab::Custom,
-                        VecIcon::FileDoc,
-                        s.nav_custom,
-                    ) {
-                        self.toast = None;
-                        self.tab = if self.tab == ActiveTab::Custom {
-                            self.last_main_tab
-                        } else {
-                            self.custom_files = list_custom_files();
-                            ActiveTab::Custom
-                        };
-                    }
-                    ui.add_space(4.0);
-                    draw_hairline(ui, pal);
-                    ui.add_space(4.0);
-                });
+                // Custom Rules and Settings removed per redesign.
             });
     }
 

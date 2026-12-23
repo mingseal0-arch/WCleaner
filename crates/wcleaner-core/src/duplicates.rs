@@ -171,19 +171,23 @@ pub fn scan_duplicates(options: &DuplicateScanOptions, cancel: &AtomicBool) -> V
                 if cancel.load(Ordering::Relaxed) {
                     return Vec::new();
                 }
-                let mut by_hash: HashMap<String, Vec<DuplicateFileItem>> = HashMap::new();
+                let mut by_hash: HashMap<(String, String), Vec<DuplicateFileItem>> = HashMap::new();
                 for &i in idxs {
                     if cancel.load(Ordering::Relaxed) {
                         break;
                     }
                     if let Ok(h) = hash_file(&all_files[i].path) {
-                        by_hash.entry(h).or_default().push(all_files[i].clone());
+                        let (base_name, _) = normalize_numbered_filename(&all_files[i].file_name);
+                        by_hash
+                            .entry((h, base_name))
+                            .or_default()
+                            .push(all_files[i].clone());
                     }
                 }
                 by_hash
                     .into_iter()
                     .filter(|(_, list)| list.len() >= 2)
-                    .map(|(hash, mut list)| {
+                    .map(|((hash, _base), mut list)| {
                         sort_group_files(&mut list);
                         let reason = classify_group(&list, true);
                         let reclaimable = size.saturating_mul((list.len() - 1) as u64);
@@ -235,13 +239,27 @@ pub fn scan_duplicates(options: &DuplicateScanOptions, cancel: &AtomicBool) -> V
     groups
 }
 
-/// Smart selection: in every *content-verified* group, keeps the first item
-/// (original / newest) and selects all others. Size-only groups are never
-/// auto-selected, because their contents may differ.
+/// Smart selection: in every *content-verified* group whose files share the
+/// same normalized name and do NOT all live inside a program/runtime directory,
+/// keeps the first item (original / newest) and selects all others.
 pub fn smart_select_duplicates(groups: &[DuplicateGroup]) -> HashSet<PathBuf> {
     let mut selected = HashSet::new();
     for g in groups {
         if !g.content_verified {
+            continue;
+        }
+        // Never auto-select files with different normalized names.
+        let (first_base, _) = normalize_numbered_filename(&g.files[0].file_name);
+        if !g
+            .files
+            .iter()
+            .all(|f| normalize_numbered_filename(&f.file_name).0 == first_base)
+        {
+            continue;
+        }
+        // Never auto-select copies inside the same app/portable folder
+        // (detected when a sibling executable/DLL exists alongside them).
+        if is_inside_same_app_dir(&g.files) {
             continue;
         }
         for item in g.files.iter().skip(1) {
@@ -249,6 +267,37 @@ pub fn smart_select_duplicates(groups: &[DuplicateGroup]) -> HashSet<PathBuf> {
         }
     }
     selected
+}
+
+fn is_runtime_library_file(file_name: &str) -> bool {
+    let ext = Path::new(file_name)
+        .extension()
+        .and_then(|s| s.to_str())
+        .map(|s| s.to_ascii_lowercase())
+        .unwrap_or_default();
+    matches!(
+        ext.as_str(),
+        "dll" | "sys" | "ocx" | "drv" | "so" | "dylib" | "pyd" | "node" | "mui" | "cat" | "nls" | "manifest"
+    )
+}
+
+fn is_inside_same_app_dir(files: &[DuplicateFileItem]) -> bool {
+    let parents: HashSet<&Path> = files.iter().filter_map(|f| f.path.parent()).collect();
+    if parents.len() != 1 {
+        return false;
+    }
+    let Some(dir) = parents.into_iter().next() else {
+        return false;
+    };
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return false;
+    };
+    rd.flatten().any(|e| {
+        e.path()
+            .extension()
+            .and_then(|s| s.to_str())
+            .is_some_and(|ext| matches!(ext.to_ascii_lowercase().as_str(), "exe" | "dll" | "sys"))
+    })
 }
 
 /// Deletes files or directories either to the OS Recycle Bin or permanently.
@@ -363,12 +412,31 @@ fn collect_files(
         return;
     }
 
-    // Skip system/git metadata folders
+    // Skip system, runtime, dependency, and git metadata folders
     if let Some(name) = dir.file_name().and_then(|s| s.to_str()) {
         let lower = name.to_ascii_lowercase();
         if matches!(
             lower.as_str(),
-            "$recycle.bin" | "system volume information" | ".git" | "windows"
+            "$recycle.bin"
+                | "system volume information"
+                | ".git"
+                | "windows"
+                | "program files"
+                | "program files (x86)"
+                | "node_modules"
+                | ".venv"
+                | "venv"
+                | "site-packages"
+                | "winsxs"
+                | "system32"
+                | "syswow64"
+                | "runtimes"
+                | "__pycache__"
+                | ".cargo"
+                | ".rustup"
+                | ".gradle"
+                | ".m2"
+                | ".nuget"
         ) {
             return;
         }
@@ -403,6 +471,9 @@ fn collect_files(
                 .map(|d| d.as_secs())
                 .unwrap_or(0);
             let file_name = entry.file_name().to_string_lossy().to_string();
+            if is_runtime_library_file(&file_name) {
+                continue;
+            }
             let (_, is_numbered) = normalize_numbered_filename(&file_name);
 
             out.push(DuplicateFileItem {
@@ -708,6 +779,60 @@ mod tests {
         assert_eq!(groups.len(), 1);
         assert_eq!(groups[0].reason, DuplicateReason::SameContent);
         assert!(groups[0].content_verified);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn different_names_same_content_are_not_grouped_as_duplicates() {
+        let dir =
+            std::env::temp_dir().join(format!("wcleaner_dup_diffname_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        std::fs::write(dir.join("alpha.dat"), vec![7u8; 4096]).unwrap();
+        std::fs::write(dir.join("beta_runtime_v2.dat"), vec![7u8; 4096]).unwrap();
+
+        let opts = DuplicateScanOptions {
+            roots: vec![dir.clone()],
+            min_size_bytes: 1,
+            verify_content_hash: true,
+            ..Default::default()
+        };
+        let groups = scan_duplicates(&opts, &AtomicBool::new(false));
+        assert!(
+            groups.is_empty(),
+            "files with different names must not be grouped as duplicates"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn runtime_dll_files_and_app_dirs_are_skipped() {
+        let dir = std::env::temp_dir().join(format!("wcleaner_dup_dll_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let app_a = dir.join("app_a");
+        let app_b = dir.join("app_b");
+        let nm = dir.join("node_modules").join("pkg");
+        std::fs::create_dir_all(&app_a).unwrap();
+        std::fs::create_dir_all(&app_b).unwrap();
+        std::fs::create_dir_all(&nm).unwrap();
+
+        std::fs::write(app_a.join("mscordaccore.dll"), vec![5u8; 4096]).unwrap();
+        std::fs::write(app_b.join("mscordaccore.dll"), vec![5u8; 4096]).unwrap();
+        std::fs::write(nm.join("index.js"), vec![5u8; 4096]).unwrap();
+        std::fs::write(dir.join("index.js"), vec![5u8; 4096]).unwrap();
+
+        let opts = DuplicateScanOptions {
+            roots: vec![dir.clone()],
+            min_size_bytes: 1,
+            verify_content_hash: true,
+            ..Default::default()
+        };
+        let groups = scan_duplicates(&opts, &AtomicBool::new(false));
+        assert!(
+            groups.is_empty(),
+            "runtime DLLs and node_modules must never be flagged as duplicates"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -41,6 +41,8 @@ impl WCleanerApp {
                             | RegIssueKind::InvalidAppPaths
                             | RegIssueKind::InvalidSharedDll
                             | RegIssueKind::InvalidFirewallRule
+                            | RegIssueKind::InvalidFileAssoc
+                            | RegIssueKind::InvalidContextMenu
                     ),
                     RegFilter::StartupUninstall => matches!(
                         item.kind,
@@ -134,6 +136,8 @@ impl WCleanerApp {
                         RegIssueKind::InvalidCompat => pal.teal,
                         RegIssueKind::InvalidSharedDll => pal.amber,
                         RegIssueKind::InvalidFirewallRule => pal.accent,
+                        RegIssueKind::InvalidFileAssoc => pal.teal,
+                        RegIssueKind::InvalidContextMenu => pal.purple,
                         RegIssueKind::HistoryMru => pal.text_muted,
                     };
 

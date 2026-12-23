@@ -1,16 +1,61 @@
-// Disk analyzer tab view — unified Fluent card layout.
-// Rule matching, precheck, execution, and restore live in `view_migration.rs`
-// (single source of truth); this view provides direct one-click jumps to migrate.
+// Disk analyzer tab view — auto-detected drives + interactive Donut/Pie Chart
+// + full directory path bar + sortable list. No L0/L1/L2/L3 jargon badges.
 
 use super::*;
+use std::f32::consts::TAU;
+
+const SLICE_COLORS: [Color32; 8] = [
+    Color32::from_rgb(15, 108, 189),  // Fluent Brand Blue
+    Color32::from_rgb(3, 131, 135),   // Teal
+    Color32::from_rgb(135, 100, 184), // Purple
+    Color32::from_rgb(218, 59, 1),    // Severe Orange
+    Color32::from_rgb(16, 124, 16),   // Green
+    Color32::from_rgb(157, 93, 0),    // Amber
+    Color32::from_rgb(196, 43, 28),   // Red
+    Color32::from_rgb(112, 112, 112), // Neutral ("Other")
+];
+
+fn draw_donut_slice(
+    painter: &egui::Painter,
+    center: Pos2,
+    inner_r: f32,
+    outer_r: f32,
+    start_angle: f32,
+    end_angle: f32,
+    color: Color32,
+) {
+    let span = (end_angle - start_angle).max(0.0);
+    if span < 0.002 {
+        return;
+    }
+    let steps = ((span / 0.06).ceil() as usize).clamp(4, 96);
+    let mut mesh = egui::Mesh::default();
+    for i in 0..=steps {
+        let t = i as f32 / steps as f32;
+        let a = start_angle + span * t;
+        let (sin_a, cos_a) = a.sin_cos();
+        let outer = Pos2::new(center.x + cos_a * outer_r, center.y + sin_a * outer_r);
+        let inner = Pos2::new(center.x + cos_a * inner_r, center.y + sin_a * inner_r);
+        mesh.colored_vertex(outer, color);
+        mesh.colored_vertex(inner, color);
+        if i < steps {
+            let b = (i * 2) as u32;
+            mesh.add_triangle(b, b + 1, b + 2);
+            mesh.add_triangle(b + 1, b + 3, b + 2);
+        }
+    }
+    painter.add(egui::Shape::mesh(mesh));
+}
 
 impl WCleanerApp {
     pub(crate) fn render_disk_body(&mut self, ui: &mut egui::Ui, pal: Palette) {
         let lang = self.settings.language;
         let s = strings(lang);
+        let en = matches!(lang, Lang::EnUs);
         let mut migrate_path: Option<PathBuf> = None;
+        let mut drill_into: Option<usize> = None;
 
-        // 1. Unified Top Toolbar Card: Drives on left, Filter + Up on right
+        // 1. Drive Switcher Toolbar (auto-detected drives only, no custom folder picker)
         egui::Frame::none()
             .fill(pal.bg_canvas)
             .inner_margin(Margin::symmetric(16.0, 4.0))
@@ -21,7 +66,8 @@ impl WCleanerApp {
                     .rounding(Rounding::same(8.0))
                     .inner_margin(Margin::symmetric(12.0, 8.0))
                     .show(ui, |ui| {
-                        ui.horizontal_wrapped(|ui| {
+                        ui.set_min_width(ui.available_width());
+                        ui.horizontal(|ui| {
                             ui.spacing_mut().item_spacing.x = 6.0;
                             let drives = self.disk_drives.clone();
                             for drv in drives {
@@ -35,13 +81,27 @@ impl WCleanerApp {
                                 }
                             }
 
-                            if compact_pill_button(ui, pal, s.btn_add_folder, false).clicked() {
-                                self.pick_folder_sync(FolderPickTarget::DiskAnalyze);
+                            if let Some(cap) = &self.disk_capability {
+                                ui.add_space(6.0);
+                                if cap.supports_raw_mft {
+                                    status_badge(
+                                        ui,
+                                        if en { "MFT Scan" } else { "MFT 极速扫描" },
+                                        pal.accent,
+                                    );
+                                } else {
+                                    status_badge(
+                                        ui,
+                                        if en { "Dir Walk" } else { "目录遍历扫描" },
+                                        pal.text_secondary,
+                                    );
+                                }
                             }
 
                             ui.with_layout(
                                 egui::Layout::right_to_left(egui::Align::Center),
                                 |ui| {
+                                    ui.spacing_mut().item_spacing.x = 6.0;
                                     let filter_opts =
                                         [(false, s.disk_filter_all), (true, s.disk_filter_dirs)];
                                     segmented_pills(ui, pal, &mut self.disk_only_dirs, &filter_opts);
@@ -66,150 +126,202 @@ impl WCleanerApp {
                     });
             });
 
-        // Compute current path and cached metadata
-        let current_path = if let Some(tree) = &self.disk_tree {
-            tree.resolve_by_indices(&self.disk_nav_path).path.clone()
-        } else {
-            self.disk_target.clone()
-        };
-        let admission = wcleaner_core::safety::evaluate_path(&current_path);
-        let explanation = wcleaner_core::directory_explainer::explain(&current_path)
-            .ok()
-            .flatten();
+        // 2. Interactive Donut / Pie Chart Card + Legend (click any slice to drill in!)
+        if let Some(tree) = self.disk_tree.clone() {
+            let cur = tree.resolve_by_indices(&self.disk_nav_path);
+            let total_size = cur.size.max(1);
+            let mut chart_items: Vec<(Option<usize>, String, u64, bool, Color32)> = Vec::new();
+            let mut top_sum = 0u64;
+            for (idx, child) in cur.children.iter().enumerate().take(7) {
+                if child.size == 0 {
+                    continue;
+                }
+                let col = SLICE_COLORS[chart_items.len() % 7];
+                chart_items.push((Some(idx), child.name.clone(), child.size, child.is_dir, col));
+                top_sum = top_sum.saturating_add(child.size);
+            }
+            if cur.size > top_sum {
+                chart_items.push((
+                    None,
+                    if en { "Others".into() } else { "其他".into() },
+                    cur.size - top_sum,
+                    false,
+                    SLICE_COLORS[7],
+                ));
+            }
 
-        // 2. Context Card: engine + admission + inline explanation + direct links to Migration
-        egui::Frame::none()
-            .fill(pal.bg_canvas)
-            .inner_margin(Margin::symmetric(16.0, 6.0))
-            .show(ui, |ui| {
-                egui::Frame::none()
-                    .fill(pal.bg_card)
-                    .stroke(Stroke::new(1.0_f32, pal.border))
-                    .rounding(Rounding::same(8.0))
-                    .inner_margin(Margin::symmetric(14.0, 10.0))
-                    .show(ui, |ui| {
-                        ui.vertical(|ui| {
-                            ui.spacing_mut().item_spacing.y = 8.0;
+            egui::Frame::none()
+                .fill(pal.bg_canvas)
+                .inner_margin(Margin::symmetric(16.0, 6.0))
+                .show(ui, |ui| {
+                    egui::Frame::none()
+                        .fill(pal.bg_card)
+                        .stroke(Stroke::new(1.0_f32, pal.border))
+                        .rounding(Rounding::same(8.0))
+                        .inner_margin(Margin::same(16.0))
+                        .show(ui, |ui| {
+                            ui.set_min_width(ui.available_width());
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 24.0;
 
-                            ui.horizontal_wrapped(|ui| {
-                                ui.spacing_mut().item_spacing.x = 8.0;
+                                // Left: Donut Chart
+                                let chart_size = 188.0;
+                                let (chart_rect, chart_resp) = ui.allocate_exact_size(
+                                    Vec2::splat(chart_size),
+                                    Sense::click(),
+                                );
+                                let center = chart_rect.center();
+                                let outer_r = chart_size * 0.44;
+                                let inner_r = chart_size * 0.25;
 
-                                if let Some(cap) = &self.disk_capability {
-                                    if cap.supports_raw_mft {
-                                        status_badge(ui, "MFT 极速扫描", pal.accent);
-                                    } else {
-                                        status_badge(ui, "目录遍历扫描", pal.text_secondary);
+                                // Determine hovered slice from mouse polar angle
+                                let mut hovered_idx: Option<usize> = None;
+                                if let Some(mouse) = chart_resp.hover_pos() {
+                                    let dx = mouse.x - center.x;
+                                    let dy = mouse.y - center.y;
+                                    let dist = (dx * dx + dy * dy).sqrt();
+                                    if dist >= inner_r && dist <= outer_r + 6.0 {
+                                        let mut angle = dy.atan2(dx) + std::f32::consts::FRAC_PI_2;
+                                        if angle < 0.0 {
+                                            angle += TAU;
+                                        }
+                                        let mut acc = 0.0_f32;
+                                        for (i, (_, _, sz, _, _)) in chart_items.iter().enumerate()
+                                        {
+                                            let span = (*sz as f64 / total_size as f64) as f32 * TAU;
+                                            if angle >= acc && angle <= acc + span {
+                                                hovered_idx = Some(i);
+                                                break;
+                                            }
+                                            acc += span;
+                                        }
                                     }
                                 }
 
-                                let (adm_label, adm_col) = match admission.level {
-                                    wcleaner_core::safety::AdmissionLevel::HardDenied => {
-                                        ("L0 禁止迁移", pal.red)
-                                    }
-                                    wcleaner_core::safety::AdmissionLevel::VendorGuidance => {
-                                        ("L2 厂商原生", pal.orange)
-                                    }
-                                    wcleaner_core::safety::AdmissionLevel::ManualConfirm => {
-                                        if admission.application_match.is_some() {
-                                            ("L1 规则匹配", pal.green)
-                                        } else {
-                                            ("L3 人工确认", pal.teal)
+                                let mut start = -std::f32::consts::FRAC_PI_2;
+                                let sum_chart: u64 =
+                                    chart_items.iter().map(|(_, _, sz, _, _)| *sz).sum::<u64>().max(1);
+                                for (i, (orig_opt, _name, sz, is_dir, col)) in
+                                    chart_items.iter().enumerate()
+                                {
+                                    let span = (*sz as f64 / sum_chart as f64) as f32 * TAU;
+                                    let is_hov = hovered_idx == Some(i);
+                                    let r_out = if is_hov { outer_r + 5.0 } else { outer_r };
+                                    draw_donut_slice(
+                                        ui.painter(),
+                                        center,
+                                        inner_r,
+                                        r_out,
+                                        start,
+                                        start + span - 0.015,
+                                        *col,
+                                    );
+                                    if is_hov && chart_resp.clicked() && *is_dir {
+                                        if let Some(orig) = orig_opt {
+                                            drill_into = Some(*orig);
                                         }
                                     }
-                                };
-                                status_badge(ui, adm_label, adm_col);
+                                    start += span;
+                                }
 
-                                ui.label(
-                                    egui::RichText::new(&admission.summary)
-                                        .size(12.2)
-                                        .color(pal.text_secondary),
+                                // Center metric label
+                                ui.painter().text(
+                                    Pos2::new(center.x, center.y - 8.0),
+                                    egui::Align2::CENTER_CENTER,
+                                    format_bytes(cur.size),
+                                    egui::FontId::proportional(14.5),
+                                    pal.text_primary,
+                                );
+                                ui.painter().text(
+                                    Pos2::new(center.x, center.y + 11.0),
+                                    egui::Align2::CENTER_CENTER,
+                                    truncate_middle(&cur.name, 14),
+                                    egui::FontId::proportional(11.0),
+                                    pal.text_muted,
                                 );
 
-                                ui.with_layout(
-                                    egui::Layout::right_to_left(egui::Align::Center),
-                                    |ui| {
-                                        ui.spacing_mut().item_spacing.x = 6.0;
-                                        if !self.disk_nav_path.is_empty()
-                                            && admission.allowed_for_new_migration
-                                            && compact_pill_button(ui, pal, "迁移当前目录 ›", true)
-                                                .clicked()
-                                        {
-                                            migrate_path = Some(current_path.clone());
-                                        }
-                                        if !self.migration_records.is_empty() {
-                                            let rec_label = format!(
-                                                "迁移记录 ({}) ›",
-                                                self.migration_records.len()
+                                // Hover tooltip
+                                if let Some(hi) = hovered_idx {
+                                    let (_, name, sz, is_dir, _) = &chart_items[hi];
+                                    let pct = (*sz as f64 / total_size as f64) * 100.0;
+                                    let tip = if *is_dir {
+                                        format!("{name}\n{} ({pct:.1}%)\n点击展开此目录", format_bytes(*sz))
+                                    } else {
+                                        format!("{name}\n{} ({pct:.1}%)", format_bytes(*sz))
+                                    };
+                                    chart_resp.on_hover_text(tip);
+                                }
+
+                                // Right: Interactive legend (click any directory to drill in!)
+                                ui.vertical(|ui| {
+                                    ui.spacing_mut().item_spacing.y = 4.0;
+                                    ui.label(
+                                        egui::RichText::new(if en {
+                                            "Space Breakdown (click slice or item to open)"
+                                        } else {
+                                            "空间占用分布（点击饼图扇区或图例展开）"
+                                        })
+                                        .size(12.2)
+                                        .strong()
+                                        .color(pal.text_secondary),
+                                    );
+                                    ui.add_space(2.0);
+                                    for (orig_opt, name, sz, is_dir, col) in &chart_items {
+                                        let pct = (*sz as f64 / total_size as f64) * 100.0;
+                                        let row_w = ui.available_width().max(220.0);
+                                        let (rr, rresp) = ui.allocate_exact_size(
+                                            Vec2::new(row_w, 22.0),
+                                            if *is_dir {
+                                                Sense::click()
+                                            } else {
+                                                Sense::hover()
+                                            },
+                                        );
+                                        if rresp.hovered() && *is_dir {
+                                            ui.painter().rect_filled(
+                                                rr,
+                                                Rounding::same(4.0),
+                                                pal.bg_row_hover,
                                             );
-                                            if compact_pill_button(ui, pal, &rec_label, false)
-                                                .clicked()
-                                            {
-                                                self.tab = ActiveTab::Migration;
-                                                self.last_main_tab = ActiveTab::Migration;
+                                        }
+                                        let dot = Rect::from_center_size(
+                                            Pos2::new(rr.left() + 7.0, rr.center().y),
+                                            Vec2::splat(9.0),
+                                        );
+                                        ui.painter().rect_filled(dot, Rounding::same(2.0), *col);
+                                        let name_lbl = truncate_middle(name, 30);
+                                        ui.painter().text(
+                                            Pos2::new(rr.left() + 18.0, rr.center().y),
+                                            egui::Align2::LEFT_CENTER,
+                                            name_lbl,
+                                            egui::FontId::proportional(12.2),
+                                            if *is_dir {
+                                                pal.text_primary
+                                            } else {
+                                                pal.text_secondary
+                                            },
+                                        );
+                                        ui.painter().text(
+                                            Pos2::new(rr.right() - 6.0, rr.center().y),
+                                            egui::Align2::RIGHT_CENTER,
+                                            format!("{}  ({pct:.1}%)", format_bytes(*sz)),
+                                            egui::FontId::proportional(11.8),
+                                            pal.text_muted,
+                                        );
+                                        if *is_dir && rresp.clicked() {
+                                            if let Some(orig) = orig_opt {
+                                                drill_into = Some(*orig);
                                             }
                                         }
-                                    },
-                                );
+                                    }
+                                });
                             });
-
-                            if let Some(expl) = &explanation {
-                                let is_warn = expl.hint_level
-                                    == wcleaner_core::directory_explainer::HintLevel::Warning;
-                                let bar_col = if is_warn { pal.orange } else { pal.accent };
-                                let strip_bg = if is_warn {
-                                    pal.orange.gamma_multiply(0.08)
-                                } else {
-                                    pal.bg_surface
-                                };
-                                egui::Frame::none()
-                                    .fill(strip_bg)
-                                    .stroke(Stroke::new(1.0_f32, pal.border_light))
-                                    .rounding(Rounding::same(8.0))
-                                    .inner_margin(Margin::symmetric(12.0, 7.0))
-                                    .show(ui, |ui| {
-                                        ui.horizontal_wrapped(|ui| {
-                                            let (dot_r, _) = ui.allocate_exact_size(
-                                                Vec2::new(4.0, 14.0),
-                                                Sense::hover(),
-                                            );
-                                            ui.painter().rect_filled(
-                                                dot_r,
-                                                Rounding::same(2.0),
-                                                bar_col,
-                                            );
-                                            ui.label(
-                                                egui::RichText::new(&expl.role_title)
-                                                    .size(12.3)
-                                                    .strong()
-                                                    .color(if is_warn {
-                                                        pal.orange
-                                                    } else {
-                                                        pal.text_primary
-                                                    }),
-                                            );
-                                            ui.label(
-                                                egui::RichText::new(&expl.purpose)
-                                                    .size(12.0)
-                                                    .color(pal.text_secondary),
-                                            );
-                                        });
-                                        ui.add_space(2.0);
-                                        ui.label(
-                                            egui::RichText::new(format!(
-                                                "建议：{}",
-                                                expl.migration_advice
-                                            ))
-                                            .size(11.6)
-                                            .color(pal.text_muted),
-                                        );
-                                    });
-                            }
                         });
-                    });
-            });
+                });
 
-        // 3. Breadcrumb Trail
-        if let Some(tree) = self.disk_tree.clone() {
+            // 3. Full Directory Path Bar (always visible below the pie chart!)
+            let current_path = cur.path.clone();
+            let full_path_str = current_path.to_string_lossy().to_string();
             let mut crumbs: Vec<(String, usize)> = vec![(tree.name.clone(), 0)];
             let mut cur_walk = &tree;
             for (depth, &idx) in self.disk_nav_path.iter().enumerate() {
@@ -220,263 +332,234 @@ impl WCleanerApp {
                     break;
                 }
             }
-            let cur_has_subdirs = cur_walk.has_subdirs();
-
             egui::Frame::none()
                 .fill(pal.bg_canvas)
-                .inner_margin(Margin::symmetric(16.0, 4.0))
+                .inner_margin(Margin::symmetric(16.0, 2.0))
                 .show(ui, |ui| {
-                    ui.horizontal_wrapped(|ui| {
-                        for (i, (label, target_len)) in crumbs.iter().enumerate() {
-                            if i > 0 {
-                                ui.label(egui::RichText::new("›").color(pal.text_muted));
-                            }
-                            let is_last = i + 1 == crumbs.len();
-                            if compact_pill_button(ui, pal, label, is_last).clicked() && !is_last {
-                                self.disk_nav_path.truncate(*target_len);
-                            }
-                        }
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            let hint = if cur_has_subdirs {
-                                s.disk_hint_subdirs
-                            } else {
-                                s.disk_hint_nosub
-                            };
-                            ui.label(egui::RichText::new(hint).size(11.5).color(pal.text_muted));
+                    egui::Frame::none()
+                        .fill(pal.bg_card)
+                        .stroke(Stroke::new(1.0_f32, pal.border))
+                        .rounding(Rounding::same(8.0))
+                        .inner_margin(Margin::symmetric(12.0, 7.0))
+                        .show(ui, |ui| {
+                            ui.set_min_width(ui.available_width());
+                            ui.horizontal_wrapped(|ui| {
+                                ui.spacing_mut().item_spacing.x = 4.0;
+                                for (i, (label, target_len)) in crumbs.iter().enumerate() {
+                                    if i > 0 {
+                                        ui.label(egui::RichText::new("›").color(pal.text_muted));
+                                    }
+                                    let is_last = i + 1 == crumbs.len();
+                                    if compact_pill_button(ui, pal, label, is_last).clicked()
+                                        && !is_last
+                                    {
+                                        self.disk_nav_path.truncate(*target_len);
+                                    }
+                                }
+                                ui.add_space(8.0);
+                                ui.label(
+                                    egui::RichText::new(&full_path_str)
+                                        .size(11.4)
+                                        .color(pal.text_muted),
+                                );
+                            });
                         });
-                    });
                 });
         }
 
         self.render_search_bar(ui, pal, s.search_placeholder);
 
-        // 4. Modern Tree List inside Card
+        // 4. Sortable Directory/File List Card
         let query = self.search_query.to_lowercase();
-        let mut drill_into: Option<usize> = None;
-
-        egui::ScrollArea::vertical()
-            .id_salt("disk_analyzer_scroll")
-            .auto_shrink([false, false])
-            .show(ui, |ui| {
-                let Some(tree) = &self.disk_tree else {
-                    let msg = if self.busy {
-                        s.disk_empty_busy
-                    } else {
-                        s.disk_empty_hint
+        render_list_panel(ui, pal, |ui| {
+            egui::ScrollArea::vertical()
+                .id_salt("disk_analyzer_scroll")
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    let Some(tree) = &self.disk_tree else {
+                        let msg = if self.busy {
+                            s.disk_empty_busy
+                        } else {
+                            if en {
+                                "Select a drive above and click Analyze to build the space pie chart."
+                            } else {
+                                "选择上方盘符并点击「开始分析」，将自动生成空间占用饼图与目录结构。"
+                            }
+                        };
+                        render_empty_state(ui, pal, msg);
+                        return;
                     };
-                    render_empty_state(ui, pal, msg);
-                    return;
-                };
 
-                let cur = tree.resolve_by_indices(&self.disk_nav_path);
-                let parent_size = cur.size.max(1);
+                    let cur = tree.resolve_by_indices(&self.disk_nav_path);
+                    let parent_size = cur.size.max(1);
 
-                let visible: Vec<(usize, &DiskNode)> = cur
-                    .children
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, c)| {
-                        let dir_ok = !self.disk_only_dirs || c.is_dir;
-                        let q_ok = query.is_empty()
-                            || c.name.to_lowercase().contains(&query)
-                            || c.path.to_string_lossy().to_lowercase().contains(&query);
-                        dir_ok && q_ok
-                    })
-                    .collect();
+                    let visible: Vec<(usize, &DiskNode)> = cur
+                        .children
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, c)| {
+                            let dir_ok = !self.disk_only_dirs || c.is_dir;
+                            let q_ok = query.is_empty()
+                                || c.name.to_lowercase().contains(&query)
+                                || c.path.to_string_lossy().to_lowercase().contains(&query);
+                            dir_ok && q_ok
+                        })
+                        .collect();
 
-                if visible.is_empty() {
-                    render_empty_state(ui, pal, s.disk_empty_dir);
-                    return;
-                }
+                    if visible.is_empty() {
+                        render_empty_state(ui, pal, s.disk_empty_dir);
+                        return;
+                    }
 
-                egui::Frame::none()
-                    .fill(pal.bg_canvas)
-                    .inner_margin(Margin::symmetric(16.0, 4.0))
-                    .show(ui, |ui| {
-                        egui::Frame::none()
-                            .fill(pal.bg_card)
-                            .stroke(Stroke::new(1.0_f32, pal.border))
-                            .rounding(Rounding::same(8.0))
-                            .inner_margin(Margin::same(0.0))
-                            .show(ui, |ui| {
-                                for (orig_idx, child) in visible {
-                                    let ratio =
-                                        (child.size as f64 / parent_size as f64).clamp(0.0, 1.0)
-                                            as f32;
-                                    let pct_text = format!("{:.1}%", ratio * 100.0);
-                                    let row_w = ui.available_width();
-                                    let row_h = 46.0;
-                                    let (rect, resp) = ui
-                                        .allocate_exact_size(Vec2::new(row_w, row_h), Sense::click());
+                    for (orig_idx, child) in visible {
+                        let ratio =
+                            (child.size as f64 / parent_size as f64).clamp(0.0, 1.0) as f32;
+                        let pct_text = format!("{:.1}%", ratio * 100.0);
+                        let row_w = ui.available_width();
+                        let row_h = 46.0;
+                        let (rect, resp) =
+                            ui.allocate_exact_size(Vec2::new(row_w, row_h), Sense::click());
 
-                                    if resp.hovered() {
-                                        ui.painter().rect_filled(
-                                            rect,
-                                            Rounding::ZERO,
-                                            pal.bg_row_hover,
-                                        );
-                                    }
+                        if resp.hovered() {
+                            ui.painter()
+                                .rect_filled(rect, Rounding::ZERO, pal.bg_row_hover);
+                        }
 
-                                    let bar_margin = 14.0;
-                                    let track_w = (rect.width() - bar_margin * 2.0).max(40.0);
-                                    let track_rect = Rect::from_min_size(
-                                        Pos2::new(rect.left() + bar_margin, rect.bottom() - 4.0),
-                                        Vec2::new(track_w, 2.5),
-                                    );
-                                    ui.painter().rect_filled(
-                                        track_rect,
-                                        Rounding::same(1.5),
-                                        pal.border_light,
-                                    );
-                                    if ratio > 0.002 {
-                                        let fill_w = (track_w * ratio).max(4.0);
-                                        let accent_line =
-                                            if child.is_dir { pal.accent } else { pal.orange };
-                                        ui.painter().rect_filled(
-                                            Rect::from_min_size(
-                                                track_rect.left_top(),
-                                                Vec2::new(fill_w, 2.5),
-                                            ),
-                                            Rounding::same(1.5),
-                                            accent_line,
-                                        );
-                                    }
+                        let bar_margin = 14.0;
+                        let track_w = (rect.width() - bar_margin * 2.0).max(40.0);
+                        let track_rect = Rect::from_min_size(
+                            Pos2::new(rect.left() + bar_margin, rect.bottom() - 4.0),
+                            Vec2::new(track_w, 2.5),
+                        );
+                        ui.painter()
+                            .rect_filled(track_rect, Rounding::same(1.5), pal.border_light);
+                        if ratio > 0.002 {
+                            let fill_w = (track_w * ratio).max(4.0);
+                            let accent_line = if child.is_dir { pal.accent } else { pal.orange };
+                            ui.painter().rect_filled(
+                                Rect::from_min_size(track_rect.left_top(), Vec2::new(fill_w, 2.5)),
+                                Rounding::same(1.5),
+                                accent_line,
+                            );
+                        }
 
-                                    let inner = Rect::from_min_max(
-                                        Pos2::new(rect.left() + 14.0, rect.top()),
-                                        Pos2::new(
-                                            (rect.right() - 14.0).max(rect.left() + 80.0),
-                                            rect.bottom() - 3.0,
-                                        ),
-                                    );
-                                    let right_w = 278.0_f32.min(inner.width() * 0.52);
-                                    let left_rect = Rect::from_min_max(
-                                        inner.left_top(),
-                                        Pos2::new(
-                                            (inner.right() - right_w - 8.0)
-                                                .max(inner.left() + 80.0),
-                                            inner.bottom(),
-                                        ),
-                                    );
-                                    let right_rect = Rect::from_min_max(
-                                        Pos2::new(inner.right() - right_w, inner.top()),
-                                        inner.right_bottom(),
-                                    );
+                        let inner = Rect::from_min_max(
+                            Pos2::new(rect.left() + 14.0, rect.top()),
+                            Pos2::new(
+                                (rect.right() - 14.0).max(rect.left() + 80.0),
+                                rect.bottom() - 3.0,
+                            ),
+                        );
+                        let right_w = 278.0_f32.min(inner.width() * 0.52);
+                        let left_rect = Rect::from_min_max(
+                            inner.left_top(),
+                            Pos2::new(
+                                (inner.right() - right_w - 8.0).max(inner.left() + 80.0),
+                                inner.bottom(),
+                            ),
+                        );
+                        let right_rect = Rect::from_min_max(
+                            Pos2::new(inner.right() - right_w, inner.top()),
+                            inner.right_bottom(),
+                        );
 
-                                    let mut left_ui = ui.new_child(
-                                        egui::UiBuilder::new()
-                                            .max_rect(left_rect)
-                                            .layout(egui::Layout::left_to_right(
-                                                egui::Align::Center,
-                                            )),
-                                    );
-                                    left_ui.spacing_mut().item_spacing.x = 8.0;
-                                    if child.is_dir {
-                                        draw_square_tag(&mut left_ui, "DIR", pal.accent);
-                                    } else {
-                                        draw_square_tag(&mut left_ui, "FILE", pal.text_muted);
-                                    }
+                        let mut left_ui = ui.new_child(
+                            egui::UiBuilder::new()
+                                .max_rect(left_rect)
+                                .layout(egui::Layout::left_to_right(egui::Align::Center)),
+                        );
+                        left_ui.spacing_mut().item_spacing.x = 8.0;
+                        if child.is_dir {
+                            draw_square_tag(&mut left_ui, "DIR", pal.accent);
+                        } else {
+                            draw_square_tag(&mut left_ui, "FILE", pal.text_muted);
+                        }
 
-                                    let row_label = egui::Label::new(
-                                        egui::RichText::new(&child.name)
-                                            .size(13.2)
-                                            .strong()
-                                            .color(pal.text_primary),
-                                    )
-                                    .truncate();
-                                    let label_resp = left_ui.add(row_label);
-                                    if !child.hard_link_entries.is_empty() {
-                                        label_resp
-                                            .on_hover_text(child.hard_link_entries.join("\n"));
-                                    }
+                        let row_label = egui::Label::new(
+                            egui::RichText::new(&child.name)
+                                .size(13.2)
+                                .strong()
+                                .color(pal.text_primary),
+                        )
+                        .truncate();
+                        let label_resp = left_ui.add(row_label);
+                        if !child.hard_link_entries.is_empty() {
+                            label_resp.on_hover_text(child.hard_link_entries.join("\n"));
+                        }
 
-                                    if child.is_hard_link_secondary {
-                                        status_badge(&mut left_ui, "次级硬链接", pal.amber);
-                                    } else if child.hard_link_count > 1 {
-                                        status_badge(
-                                            &mut left_ui,
-                                            &format!("硬链接 ×{}", child.hard_link_count),
-                                            pal.purple,
-                                        );
-                                    }
+                        if child.is_hard_link_secondary {
+                            status_badge(&mut left_ui, "次级硬链接", pal.amber);
+                        } else if child.hard_link_count > 1 {
+                            status_badge(
+                                &mut left_ui,
+                                &format!("硬链接 ×{}", child.hard_link_count),
+                                pal.purple,
+                            );
+                        }
 
-                                    if child.is_dir && child.has_subdirs() {
-                                        left_ui.label(
-                                            egui::RichText::new("›")
-                                                .size(14.0)
-                                                .color(pal.text_muted),
-                                        );
-                                    }
+                        if child.is_dir && child.has_subdirs() {
+                            left_ui.label(
+                                egui::RichText::new("›").size(14.0).color(pal.text_muted),
+                            );
+                        }
 
-                                    let mut right_ui = ui.new_child(
-                                        egui::UiBuilder::new()
-                                            .max_rect(right_rect)
-                                            .layout(egui::Layout::right_to_left(
-                                                egui::Align::Center,
-                                            )),
-                                    );
-                                    let path_str = child.path.to_string_lossy().to_string();
-                                    if compact_pill_button(
-                                        &mut right_ui,
-                                        pal,
-                                        s.btn_open_dir,
-                                        false,
-                                    )
-                                    .on_hover_text(&path_str)
-                                    .clicked()
-                                    {
-                                        if child.is_dir {
-                                            open_folder_in_explorer(&child.path);
-                                        } else {
-                                            open_file_in_explorer(&path_str);
-                                        }
-                                    }
-                                    let is_protected_root = self.disk_nav_path.is_empty()
-                                        && matches!(
-                                            child.name.to_ascii_lowercase().as_str(),
-                                            "windows"
-                                                | "program files"
-                                                | "program files (x86)"
-                                                | "$recycle.bin"
-                                                | "system volume information"
-                                                | "recovery"
-                                                | "boot"
-                                                | "efi"
-                                        );
-                                    if child.is_dir && !is_protected_root {
-                                        let mig_lbl = if matches!(lang, Lang::EnUs) {
-                                            "Migrate"
-                                        } else {
-                                            "迁移"
-                                        };
-                                        right_ui.add_space(4.0);
-                                        if compact_pill_button(&mut right_ui, pal, mig_lbl, false)
-                                            .on_hover_text("跳转到目录迁移并评估此目录")
-                                            .clicked()
-                                        {
-                                            migrate_path = Some(child.path.clone());
-                                        }
-                                    }
-                                    right_ui.add_space(6.0);
-                                    right_ui.label(
-                                        egui::RichText::new(format_bytes(child.size))
-                                            .size(12.8)
-                                            .strong()
-                                            .color(pal.green),
-                                    );
-                                    right_ui.add_space(6.0);
-                                    draw_subtle_tag(&mut right_ui, pal, &pct_text);
+                        let mut right_ui = ui.new_child(
+                            egui::UiBuilder::new()
+                                .max_rect(right_rect)
+                                .layout(egui::Layout::right_to_left(egui::Align::Center)),
+                        );
+                        let path_str = child.path.to_string_lossy().to_string();
+                        if compact_pill_button(&mut right_ui, pal, s.btn_open_dir, false)
+                            .on_hover_text(&path_str)
+                            .clicked()
+                        {
+                            if child.is_dir {
+                                open_folder_in_explorer(&child.path);
+                            } else {
+                                open_file_in_explorer(&path_str);
+                            }
+                        }
+                        let is_protected_root = self.disk_nav_path.is_empty()
+                            && matches!(
+                                child.name.to_ascii_lowercase().as_str(),
+                                "windows"
+                                    | "program files"
+                                    | "program files (x86)"
+                                    | "$recycle.bin"
+                                    | "system volume information"
+                                    | "recovery"
+                                    | "boot"
+                                    | "efi"
+                            );
+                        if child.is_dir && !is_protected_root {
+                            right_ui.add_space(4.0);
+                            if compact_pill_button(
+                                &mut right_ui,
+                                pal,
+                                if en { "Migrate" } else { "迁移" },
+                                false,
+                            )
+                            .clicked()
+                            {
+                                migrate_path = Some(child.path.clone());
+                            }
+                        }
+                        right_ui.add_space(6.0);
+                        right_ui.label(
+                            egui::RichText::new(format_bytes(child.size))
+                                .size(12.8)
+                                .strong()
+                                .color(pal.green),
+                        );
+                        right_ui.add_space(6.0);
+                        draw_subtle_tag(&mut right_ui, pal, &pct_text);
 
-                                    if resp.double_clicked()
-                                        && child.is_dir
-                                        && !child.children.is_empty()
-                                    {
-                                        drill_into = Some(orig_idx);
-                                    }
-                                }
-                            });
-                    });
-            });
+                        if resp.double_clicked() && child.is_dir && !child.children.is_empty() {
+                            drill_into = Some(orig_idx);
+                        }
+                    }
+                });
+        });
 
         if let Some(idx) = drill_into {
             self.disk_nav_path.push(idx);

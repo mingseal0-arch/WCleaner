@@ -7,12 +7,10 @@ mod theme;
 mod types;
 mod view_ai_cache;
 mod view_cleaner;
-mod view_custom;
 mod view_disk;
 mod view_migration;
 mod view_duplicates;
 mod view_registry;
-mod view_settings;
 mod view_tweaks;
 mod view_uninstall;
 mod worker;
@@ -77,7 +75,14 @@ pub(crate) struct WCleanerApp {
     settings: AppSettings,
     search_query: String,
 
-    // Cleaner state
+    // Direct multi-category cleaner state (Windows / Browser / App / AI)
+    direct_catalog: Vec<wcleaner_core::direct_cleaner::DirectCleanItem>,
+    direct_catalog_selected: HashSet<String>,
+    direct_results: Vec<wcleaner_core::direct_cleaner::DirectCleanItem>,
+    direct_selected_results: HashSet<String>,
+    direct_showing_results: bool,
+
+    // Cleaner state (legacy fields retained for worker compatibility)
     cleaner_filter: CleanerFilter,
     entries: Vec<CleanerEntry>,
     selected_entries: HashSet<String>,
@@ -138,19 +143,15 @@ pub(crate) struct WCleanerApp {
     mig_confirm_open: bool,
 
     // Tweaks state
+    tweak_sub_tab: TweakSubTab,
     tweak_filter: TweakFilter,
     tweak_db: TweakDatabase,
     tweak_states: HashMap<String, TweakState>,
     tweak_selected: HashSet<String>,
-
-    // Custom rules editor state
-    custom_files: Vec<(String, PathBuf)>,
-    custom_name: String,
-    custom_content: String,
-
-    // Settings exclusions state (checkbox-based like Duplicates)
-    new_exclusion_input: String,
-    selected_exclusions: HashSet<String>,
+    startup_entries: Vec<wcleaner_core::tweaks::StartupEntry>,
+    startup_loaded: bool,
+    context_menu_entries: Vec<wcleaner_core::tweaks::ContextMenuEntry>,
+    context_menu_loaded: bool,
 
     // Confirmation modal
     confirm_modal: Option<ConfirmAction>,
@@ -189,7 +190,12 @@ impl WCleanerApp {
         apply_theme(&cc.egui_ctx, settings.theme);
 
         let tweak_db = TweakDatabase::load_default();
-        let custom_files = list_custom_files();
+        let direct_catalog = wcleaner_core::direct_cleaner::catalog_items();
+        let direct_catalog_selected: HashSet<String> = direct_catalog
+            .iter()
+            .filter(|i| i.default_selected)
+            .map(|i| i.id.clone())
+            .collect();
         let disk_drives = list_available_drives();
         let disk_target = disk_drives
             .first()
@@ -202,6 +208,11 @@ impl WCleanerApp {
             settings,
             search_query: String::new(),
             cleaner_filter: CleanerFilter::DefaultClean,
+            direct_catalog,
+            direct_catalog_selected,
+            direct_results: Vec::new(),
+            direct_selected_results: HashSet::new(),
+            direct_showing_results: false,
             entries: Vec::new(),
             selected_entries: HashSet::new(),
             total_parsed_rules: 0,
@@ -245,15 +256,15 @@ impl WCleanerApp {
             mig_target_input: String::new(),
             mig_precheck: None,
             mig_confirm_open: false,
+            tweak_sub_tab: TweakSubTab::Rules,
             tweak_filter: TweakFilter::All,
             tweak_db,
             tweak_states: HashMap::new(),
             tweak_selected: HashSet::new(),
-            custom_files,
-            custom_name: String::new(),
-            custom_content: String::new(),
-            new_exclusion_input: String::new(),
-            selected_exclusions: HashSet::new(),
+            startup_entries: Vec::new(),
+            startup_loaded: false,
+            context_menu_entries: Vec::new(),
+            context_menu_loaded: false,
             confirm_modal: None,
             quarantine_modal_open: false,
             quarantine_batches: Vec::new(),
@@ -313,7 +324,7 @@ impl eframe::App for WCleanerApp {
                         ));
                     }
                 }
-                ActiveTab::Cleaner if self.cleaner_filter == CleanerFilter::AiCaches => {
+                ActiveTab::Cleaner if false => {
                     let mut added = 0usize;
                     for dir in dropped {
                         if !self.ai_project_roots.contains(&dir) {
@@ -341,9 +352,7 @@ impl eframe::App for WCleanerApp {
                     .inner_margin(Margin::same(0.0)),
             )
             .show(ctx, |ui| {
-                if !matches!(self.tab, ActiveTab::Settings | ActiveTab::Custom) {
-                    self.render_summary_header(ui, pal);
-                }
+                self.render_summary_header(ui, pal);
 
                 if let Some((msg, kind)) = self.toast.clone() {
                     let accent = match kind {
@@ -400,9 +409,6 @@ impl eframe::App for WCleanerApp {
                 }
 
                 match self.tab {
-                    // Always go through render_cleaner_body: it draws the
-                    // filter pills (the only way back from the AI-caches
-                    // filter view) and delegates to the AI view internally.
                     ActiveTab::Cleaner => self.render_cleaner_body(ui, pal),
                     ActiveTab::Duplicates => self.render_duplicates_body(ui, pal),
                     ActiveTab::Uninstall => self.render_uninstall_body(ui, pal),
@@ -410,8 +416,6 @@ impl eframe::App for WCleanerApp {
                     ActiveTab::Migration => self.render_migration_body(ui, pal),
                     ActiveTab::Registry => self.render_registry_body(ui, pal),
                     ActiveTab::Tweaks => self.render_tweaks_body(ui, pal),
-                    ActiveTab::Custom => self.render_custom_view(ui, pal),
-                    ActiveTab::Settings => self.render_settings_view(ctx, ui, pal),
                 }
             });
 

@@ -469,9 +469,18 @@ impl WCleanerApp {
             }
         }
         if failed.is_empty() {
+            let en = matches!(self.settings.language, Lang::EnUs);
             self.toast = Some((
-                fill(s.uninstall_launched, &[&launched.to_string()]),
-                ToastKind::Success,
+                if en {
+                    format!(
+                        "Launched {launched} uninstaller(s); watching for exit to scan leftover directories, caches & registry…"
+                    )
+                } else {
+                    format!(
+                        "已启动 {launched} 个卸载程序，正在后台监听卸载完成，结束后将自动检测安装目录、缓存与注册表残留…"
+                    )
+                },
+                ToastKind::Info,
             ));
         } else {
             self.toast = Some((
@@ -819,6 +828,64 @@ impl WCleanerApp {
         });
     }
 
+    pub(crate) fn start_direct_scan(&mut self) {
+        if self.busy {
+            return;
+        }
+        self.busy = true;
+        self.toast = None;
+        self.cancel_flag.store(true, Ordering::Relaxed);
+        self.cancel_flag = Arc::new(AtomicBool::new(false));
+        let cancel = self.cancel_flag.clone();
+        let enabled: Option<HashSet<String>> = if self.cleaner_filter == CleanerFilter::DefaultClean
+        {
+            None
+        } else {
+            Some(self.direct_catalog_selected.clone())
+        };
+        let (tx, rx) = mpsc::channel();
+        let ctx = self.egui_ctx.clone();
+        self.rx = Some(rx);
+        std::thread::spawn(move || {
+            let items = wcleaner_core::direct_cleaner::scan_all(&cancel, enabled.as_ref());
+            let _ = tx.send(WorkerEvent::DirectScanDone(items));
+            ctx.request_repaint();
+        });
+    }
+
+    pub(crate) fn start_direct_clean(&mut self) {
+        if self.busy {
+            return;
+        }
+        let selected: Vec<wcleaner_core::direct_cleaner::DirectCleanItem> = self
+            .direct_results
+            .iter()
+            .filter(|i| self.direct_selected_results.contains(&i.id))
+            .cloned()
+            .collect();
+        if selected.is_empty() {
+            return;
+        }
+        self.busy = true;
+        self.toast = None;
+        self.cancel_flag.store(true, Ordering::Relaxed);
+        self.cancel_flag = Arc::new(AtomicBool::new(false));
+        let total_files: u64 = selected.iter().map(|i| i.file_count).sum();
+        self.progress_done.store(0, Ordering::Relaxed);
+        self.progress_total.store(total_files, Ordering::Relaxed);
+        let mode = self.settings.clean_mode;
+        let cancel = self.cancel_flag.clone();
+        let done = self.progress_done.clone();
+        let (tx, rx) = mpsc::channel();
+        let ctx = self.egui_ctx.clone();
+        self.rx = Some(rx);
+        std::thread::spawn(move || {
+            let summary = wcleaner_core::direct_cleaner::clean_items(&selected, mode, &cancel, &done);
+            let _ = tx.send(WorkerEvent::DirectCleanDone(summary));
+            ctx.request_repaint();
+        });
+    }
+
     pub(crate) fn start_restore_migration(&mut self, id: String) {
         if self.busy {
             return;
@@ -1136,8 +1203,8 @@ impl WCleanerApp {
                     self.scan_results = results;
                     let s = strings(self.settings.language);
                     if !self.scan_results.is_empty() {
-                        // Auto-jump to ScanResults when hits are found
-                        self.cleaner_filter = CleanerFilter::ScanResults;
+                        // Auto-jump to results when hits are found
+                        self.direct_showing_results = true;
                         let mut msg = fill(
                             s.scan_summary,
                             &[
@@ -1614,6 +1681,83 @@ impl WCleanerApp {
                             },
                         ));
                     }
+                }
+                WorkerEvent::DirectScanDone(items) => {
+                    self.busy = false;
+                    self.direct_selected_results = items
+                        .iter()
+                        .filter(|i| i.default_selected)
+                        .map(|i| i.id.clone())
+                        .collect();
+                    let total_bytes: u64 = items.iter().map(|i| i.size).sum();
+                    let count = items.len();
+                    self.direct_results = items;
+                    self.direct_showing_results = true;
+                    let en = matches!(self.settings.language, Lang::EnUs);
+                    self.toast = Some((
+                        if en {
+                            format!(
+                                "Scan complete: {} categories, {} reclaimable",
+                                count,
+                                format_bytes(total_bytes)
+                            )
+                        } else {
+                            format!(
+                                "扫描完成：发现 {} 项缓存，共 {} 可清理",
+                                count,
+                                format_bytes(total_bytes)
+                            )
+                        },
+                        if count > 0 {
+                            ToastKind::Success
+                        } else {
+                            ToastKind::Info
+                        },
+                    ));
+                }
+                WorkerEvent::DirectCleanDone(summary) => {
+                    self.busy = false;
+                    self.progress_total.store(0, Ordering::Relaxed);
+                    self.progress_done.store(0, Ordering::Relaxed);
+                    let cleaned: HashSet<String> = summary.cleaned_ids.iter().cloned().collect();
+                    self.direct_results.retain(|i| !cleaned.contains(&i.id));
+                    self.direct_selected_results.retain(|id| !cleaned.contains(id));
+                    let en = matches!(self.settings.language, Lang::EnUs);
+                    let msg = if summary.quarantined_files > 0 {
+                        if en {
+                            format!(
+                                "Moved {} files ({}) to recoverable quarantine",
+                                summary.quarantined_files,
+                                format_bytes(summary.quarantined_bytes)
+                            )
+                        } else {
+                            format!(
+                                "已移入可恢复隔离区：{} 个文件（{}）",
+                                summary.quarantined_files,
+                                format_bytes(summary.quarantined_bytes)
+                            )
+                        }
+                    } else if en {
+                        format!(
+                            "Cleaned {} files, freed {}",
+                            summary.deleted_files,
+                            format_bytes(summary.freed_bytes)
+                        )
+                    } else {
+                        format!(
+                            "已清理 {} 个文件，释放 {}",
+                            summary.deleted_files,
+                            format_bytes(summary.freed_bytes)
+                        )
+                    };
+                    self.toast = Some((
+                        msg,
+                        if summary.failed_files > 0 {
+                            ToastKind::Warning
+                        } else {
+                            ToastKind::Success
+                        },
+                    ));
                 }
                 WorkerEvent::MigrationRestored { id, result } => {
                     self.busy = false;

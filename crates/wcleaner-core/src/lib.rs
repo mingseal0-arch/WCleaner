@@ -2,6 +2,7 @@ pub mod ai_cache;
 pub mod application_catalog;
 pub mod category;
 pub mod detector;
+pub mod direct_cleaner;
 pub mod directory_explainer;
 pub mod disk_analyzer;
 pub mod duplicates;

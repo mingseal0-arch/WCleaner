@@ -23,6 +23,8 @@ const PROTECTED_PATH_FRAGMENTS: &[&str] = &[
 const WIN_SAFE_SUBPATHS: &[&str] = &[
     r"\softwaredistribution\download\",
     r"\softwaredistribution\deliveryoptimization\",
+    r"\serviceprofiles\networkservice\appdata\local\microsoft\windows\deliveryoptimization\",
+    r"\serviceprofiles\localservice\appdata\local\fontcache\",
     r"\temp\",
     r"\minidump\",
     r"\livekernelreports\",

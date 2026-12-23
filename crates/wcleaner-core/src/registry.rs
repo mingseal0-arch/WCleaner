@@ -1,7 +1,7 @@
 use crate::models::RegKeyEntry;
 use anyhow::{anyhow, Result};
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum RegValueData {
     Dword(u32),
     Qword(u64),

@@ -7,7 +7,9 @@ impl WCleanerApp {
         let Some(scan) = self.residual_scan.as_mut() else {
             return;
         };
-        let s = strings(self.settings.language);
+        let lang = self.settings.language;
+        let s = strings(lang);
+        let en = matches!(lang, Lang::EnUs);
 
         let mut open = true;
         let mut close = false;
@@ -20,53 +22,188 @@ impl WCleanerApp {
             .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
             .frame(modal_frame(ctx, pal))
             .show(ctx, |ui| {
-                ui.set_min_width(480.0);
+                ui.set_min_width(640.0);
                 ui.add(
                     egui::Label::new(
-                        egui::RichText::new(s.uninstall_watch_note).color(pal.text_secondary),
+                        egui::RichText::new(s.uninstall_watch_note)
+                            .size(12.2)
+                            .color(pal.text_secondary),
                     )
                     .wrap(),
                 );
-                ui.add_space(8.0);
-                egui::ScrollArea::vertical()
-                    .max_height(320.0)
-                    .show(ui, |ui| {
-                        for (i, item) in scan.items.iter().enumerate() {
-                            let mut checked = scan.selected.contains(&i);
-                            let (path_label, reason) = match &item.kind {
-                                ResidualKind::Directory(p) => {
-                                    let reason = match item.reason.as_str() {
-                                        "install" => s.uninstall_reason_dir,
-                                        "cache" => s.uninstall_reason_cache,
-                                        _ => "",
-                                    };
-                                    (truncate_middle(&p.to_string_lossy(), 52), reason)
-                                }
-                                ResidualKind::RegistryKey(k) => {
-                                    (k.clone(), s.uninstall_reason_registry)
-                                }
-                            };
-                            let row = if reason.is_empty() {
-                                path_label
+                ui.add_space(10.0);
+
+                // Unified summary + select-all bar
+                let total = scan.items.len();
+                let selected_cnt = scan.selected.len();
+                let all_sel = total > 0 && selected_cnt == total;
+                ui.horizontal(|ui| {
+                    ui.label(
+                        egui::RichText::new(if en {
+                            format!("{total} leftovers found · {selected_cnt} selected")
+                        } else {
+                            format!("检测到 {total} 项未清理残留 · 已选 {selected_cnt} 项")
+                        })
+                        .size(12.4)
+                        .strong()
+                        .color(pal.text_primary),
+                    );
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let lbl = if all_sel { s.select_none } else { s.select_all };
+                        if compact_pill_button(ui, pal, lbl, false).clicked() {
+                            if all_sel {
+                                scan.selected.clear();
                             } else {
-                                format!("{}  ·  {}", path_label, reason)
-                            };
-                            if vector_checkbox_row(ui, pal, &mut checked, &row) {
-                                if checked {
-                                    scan.selected.insert(i);
-                                } else {
-                                    scan.selected.remove(&i);
-                                }
+                                scan.selected = (0..total).collect();
                             }
                         }
                     });
-                ui.add_space(12.0);
-                ui.horizontal(|ui| {
+                });
+                ui.add_space(6.0);
+
+                egui::Frame::none()
+                    .fill(pal.bg_surface)
+                    .stroke(Stroke::new(1.0_f32, pal.border))
+                    .rounding(Rounding::same(8.0))
+                    .inner_margin(Margin::same(1.0))
+                    .show(ui, |ui| {
+                        egui::ScrollArea::vertical()
+                            .id_salt("residual_modal_scroll")
+                            .max_height(340.0)
+                            .show(ui, |ui| {
+                                for (i, item) in scan.items.iter().enumerate() {
+                                    let mut checked = scan.selected.contains(&i);
+                                    let (badge, badge_col, full_path, reason, open_dir) =
+                                        match &item.kind {
+                                            ResidualKind::Directory(p) => {
+                                                let (b, c, r) = match item.reason.as_str() {
+                                                    "install" => {
+                                                        ("DIR", pal.accent, s.uninstall_reason_dir)
+                                                    }
+                                                    "cache" => (
+                                                        "CACHE",
+                                                        pal.teal,
+                                                        s.uninstall_reason_cache,
+                                                    ),
+                                                    _ => ("DIR", pal.accent, ""),
+                                                };
+                                                (
+                                                    b,
+                                                    c,
+                                                    p.to_string_lossy().to_string(),
+                                                    r,
+                                                    Some(p.clone()),
+                                                )
+                                            }
+                                            ResidualKind::RegistryKey(k) => (
+                                                "REG",
+                                                pal.orange,
+                                                k.clone(),
+                                                s.uninstall_reason_registry,
+                                                None,
+                                            ),
+                                        };
+                                    let row_w = ui.available_width();
+                                    let (rect, resp) = ui.allocate_exact_size(
+                                        Vec2::new(row_w, 46.0),
+                                        Sense::click(),
+                                    );
+                                    let bg = if checked {
+                                        pal.bg_row_selected
+                                    } else if resp.hovered() {
+                                        pal.bg_row_hover
+                                    } else {
+                                        pal.bg_card
+                                    };
+                                    ui.painter().rect_filled(rect, Rounding::ZERO, bg);
+                                    ui.painter().line_segment(
+                                        [
+                                            Pos2::new(rect.left() + 10.0, rect.bottom()),
+                                            Pos2::new(rect.right() - 10.0, rect.bottom()),
+                                        ],
+                                        Stroke::new(1.0_f32, pal.border_light),
+                                    );
+                                    let right_w = if open_dir.is_some() { 82.0 } else { 12.0 };
+                                    let left_rect = Rect::from_min_max(
+                                        Pos2::new(rect.left() + 12.0, rect.top() + 3.0),
+                                        Pos2::new(
+                                            (rect.right() - right_w - 6.0)
+                                                .max(rect.left() + 120.0),
+                                            rect.bottom() - 3.0,
+                                        ),
+                                    );
+                                    let mut left_ui = ui.new_child(
+                                        egui::UiBuilder::new()
+                                            .max_rect(left_rect)
+                                            .layout(egui::Layout::left_to_right(
+                                                egui::Align::Center,
+                                            )),
+                                    );
+                                    left_ui.spacing_mut().item_spacing.x = 8.0;
+                                    draw_vector_checkbox(&mut left_ui, pal, checked);
+                                    status_badge(&mut left_ui, badge, badge_col);
+                                    left_ui.vertical(|ui| {
+                                        ui.spacing_mut().item_spacing.y = 1.0;
+                                        ui.add(
+                                            egui::Label::new(
+                                                egui::RichText::new(truncate_middle(&full_path, 62))
+                                                    .size(12.2)
+                                                    .color(pal.text_primary),
+                                            )
+                                            .truncate(),
+                                        )
+                                        .on_hover_text(&full_path);
+                                        if !reason.is_empty() {
+                                            ui.label(
+                                                egui::RichText::new(reason)
+                                                    .size(11.0)
+                                                    .color(pal.text_muted),
+                                            );
+                                        }
+                                    });
+                                    if let Some(p) = open_dir {
+                                        let right_rect = Rect::from_min_max(
+                                            Pos2::new(rect.right() - right_w, rect.top()),
+                                            Pos2::new(rect.right() - 10.0, rect.bottom()),
+                                        );
+                                        let mut right_ui = ui.new_child(
+                                            egui::UiBuilder::new()
+                                                .max_rect(right_rect)
+                                                .layout(egui::Layout::right_to_left(
+                                                    egui::Align::Center,
+                                                )),
+                                        );
+                                        if compact_pill_button(
+                                            &mut right_ui,
+                                            pal,
+                                            if en { "Open" } else { "打开" },
+                                            false,
+                                        )
+                                        .clicked()
+                                        {
+                                            open_folder_in_explorer(&p);
+                                        }
+                                    }
+                                    if resp.clicked() {
+                                        checked = !checked;
+                                        if checked {
+                                            scan.selected.insert(i);
+                                        } else {
+                                            scan.selected.remove(&i);
+                                        }
+                                    }
+                                }
+                            });
+                    });
+
+                ui.add_space(14.0);
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.spacing_mut().item_spacing.x = 8.0;
                     if primary_cta_button(
                         ui,
                         pal,
                         Some(VecIcon::Trash),
-                        s.uninstall_residual_clean,
+                        &format!("{} ({})", s.uninstall_residual_clean, scan.selected.len()),
                         !scan.selected.is_empty(),
                     )
                     .clicked()
@@ -90,7 +227,9 @@ impl WCleanerApp {
         let Some(scan) = self.orphan_scan.as_mut() else {
             return;
         };
-        let s = strings(self.settings.language);
+        let lang = self.settings.language;
+        let s = strings(lang);
+        let en = matches!(lang, Lang::EnUs);
 
         let mut open = true;
         let mut close = false;
@@ -103,88 +242,194 @@ impl WCleanerApp {
             .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
             .frame(modal_frame(ctx, pal))
             .show(ctx, |ui| {
-                ui.set_min_width(540.0);
+                ui.set_min_width(640.0);
                 ui.add(
                     egui::Label::new(
-                        egui::RichText::new(s.orphan_modal_note).color(pal.text_secondary),
+                        egui::RichText::new(s.orphan_modal_note)
+                            .size(12.2)
+                            .color(pal.text_secondary),
                     )
                     .wrap(),
                 );
-                ui.add_space(8.0);
-                egui::ScrollArea::vertical()
-                    .max_height(340.0)
-                    .show(ui, |ui| {
-                        let stale_count = scan
-                            .items
-                            .iter()
-                            .filter(|i| i.kind == OrphanKind::StaleEntry)
-                            .count();
-                        let dir_count = scan.items.len() - stale_count;
+                ui.add_space(10.0);
 
-                        if stale_count > 0 {
-                            ui.add_space(2.0);
-                            ui.label(
-                                egui::RichText::new(fill(
-                                    s.orphan_section_stale,
-                                    &[&stale_count.to_string()],
-                                ))
-                                .size(13.0)
-                                .strong(),
-                            );
-                        }
-                        for (i, item) in scan.items.iter().enumerate() {
-                            if item.kind != OrphanKind::StaleEntry {
-                                continue;
-                            }
-                            let mut checked = scan.selected.contains(&i);
-                            let row = format!(
-                                "{}  ·  {} ({})",
-                                item.label,
-                                truncate_middle(&item.detail, 56),
-                                s.orphan_missing_note
-                            );
-                            if vector_checkbox_row(ui, pal, &mut checked, &row) {
-                                if checked {
-                                    scan.selected.insert(i);
-                                } else {
-                                    scan.selected.remove(&i);
-                                }
-                            }
-                        }
+                let total = scan.items.len();
+                let stale_count = scan
+                    .items
+                    .iter()
+                    .filter(|i| i.kind == OrphanKind::StaleEntry)
+                    .count();
+                let dir_count = total - stale_count;
+                let selected_cnt = scan.selected.len();
+                let all_sel = total > 0 && selected_cnt == total;
 
-                        if dir_count > 0 {
-                            ui.add_space(8.0);
-                            ui.label(
-                                egui::RichText::new(fill(
-                                    s.orphan_section_dirs,
-                                    &[&dir_count.to_string()],
-                                ))
-                                .size(13.0)
-                                .strong(),
-                            );
-                        }
-                        for (i, item) in scan.items.iter().enumerate() {
-                            if item.kind != OrphanKind::OrphanDir {
-                                continue;
-                            }
-                            let mut checked = scan.selected.contains(&i);
-                            let row = truncate_middle(&item.detail, 64);
-                            if vector_checkbox_row(ui, pal, &mut checked, &row) {
-                                if checked {
-                                    scan.selected.insert(i);
-                                } else {
-                                    scan.selected.remove(&i);
-                                }
+                ui.horizontal(|ui| {
+                    ui.label(
+                        egui::RichText::new(if en {
+                            format!(
+                                "{stale_count} stale registry · {dir_count} orphan folders · {selected_cnt} selected"
+                            )
+                        } else {
+                            format!(
+                                "失效注册表 {stale_count} 项 · 孤立目录 {dir_count} 项 · 已选 {selected_cnt} 项"
+                            )
+                        })
+                        .size(12.4)
+                        .strong()
+                        .color(pal.text_primary),
+                    );
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let lbl = if all_sel { s.select_none } else { s.select_all };
+                        if compact_pill_button(ui, pal, lbl, false).clicked() {
+                            if all_sel {
+                                scan.selected.clear();
+                            } else {
+                                scan.selected = (0..total).collect();
                             }
                         }
                     });
-                ui.add_space(12.0);
-                ui.horizontal(|ui| {
+                });
+                ui.add_space(6.0);
+
+                egui::Frame::none()
+                    .fill(pal.bg_surface)
+                    .stroke(Stroke::new(1.0_f32, pal.border))
+                    .rounding(Rounding::same(8.0))
+                    .inner_margin(Margin::same(1.0))
+                    .show(ui, |ui| {
+                        egui::ScrollArea::vertical()
+                            .id_salt("orphan_modal_scroll")
+                            .max_height(360.0)
+                            .show(ui, |ui| {
+                                for (i, item) in scan.items.iter().enumerate() {
+                                    let mut checked = scan.selected.contains(&i);
+                                    let is_stale = item.kind == OrphanKind::StaleEntry;
+                                    let (badge, badge_col, title, subtitle, open_dir) = if is_stale
+                                    {
+                                        (
+                                            "REG",
+                                            pal.orange,
+                                            item.label.clone(),
+                                            format!("{} · {}", item.detail, s.orphan_missing_note),
+                                            None,
+                                        )
+                                    } else {
+                                        let p = PathBuf::from(&item.detail);
+                                        let name = p
+                                            .file_name()
+                                            .map(|n| n.to_string_lossy().to_string())
+                                            .unwrap_or_else(|| item.detail.clone());
+                                        (
+                                            "DIR",
+                                            pal.accent,
+                                            name,
+                                            item.detail.clone(),
+                                            Some(p),
+                                        )
+                                    };
+                                    let row_w = ui.available_width();
+                                    let (rect, resp) = ui.allocate_exact_size(
+                                        Vec2::new(row_w, 46.0),
+                                        Sense::click(),
+                                    );
+                                    let bg = if checked {
+                                        pal.bg_row_selected
+                                    } else if resp.hovered() {
+                                        pal.bg_row_hover
+                                    } else {
+                                        pal.bg_card
+                                    };
+                                    ui.painter().rect_filled(rect, Rounding::ZERO, bg);
+                                    ui.painter().line_segment(
+                                        [
+                                            Pos2::new(rect.left() + 10.0, rect.bottom()),
+                                            Pos2::new(rect.right() - 10.0, rect.bottom()),
+                                        ],
+                                        Stroke::new(1.0_f32, pal.border_light),
+                                    );
+                                    let right_w = if open_dir.is_some() { 82.0 } else { 12.0 };
+                                    let left_rect = Rect::from_min_max(
+                                        Pos2::new(rect.left() + 12.0, rect.top() + 3.0),
+                                        Pos2::new(
+                                            (rect.right() - right_w - 6.0)
+                                                .max(rect.left() + 120.0),
+                                            rect.bottom() - 3.0,
+                                        ),
+                                    );
+                                    let mut left_ui = ui.new_child(
+                                        egui::UiBuilder::new()
+                                            .max_rect(left_rect)
+                                            .layout(egui::Layout::left_to_right(
+                                                egui::Align::Center,
+                                            )),
+                                    );
+                                    left_ui.spacing_mut().item_spacing.x = 8.0;
+                                    draw_vector_checkbox(&mut left_ui, pal, checked);
+                                    status_badge(&mut left_ui, badge, badge_col);
+                                    left_ui.vertical(|ui| {
+                                        ui.spacing_mut().item_spacing.y = 1.0;
+                                        ui.add(
+                                            egui::Label::new(
+                                                egui::RichText::new(title)
+                                                    .size(12.6)
+                                                    .strong()
+                                                    .color(pal.text_primary),
+                                            )
+                                            .truncate(),
+                                        );
+                                        ui.add(
+                                            egui::Label::new(
+                                                egui::RichText::new(truncate_middle(&subtitle, 68))
+                                                    .size(11.2)
+                                                    .color(pal.text_muted),
+                                            )
+                                            .truncate(),
+                                        )
+                                        .on_hover_text(&subtitle);
+                                    });
+                                    if let Some(p) = open_dir {
+                                        let right_rect = Rect::from_min_max(
+                                            Pos2::new(rect.right() - right_w, rect.top()),
+                                            Pos2::new(rect.right() - 10.0, rect.bottom()),
+                                        );
+                                        let mut right_ui = ui.new_child(
+                                            egui::UiBuilder::new()
+                                                .max_rect(right_rect)
+                                                .layout(egui::Layout::right_to_left(
+                                                    egui::Align::Center,
+                                                )),
+                                        );
+                                        if compact_pill_button(
+                                            &mut right_ui,
+                                            pal,
+                                            if en { "Open" } else { "打开" },
+                                            false,
+                                        )
+                                        .clicked()
+                                        {
+                                            open_folder_in_explorer(&p);
+                                        }
+                                    }
+                                    if resp.clicked() {
+                                        checked = !checked;
+                                        if checked {
+                                            scan.selected.insert(i);
+                                        } else {
+                                            scan.selected.remove(&i);
+                                        }
+                                    }
+                                }
+                            });
+                    });
+
+                ui.add_space(14.0);
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.spacing_mut().item_spacing.x = 8.0;
                     if primary_cta_button(
                         ui,
                         pal,
                         Some(VecIcon::Trash),
-                        s.orphan_clean_btn,
+                        &format!("{} ({})", s.orphan_clean_btn, scan.selected.len()),
                         !scan.selected.is_empty(),
                     )
                     .clicked()
