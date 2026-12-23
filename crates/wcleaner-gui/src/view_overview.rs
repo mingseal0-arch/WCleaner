@@ -97,7 +97,7 @@ impl WCleanerApp {
                                 .inner_margin(Margin::symmetric(16.0, 12.0))
                                 .show(ui, |ui| {
                                     ui.set_min_width(ui.available_width());
-                                    ui.horizontal_centered(|ui| {
+                                    ui.horizontal(|ui| {
                                         ui.spacing_mut().item_spacing.x = 24.0;
                                         ui.vertical(|ui| {
                                             ui.label(
@@ -211,7 +211,7 @@ impl WCleanerApp {
                                             let used = total.saturating_sub(free);
                                             let ratio = (used as f64 / total.max(1) as f64) as f32;
                                             let drv_name = drv.to_string_lossy().to_string();
-                                            ui.horizontal_centered(|ui| {
+                                            ui.horizontal(|ui| {
                                                 ui.label(
                                                     egui::RichText::new(&drv_name)
                                                         .size(13.0)

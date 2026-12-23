@@ -52,7 +52,7 @@ impl WCleanerApp {
                     .inner_margin(Margin::symmetric(12.0, 8.0))
                     .show(ui, |ui| {
                         ui.set_min_width(ui.available_width());
-                        ui.horizontal_centered(|ui| {
+                        ui.horizontal(|ui| {
                             ui.spacing_mut().item_spacing.x = 6.0;
                             let all_lbl = if en { "All Drives" } else { "全部盘符" };
                             if compact_pill_button(ui, pal, all_lbl, self.large_all_drives)
@@ -108,7 +108,7 @@ impl WCleanerApp {
                     .inner_margin(Margin::symmetric(12.0, 6.0))
                     .show(ui, |ui| {
                         ui.set_min_width(ui.available_width());
-                        ui.horizontal_centered(|ui| {
+                        ui.horizontal(|ui| {
                             let opts = [
                                 (LargeFileCategory::All, if en { "All" } else { "全部" }),
                                 (LargeFileCategory::Video, if en { "Video" } else { "视频" }),

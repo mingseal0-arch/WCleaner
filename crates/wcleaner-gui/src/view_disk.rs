@@ -63,7 +63,7 @@ impl WCleanerApp {
                     .inner_margin(Margin::symmetric(12.0, 8.0))
                     .show(ui, |ui| {
                         ui.set_min_width(ui.available_width());
-                        ui.horizontal_centered(|ui| {
+                        ui.horizontal(|ui| {
                             ui.spacing_mut().item_spacing.x = 6.0;
                             let drives = self.disk_drives.clone();
                             for drv in drives {

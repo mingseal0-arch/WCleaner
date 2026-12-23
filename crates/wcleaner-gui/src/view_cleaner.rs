@@ -22,7 +22,7 @@ impl WCleanerApp {
                     .rounding(Rounding::same(8.0))
                     .inner_margin(Margin::symmetric(12.0, 6.0))
                     .show(ui, |ui| {
-                        ui.horizontal_centered(|ui| {
+                        ui.horizontal(|ui| {
                             if self.direct_showing_results {
                                 if action_pill_button(
                                     ui,

@@ -582,7 +582,7 @@ impl WCleanerApp {
                     .rounding(Rounding::same(8.0))
                     .inner_margin(Margin::symmetric(18.0, 14.0))
                     .show(ui, |ui| {
-                        ui.horizontal_centered(|ui| {
+                        ui.horizontal(|ui| {
                             ui.vertical(|ui| {
                                 ui.label(
                                     egui::RichText::new(&headline)

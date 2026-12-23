@@ -22,7 +22,7 @@ impl WCleanerApp {
                         ui.spacing_mut().item_spacing.y = 8.0;
 
                         // Row 1: Filter TabList (left) + Action buttons (right)
-                        ui.horizontal_centered(|ui| {
+                        ui.horizontal(|ui| {
                             let opts = [
                                 (DupFilter::All, s.dup_filter_all),
                                 (DupFilter::SameContent, s.dup_filter_same_content),

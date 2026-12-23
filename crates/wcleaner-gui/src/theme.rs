@@ -945,7 +945,7 @@ pub fn segmented_pills<T: Copy + PartialEq>(
     options: &[(T, &str)],
 ) -> bool {
     let mut changed = false;
-    ui.horizontal_centered(|ui| {
+    ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 4.0;
         for &(val, label) in options {
             if draw_tab_item(ui, pal, val, label, current) {

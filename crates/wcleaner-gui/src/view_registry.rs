@@ -18,7 +18,7 @@ impl WCleanerApp {
                     .inner_margin(Margin::symmetric(12.0, 8.0))
                     .show(ui, |ui| {
                         ui.set_min_width(ui.available_width());
-                        ui.horizontal_centered(|ui| {
+                        ui.horizontal(|ui| {
                             ui.spacing_mut().item_spacing.x = 4.0;
                             let opts: &[(RegFilter, &str)] = &[
                                 (RegFilter::All, s.reg_filter_all),
