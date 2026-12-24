@@ -418,46 +418,57 @@ impl WCleanerApp {
                             ],
                             Stroke::new(1.0_f32, pal.border_light),
                         );
-                        let left_rect = Rect::from_min_max(
-                            Pos2::new(rect.left() + 14.0, rect.top() + 4.0),
-                            Pos2::new((rect.right() - 150.0).max(rect.left() + 120.0), rect.bottom() - 4.0),
+                        let badge_rect = Rect::from_min_max(
+                            Pos2::new(rect.left() + 14.0, rect.top()),
+                            Pos2::new(rect.left() + 48.0, rect.bottom()),
                         );
-                        let mut left_ui = ui.new_child(
+                        let mut badge_ui = ui.new_child(
                             egui::UiBuilder::new()
-                                .max_rect(left_rect)
+                                .max_rect(badge_rect)
                                 .layout(egui::Layout::left_to_right(egui::Align::Center)),
                         );
-                        left_ui.spacing_mut().item_spacing.x = 10.0;
                         draw_square_tag(
-                            &mut left_ui,
+                            &mut badge_ui,
                             if item.scope == "HKLM" { "LM" } else { "CU" },
                             if item.enabled { pal.accent } else { pal.text_muted },
                         );
-                        left_ui.vertical(|ui| {
-                            ui.spacing_mut().item_spacing.y = 1.5;
-                            ui.add(
-                                egui::Label::new(
-                                    egui::RichText::new(&item.name)
-                                        .size(13.0)
-                                        .strong()
-                                        .color(if item.enabled {
-                                            pal.text_primary
-                                        } else {
-                                            pal.text_muted
-                                        }),
-                                )
-                                .truncate(),
+                        let text_x = rect.left() + 56.0;
+                        let max_chars = ((rect.width() - 210.0) / 7.2).max(24.0) as usize;
+                        if item.command.trim().is_empty() {
+                            ui.painter().text(
+                                Pos2::new(text_x, rect.center().y),
+                                egui::Align2::LEFT_CENTER,
+                                truncate_middle(&item.name, max_chars),
+                                egui::FontId::proportional(13.0),
+                                if item.enabled {
+                                    pal.text_primary
+                                } else {
+                                    pal.text_muted
+                                },
                             );
-                            ui.add(
-                                egui::Label::new(
-                                    egui::RichText::new(truncate_middle(&item.command, 72))
-                                        .size(11.2)
-                                        .color(pal.text_muted),
-                                )
-                                .truncate(),
-                            )
-                            .on_hover_text(&item.command);
-                        });
+                        } else {
+                            ui.painter().text(
+                                Pos2::new(text_x, rect.center().y - 8.5),
+                                egui::Align2::LEFT_CENTER,
+                                truncate_middle(&item.name, max_chars),
+                                egui::FontId::proportional(13.0),
+                                if item.enabled {
+                                    pal.text_primary
+                                } else {
+                                    pal.text_muted
+                                },
+                            );
+                            ui.painter().text(
+                                Pos2::new(text_x, rect.center().y + 8.5),
+                                egui::Align2::LEFT_CENTER,
+                                truncate_middle(&item.command, max_chars + 16),
+                                egui::FontId::proportional(11.2),
+                                pal.text_muted,
+                            );
+                        }
+                        if resp.hovered() && !item.command.is_empty() {
+                            resp.on_hover_text(&item.command);
+                        }
                         let right_rect = Rect::from_min_max(
                             Pos2::new(rect.right() - 144.0, rect.top()),
                             Pos2::new(rect.right() - 14.0, rect.bottom()),
@@ -573,48 +584,58 @@ impl WCleanerApp {
                             ],
                             Stroke::new(1.0_f32, pal.border_light),
                         );
-                        let left_rect = Rect::from_min_max(
-                            Pos2::new(rect.left() + 14.0, rect.top() + 4.0),
-                            Pos2::new((rect.right() - 150.0).max(rect.left() + 120.0), rect.bottom() - 4.0),
+                        let badge_rect = Rect::from_min_max(
+                            Pos2::new(rect.left() + 14.0, rect.top()),
+                            Pos2::new(rect.left() + 48.0, rect.bottom()),
                         );
-                        let mut left_ui = ui.new_child(
+                        let mut badge_ui = ui.new_child(
                             egui::UiBuilder::new()
-                                .max_rect(left_rect)
+                                .max_rect(badge_rect)
                                 .layout(egui::Layout::left_to_right(egui::Align::Center)),
                         );
-                        left_ui.spacing_mut().item_spacing.x = 10.0;
                         draw_square_tag(
-                            &mut left_ui,
+                            &mut badge_ui,
                             if item.hive == "HKLM" { "LM" } else { "CU" },
                             if item.enabled { pal.purple } else { pal.text_muted },
                         );
-                        left_ui.vertical(|ui| {
-                            ui.spacing_mut().item_spacing.y = 1.5;
-                            ui.add(
-                                egui::Label::new(
-                                    egui::RichText::new(format!("{}  ·  {}", item.name, item.location))
-                                        .size(13.0)
-                                        .strong()
-                                        .color(if item.enabled {
-                                            pal.text_primary
-                                        } else {
-                                            pal.text_muted
-                                        }),
-                                )
-                                .truncate(),
+                        let text_x = rect.left() + 56.0;
+                        let title_text = format!("{}  ·  {}", item.name, item.location);
+                        let max_chars = ((rect.width() - 210.0) / 7.2).max(24.0) as usize;
+                        if item.command.trim().is_empty() {
+                            ui.painter().text(
+                                Pos2::new(text_x, rect.center().y),
+                                egui::Align2::LEFT_CENTER,
+                                truncate_middle(&title_text, max_chars),
+                                egui::FontId::proportional(13.0),
+                                if item.enabled {
+                                    pal.text_primary
+                                } else {
+                                    pal.text_muted
+                                },
                             );
-                            if !item.command.is_empty() {
-                                ui.add(
-                                    egui::Label::new(
-                                        egui::RichText::new(truncate_middle(&item.command, 72))
-                                            .size(11.2)
-                                            .color(pal.text_muted),
-                                    )
-                                    .truncate(),
-                                )
-                                .on_hover_text(&item.command);
-                            }
-                        });
+                        } else {
+                            ui.painter().text(
+                                Pos2::new(text_x, rect.center().y - 8.5),
+                                egui::Align2::LEFT_CENTER,
+                                truncate_middle(&title_text, max_chars),
+                                egui::FontId::proportional(13.0),
+                                if item.enabled {
+                                    pal.text_primary
+                                } else {
+                                    pal.text_muted
+                                },
+                            );
+                            ui.painter().text(
+                                Pos2::new(text_x, rect.center().y + 8.5),
+                                egui::Align2::LEFT_CENTER,
+                                truncate_middle(&item.command, max_chars + 16),
+                                egui::FontId::proportional(11.2),
+                                pal.text_muted,
+                            );
+                        }
+                        if resp.hovered() && !item.command.is_empty() {
+                            resp.on_hover_text(&item.command);
+                        }
                         let right_rect = Rect::from_min_max(
                             Pos2::new(rect.right() - 144.0, rect.top()),
                             Pos2::new(rect.right() - 14.0, rect.bottom()),

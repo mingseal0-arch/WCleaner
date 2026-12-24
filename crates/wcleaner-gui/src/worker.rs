@@ -1523,6 +1523,9 @@ impl WCleanerApp {
                 }
                 WorkerEvent::OrphansCleaned(summary) => {
                     self.busy = false;
+                    if let Some(stats) = self.overview_stats.as_mut() {
+                        stats.3 = 0;
+                    }
                     let s = strings(self.settings.language);
                     let bad = summary.dirs_failed + summary.reg_failed;
                     self.toast = Some((
@@ -1673,6 +1676,9 @@ impl WCleanerApp {
                         let removed: HashSet<String> = cleaned_ids.into_iter().collect();
                         self.reg_issues.retain(|i| !removed.contains(&i.id));
                         self.reg_selected.retain(|id| !removed.contains(id));
+                        if let Some(stats) = self.overview_stats.as_mut() {
+                            stats.2 = self.reg_issues.len();
+                        }
 
                         let s = strings(self.settings.language);
                         let mut msg = fill(s.reg_clean_done, &[&summary.deleted_count.to_string()]);
@@ -1735,6 +1741,23 @@ impl WCleanerApp {
                     let cleaned: HashSet<String> = summary.cleaned_ids.iter().cloned().collect();
                     self.direct_results.retain(|i| !cleaned.contains(&i.id));
                     self.direct_selected_results.retain(|id| !cleaned.contains(id));
+                    let freed = if summary.quarantined_files > 0 {
+                        summary.quarantined_bytes
+                    } else {
+                        summary.freed_bytes
+                    };
+                    let items_cnt = if summary.quarantined_files > 0 {
+                        summary.quarantined_files
+                    } else {
+                        summary.deleted_files
+                    };
+                    if items_cnt > 0 {
+                        self.settings.record_clean(freed, items_cnt);
+                    }
+                    if let Some(stats) = self.overview_stats.as_mut() {
+                        stats.0 = 0;
+                        stats.1 = 0;
+                    }
                     let en = matches!(self.settings.language, Lang::EnUs);
                     let msg = if summary.quarantined_files > 0 {
                         if en {

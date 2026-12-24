@@ -75,30 +75,82 @@ impl WCleanerApp {
         });
     }
 
+    pub(crate) fn start_overview_quick_clean(&mut self) {
+        if self.busy {
+            return;
+        }
+        self.busy = true;
+        self.toast = None;
+        let cancel = self.cancel_flag.clone();
+        let mode = self.settings.clean_mode;
+        let pd = self.progress_done.clone();
+        let (tx, rx) = mpsc::channel();
+        let ctx = self.egui_ctx.clone();
+        self.rx = Some(rx);
+        std::thread::spawn(move || {
+            let catalog = wcleaner_core::direct_cleaner::catalog_items();
+            let ids: HashSet<String> = catalog
+                .iter()
+                .filter(|c| c.default_selected)
+                .map(|c| c.id.clone())
+                .collect();
+            let hits = wcleaner_core::direct_cleaner::scan_all(&cancel, Some(&ids));
+            let summary = wcleaner_core::direct_cleaner::clean_items(&hits, mode, &cancel, &pd);
+            let _ = tx.send(WorkerEvent::DirectCleanDone(summary));
+            ctx.request_repaint();
+        });
+    }
+
     pub(crate) fn render_overview_body(&mut self, ui: &mut egui::Ui, pal: Palette) {
         let lang = self.settings.language;
         let en = matches!(lang, Lang::EnUs);
         let mut jump_to: Option<ActiveTab> = None;
+        let mut run_quick_clean = false;
+
+        let total_freed: u64 = self.settings.clean_history.iter().map(|h| h.bytes_freed).sum();
+        let total_runs = self.settings.clean_history.len();
 
         egui::ScrollArea::vertical()
             .id_salt("overview_scroll")
             .auto_shrink([false, false])
             .show(ui, |ui| {
-                // 1. Checkup Summary Card (if a checkup has run)
-                if let Some((cc, cb, rc, oc)) = self.overview_stats {
-                    egui::Frame::none()
-                        .fill(pal.bg_canvas)
-                        .inner_margin(Margin::symmetric(16.0, 4.0))
-                        .show(ui, |ui| {
-                            egui::Frame::none()
-                                .fill(pal.bg_card)
-                                .stroke(Stroke::new(1.0_f32, pal.border))
-                                .rounding(Rounding::same(8.0))
-                                .inner_margin(Margin::symmetric(16.0, 12.0))
-                                .show(ui, |ui| {
-                                    ui.set_min_width(ui.available_width());
-                                    ui.horizontal(|ui| {
-                                        ui.spacing_mut().item_spacing.x = 24.0;
+                // 1. Live Health & Historical Summary Card
+                egui::Frame::none()
+                    .fill(pal.bg_canvas)
+                    .inner_margin(Margin::symmetric(16.0, 4.0))
+                    .show(ui, |ui| {
+                        egui::Frame::none()
+                            .fill(pal.bg_card)
+                            .stroke(Stroke::new(1.0_f32, pal.border))
+                            .rounding(Rounding::same(8.0))
+                            .inner_margin(Margin::symmetric(16.0, 12.0))
+                            .show(ui, |ui| {
+                                ui.set_min_width(ui.available_width());
+                                ui.horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 24.0;
+                                    ui.vertical(|ui| {
+                                        ui.label(
+                                            egui::RichText::new(if en {
+                                                "Total Freed"
+                                            } else {
+                                                "累计已释放"
+                                            })
+                                            .size(11.6)
+                                            .color(pal.text_muted),
+                                        );
+                                        ui.label(
+                                            egui::RichText::new(format!(
+                                                "{} · {} {}",
+                                                format_bytes(total_freed),
+                                                total_runs,
+                                                if en { "runs" } else { "次" }
+                                            ))
+                                            .size(15.5)
+                                            .strong()
+                                            .color(pal.green),
+                                        );
+                                    });
+                                    if let Some((cc, cb, rc, oc)) = self.overview_stats {
                                         ui.vertical(|ui| {
                                             ui.label(
                                                 egui::RichText::new(if en {
@@ -110,13 +162,22 @@ impl WCleanerApp {
                                                 .color(pal.text_muted),
                                             );
                                             ui.label(
-                                                egui::RichText::new(format!(
-                                                    "{} ({cc})",
-                                                    format_bytes(cb)
-                                                ))
-                                                .size(16.0)
+                                                egui::RichText::new(if cc == 0 {
+                                                    if en {
+                                                        "Clean".into()
+                                                    } else {
+                                                        "已清理".into()
+                                                    }
+                                                } else {
+                                                    format!("{} ({cc})", format_bytes(cb))
+                                                })
+                                                .size(15.5)
                                                 .strong()
-                                                .color(pal.accent),
+                                                .color(if cc == 0 {
+                                                    pal.green
+                                                } else {
+                                                    pal.accent
+                                                }),
                                             );
                                         });
                                         ui.vertical(|ui| {
@@ -130,14 +191,18 @@ impl WCleanerApp {
                                                 .color(pal.text_muted),
                                             );
                                             ui.label(
-                                                egui::RichText::new(format!("{rc}"))
-                                                    .size(16.0)
-                                                    .strong()
-                                                    .color(if rc > 0 {
-                                                        pal.orange
-                                                    } else {
-                                                        pal.green
-                                                    }),
+                                                egui::RichText::new(if rc == 0 {
+                                                    if en { "Healthy".into() } else { "健康".into() }
+                                                } else {
+                                                    format!("{rc}")
+                                                })
+                                                .size(15.5)
+                                                .strong()
+                                                .color(if rc > 0 {
+                                                    pal.orange
+                                                } else {
+                                                    pal.green
+                                                }),
                                             );
                                         });
                                         ui.vertical(|ui| {
@@ -151,35 +216,41 @@ impl WCleanerApp {
                                                 .color(pal.text_muted),
                                             );
                                             ui.label(
-                                                egui::RichText::new(format!("{oc}"))
-                                                    .size(16.0)
-                                                    .strong()
-                                                    .color(if oc > 0 {
-                                                        pal.purple
-                                                    } else {
-                                                        pal.green
-                                                    }),
+                                                egui::RichText::new(if oc == 0 {
+                                                    if en { "Healthy".into() } else { "健康".into() }
+                                                } else {
+                                                    format!("{oc}")
+                                                })
+                                                .size(15.5)
+                                                .strong()
+                                                .color(if oc > 0 {
+                                                    pal.purple
+                                                } else {
+                                                    pal.green
+                                                }),
                                             );
                                         });
-                                        ui.with_layout(
-                                            egui::Layout::right_to_left(egui::Align::Center),
-                                            |ui| {
-                                                if compact_pill_button(
-                                                    ui,
-                                                    pal,
-                                                    if en { "Open Cleaner" } else { "去清理缓存" },
-                                                    true,
-                                                )
-                                                .clicked()
-                                                {
-                                                    jump_to = Some(ActiveTab::Cleaner);
-                                                }
-                                            },
-                                        );
-                                    });
+                                        if cc > 0 && !self.busy {
+                                            ui.with_layout(
+                                                egui::Layout::right_to_left(egui::Align::Center),
+                                                |ui| {
+                                                    if compact_pill_button(
+                                                        ui,
+                                                        pal,
+                                                        if en { "Quick Clean" } else { "一键清理缓存" },
+                                                        true,
+                                                    )
+                                                    .clicked()
+                                                    {
+                                                        run_quick_clean = true;
+                                                    }
+                                                },
+                                            );
+                                        }
+                                    }
                                 });
-                        });
-                }
+                            });
+                    });
 
                 // 2. Drive Space Cards
                 let drives = self.disk_drives.clone();
@@ -270,7 +341,7 @@ impl WCleanerApp {
                         });
                 }
 
-                // 3. Quick-Jump Feature Grid
+                // 3. Quick-Jump Feature Grid (icons match sidebar 1:1)
                 let cards: Vec<(ActiveTab, VecIcon, Color32, &str)> = vec![
                     (
                         ActiveTab::Cleaner,
@@ -279,20 +350,20 @@ impl WCleanerApp {
                         if en { "Cache Cleaner" } else { "缓存清理" },
                     ),
                     (
-                        ActiveTab::LargeFiles,
-                        VecIcon::FileDoc,
-                        pal.orange,
-                        if en { "Large Files" } else { "大文件查找" },
-                    ),
-                    (
                         ActiveTab::Duplicates,
                         VecIcon::Layers,
                         pal.purple,
                         if en { "Duplicates" } else { "重复文件" },
                     ),
                     (
+                        ActiveTab::LargeFiles,
+                        VecIcon::Search,
+                        pal.orange,
+                        if en { "Large Files" } else { "大文件查找" },
+                    ),
+                    (
                         ActiveTab::EmptyFolders,
-                        VecIcon::Folder,
+                        VecIcon::Trash,
                         pal.teal,
                         if en { "Empty Folders" } else { "空文件夹清理" },
                     ),
@@ -378,6 +449,9 @@ impl WCleanerApp {
                     });
             });
 
+        if run_quick_clean {
+            self.start_overview_quick_clean();
+        }
         if let Some(t) = jump_to {
             self.tab = t;
             self.last_main_tab = t;

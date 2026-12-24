@@ -583,31 +583,35 @@ impl WCleanerApp {
                     .inner_margin(Margin::symmetric(18.0, 14.0))
                     .show(ui, |ui| {
                         ui.horizontal(|ui| {
-                            ui.vertical(|ui| {
-                                ui.label(
-                                    egui::RichText::new(&headline)
-                                        .size(19.0)
-                                        .strong()
-                                        .color(pal.text_primary),
-                                );
-
-                                let total = self.progress_total.load(Ordering::Relaxed);
-                                if self.busy && total > 0 {
-                                    let done =
-                                        self.progress_done.load(Ordering::Relaxed).min(total);
-                                    ui.add_space(6.0);
-                                    ui.add(
-                                        egui::ProgressBar::new(done as f32 / total as f32)
-                                            .desired_width(240.0)
-                                            .desired_height(8.0)
-                                            .rounding(Rounding::same(4.0))
-                                            .text(
-                                                egui::RichText::new(format!("{done} / {total}"))
-                                                    .size(10.5),
-                                            ),
+                            let row_h = 34.0_f32;
+                            ui.allocate_ui_with_layout(
+                                Vec2::new((ui.available_width() - 180.0).max(160.0), row_h),
+                                egui::Layout::left_to_right(egui::Align::Center),
+                                |ui| {
+                                    ui.label(
+                                        egui::RichText::new(&headline)
+                                            .size(19.0)
+                                            .strong()
+                                            .color(pal.text_primary),
                                     );
-                                }
-                            });
+                                    let total = self.progress_total.load(Ordering::Relaxed);
+                                    if self.busy && total > 0 {
+                                        let done =
+                                            self.progress_done.load(Ordering::Relaxed).min(total);
+                                        ui.add_space(12.0);
+                                        ui.add(
+                                            egui::ProgressBar::new(done as f32 / total as f32)
+                                                .desired_width(180.0)
+                                                .desired_height(8.0)
+                                                .rounding(Rounding::same(4.0))
+                                                .text(
+                                                    egui::RichText::new(format!("{done} / {total}"))
+                                                        .size(10.5),
+                                                ),
+                                        );
+                                    }
+                                },
+                            );
 
                             ui.with_layout(
                                 egui::Layout::right_to_left(egui::Align::Center),
@@ -731,19 +735,19 @@ impl WCleanerApp {
                 let primary_tabs = [
                     (
                         ActiveTab::Overview,
-                        VecIcon::Sun,
+                        VecIcon::Sliders,
                         if en { "Overview" } else { "状态总览" },
                     ),
                     (ActiveTab::Cleaner, VecIcon::Shield, s.nav_clean),
                     (ActiveTab::Duplicates, VecIcon::Layers, s.nav_dups),
                     (
                         ActiveTab::LargeFiles,
-                        VecIcon::FileDoc,
+                        VecIcon::Search,
                         if en { "Large Files" } else { "大文件查找" },
                     ),
                     (
                         ActiveTab::EmptyFolders,
-                        VecIcon::Folder,
+                        VecIcon::Trash,
                         if en { "Empty Folders" } else { "空文件夹清理" },
                     ),
                     (ActiveTab::Uninstall, VecIcon::AppRemove, s.nav_uninstall),
