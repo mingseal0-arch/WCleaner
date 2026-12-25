@@ -1223,12 +1223,14 @@ pub fn scan_all(cancel: &AtomicBool, enabled_ids: Option<&HashSet<String>>) -> V
 
     // 2c. Per-app Electron/Chromium/WebView2, vendor depth-2, updater pending
     // installers, and ~/.cache/* discovery (each app reported as its own clear row!).
-    if !cancel.load(Ordering::Relaxed) {
-        let already: HashSet<String> = results
+    let app_discovery_enabled =
+        enabled_ids.is_none_or(|s| APP_SPECS.iter().any(|spec| s.contains(spec.id)));
+    if !cancel.load(Ordering::Relaxed) && app_discovery_enabled {
+        let mut already: HashSet<String> = results
             .iter()
             .flat_map(|r| r.paths.iter().map(|p| p.to_string_lossy().to_ascii_lowercase()))
             .collect();
-        let is_already_covered = |p: &Path| -> bool {
+        let is_already_covered = |already: &HashSet<String>, p: &Path| -> bool {
             let low = p.to_string_lossy().to_ascii_lowercase();
             already.iter().any(|existing| {
                 low == *existing
@@ -1251,7 +1253,6 @@ pub fn scan_all(cancel: &AtomicBool, enabled_ids: Option<&HashSet<String>>) -> V
             "CrashReports",
             "ShaderCache",
             "logs",
-            "Logs",
             r"Service Worker\CacheStorage",
             r"EBWebView\Default\Cache",
             r"EBWebView\Default\Code Cache",
@@ -1267,7 +1268,6 @@ pub fn scan_all(cancel: &AtomicBool, enabled_ids: Option<&HashSet<String>>) -> V
             "tencent",
             "jetbrains",
             "adobe",
-            "netEase",
             "netease",
             "kingsoft",
             "bytedance",
@@ -1304,10 +1304,11 @@ pub fn scan_all(cancel: &AtomicBool, enabled_ids: Option<&HashSet<String>>) -> V
                     let pending = app_dir.join("pending");
                     if pending.is_dir()
                         && !is_system_critical_path(&pending)
-                        && !is_already_covered(&pending)
+                        && !is_already_covered(&already, &pending)
                     {
                         let (b, f) = measure_path(&pending, cancel);
                         if b >= MIN_APP_CACHE_BYTES {
+                            already.insert(pending.to_string_lossy().to_ascii_lowercase());
                             updaters.push((raw_name, pending, b, f));
                         }
                     }
@@ -1331,11 +1332,15 @@ pub fn scan_all(cancel: &AtomicBool, enabled_ids: Option<&HashSet<String>>) -> V
                 for (label, target_dir) in targets {
                     for sub in safe_cache_subs {
                         let c = target_dir.join(sub);
-                        if !c.is_dir() || is_system_critical_path(&c) || is_already_covered(&c) {
+                        if !c.is_dir()
+                            || is_system_critical_path(&c)
+                            || is_already_covered(&already, &c)
+                        {
                             continue;
                         }
                         let (b, f) = measure_path(&c, cancel);
                         if b >= MIN_APP_CACHE_BYTES {
+                            already.insert(c.to_string_lossy().to_ascii_lowercase());
                             let slot = per_app
                                 .entry(label.clone())
                                 .or_insert_with(|| (Vec::new(), 0, 0));
@@ -1400,11 +1405,15 @@ pub fn scan_all(cancel: &AtomicBool, enabled_ids: Option<&HashSet<String>>) -> V
                             break;
                         }
                         let p = entry.path();
-                        if !p.is_dir() || is_system_critical_path(&p) || is_already_covered(&p) {
+                        if !p.is_dir()
+                            || is_system_critical_path(&p)
+                            || is_already_covered(&already, &p)
+                        {
                             continue;
                         }
                         let (b, f) = measure_path(&p, cancel);
                         if b >= MIN_APP_CACHE_BYTES {
+                            already.insert(p.to_string_lossy().to_ascii_lowercase());
                             let cname = entry.file_name().to_string_lossy().to_string();
                             let safe_id = cname.to_ascii_lowercase().replace([' ', '-'], "_");
                             results.push(DirectCleanItem {
@@ -1465,7 +1474,7 @@ pub fn scan_all(cancel: &AtomicBool, enabled_ids: Option<&HashSet<String>>) -> V
         }
     }
 
-    results.sort_by(|a, b| b.size.cmp(&a.size));
+    results.sort_by_key(|a| std::cmp::Reverse(a.size));
     results
 }
 
@@ -1519,20 +1528,6 @@ enum RemoveStatus {
     Other,
 }
 
-fn extended_path_for_fs(path: &Path) -> PathBuf {
-    #[cfg(windows)]
-    {
-        let s = path.to_string_lossy();
-        if s.len() >= 240 && !s.starts_with(r"\\?\") {
-            if let Some(unc) = s.strip_prefix(r"\\") {
-                return PathBuf::from(format!(r"\\?\UNC\{}", unc));
-            }
-            return PathBuf::from(format!(r"\\?\{}", s));
-        }
-    }
-    path.to_path_buf()
-}
-
 fn classify_io_error(e: &std::io::Error) -> RemoveStatus {
     if e.kind() == std::io::ErrorKind::NotFound || matches!(e.raw_os_error(), Some(2) | Some(3)) {
         return RemoveStatus::Ok;
@@ -1567,7 +1562,7 @@ fn classify_error_text(err: &str) -> RemoveStatus {
 }
 
 fn remove_file_best_effort(path: &Path) -> RemoveStatus {
-    let target = extended_path_for_fs(path);
+    let target = crate::extended_path(path);
     match std::fs::remove_file(&target) {
         Ok(()) => return RemoveStatus::Ok,
         Err(e)
@@ -1581,11 +1576,13 @@ fn remove_file_best_effort(path: &Path) -> RemoveStatus {
         }
         Err(_) => {}
     }
-    if let Ok(meta) = std::fs::metadata(&target) {
-        let mut perms = meta.permissions();
-        #[allow(clippy::permissions_set_readonly_false)]
-        perms.set_readonly(false);
-        let _ = std::fs::set_permissions(&target, perms);
+    if let Ok(meta) = std::fs::symlink_metadata(&target) {
+        if !meta.file_type().is_symlink() {
+            let mut perms = meta.permissions();
+            #[allow(clippy::permissions_set_readonly_false)]
+            perms.set_readonly(false);
+            let _ = std::fs::set_permissions(&target, perms);
+        }
     }
     match std::fs::remove_file(&target) {
         Ok(()) => RemoveStatus::Ok,
@@ -1602,6 +1599,7 @@ pub fn clean_items(
     done: &std::sync::atomic::AtomicU64,
 ) -> DirectCleanSummary {
     let mut summary = DirectCleanSummary::default();
+    let mut seen_files: HashSet<String> = HashSet::new();
     let mut all_paths: Vec<PathBuf> = Vec::new();
     let mut item_sizes: Vec<(DirectCleanItem, Vec<(PathBuf, u64)>)> = Vec::new();
 
@@ -1609,12 +1607,18 @@ pub fn clean_items(
         if cancel.load(Ordering::Relaxed) {
             break;
         }
-        let mut files = Vec::new();
+        let mut raw_files = Vec::new();
         for p in &item.paths {
-            collect_files_to_clean(p, cancel, &mut files);
+            collect_files_to_clean(p, cancel, &mut raw_files);
         }
-        for (p, _) in &files {
-            all_paths.push(p.clone());
+        // Deduplicate overlapping file paths across specs so neither size nor counts double-count.
+        let mut files = Vec::new();
+        for (p, sz) in raw_files {
+            let key = p.to_string_lossy().to_ascii_lowercase();
+            if seen_files.insert(key) {
+                all_paths.push(p.clone());
+                files.push((p, sz));
+            }
         }
         item_sizes.push((item.clone(), files));
     }
@@ -1624,6 +1628,7 @@ pub fn clean_items(
             let outcome = quarantine::quarantine_paths(&all_paths, cancel, done);
             summary.quarantined_files = outcome.moved;
             summary.quarantined_bytes = outcome.moved_bytes;
+            let was_cancelled = cancel.load(Ordering::Relaxed);
             let mut failed_map: std::collections::HashMap<String, &str> =
                 std::collections::HashMap::new();
             for (fp, err) in &outcome.failed {
@@ -1652,7 +1657,7 @@ pub fn clean_items(
                             RemoveStatus::Denied => denied += 1,
                             RemoveStatus::Other => other += 1,
                         }
-                    } else {
+                    } else if !was_cancelled || !p.exists() {
                         any_ok = true;
                     }
                 }

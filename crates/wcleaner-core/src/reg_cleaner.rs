@@ -930,15 +930,18 @@ fn format_reg_value(name: &str, value: &winreg::RegValue) -> Option<String> {
         format!("\"{}\"", escape_reg_text(name))
     };
     match value.vtype {
-        REG_SZ | REG_EXPAND_SZ => {
+        REG_SZ => {
             let text = decode_wide_string(&value.bytes);
             // Control characters cannot live inside a .reg quoted string without
-            // corrupting the file; fall back to byte-exact hex instead.
+            // corrupting the file; fall back to byte-exact hex(1) instead.
             if text.chars().any(|c| c.is_control()) {
-                return Some(format!("{}=hex:{}", key, hex_bytes(&value.bytes)));
+                return Some(format!("{}=hex(1):{}", key, hex_bytes(&value.bytes)));
             }
             Some(format!("{}=\"{}\"", key, escape_reg_text(&text)))
         }
+        // Standard Windows Registry Editor Version 5.00 typed hex forms restore
+        // the exact original registry value type losslessly.
+        REG_EXPAND_SZ => Some(format!("{}=hex(2):{}", key, hex_bytes(&value.bytes))),
         REG_DWORD if value.bytes.len() >= 4 => {
             let val = u32::from_le_bytes([
                 value.bytes[0],
@@ -948,18 +951,8 @@ fn format_reg_value(name: &str, value: &winreg::RegValue) -> Option<String> {
             ]);
             Some(format!("{}=dword:{:08x}", key, val))
         }
-        // .reg has no literal for QWORD / MULTI_SZ: export byte-exact hex and note
-        // the original type, since regedit imports hex: as REG_BINARY.
-        REG_QWORD => Some(format!(
-            "; REG_QWORD (restored as REG_BINARY)\n{}=hex:{}",
-            key,
-            hex_bytes(&value.bytes)
-        )),
-        REG_MULTI_SZ => Some(format!(
-            "; REG_MULTI_SZ (restored as REG_BINARY; NUL-separated strings)\n{}=hex:{}",
-            key,
-            hex_bytes(&value.bytes)
-        )),
+        REG_MULTI_SZ => Some(format!("{}=hex(7):{}", key, hex_bytes(&value.bytes))),
+        REG_QWORD => Some(format!("{}=hex(b):{}", key, hex_bytes(&value.bytes))),
         _ => Some(format!("{}=hex:{}", key, hex_bytes(&value.bytes))),
     }
 }
@@ -1013,7 +1006,7 @@ fn build_reg_backup(issues: &[RegIssue]) -> Option<PathBuf> {
     let reg_file = backup_dir.join(format!("reg_restore_{}.reg", ts));
     let mut content = String::from("Windows Registry Editor Version 5.00\n\n");
     content.push_str(&format!(
-        "; WCleaner registry clean backup\n; Generated: {}\n; Items: {}\n; Note: REG_QWORD/REG_MULTI_SZ values are exported as hex: and import\n; back as REG_BINARY (byte content preserved, value type changed).\n\n",
+        "; WCleaner registry clean backup\n; Generated: {}\n; Items: {}\n\n",
         chrono::Local::now().format("%Y-%m-%d %H:%M:%S"),
         issues.len()
     ));
@@ -1086,9 +1079,12 @@ pub fn clean_registry_issues(issues: &[RegIssue]) -> RegCleanSummary {
             Ok(()) => summary.deleted_count += 1,
             Err(e) => {
                 let msg = e.to_string();
-                let elev = msg.contains("5")
-                    || msg.contains("740")
-                    || msg.to_ascii_lowercase().contains("access");
+                let lower = msg.to_ascii_lowercase();
+                let elev = lower.contains("os error 5")
+                    || lower.contains("os error 740")
+                    || lower.contains("access is denied")
+                    || lower.contains("permission denied")
+                    || msg.contains("拒绝访问");
                 if elev {
                     summary.needs_elevation = true;
                 }
@@ -1176,26 +1172,37 @@ mod tests {
             bytes: vec![1, 0, 0, 0, 0, 0, 0, 0],
             vtype: REG_QWORD,
         };
-        let out = format_reg_value("Big", &qword).unwrap();
-        assert!(out.contains("REG_QWORD"));
-        assert!(out.ends_with("\"Big\"=hex:01,00,00,00,00,00,00,00"));
+        assert_eq!(
+            format_reg_value("Big", &qword).unwrap(),
+            "\"Big\"=hex(b):01,00,00,00,00,00,00,00"
+        );
 
         let multi = winreg::RegValue {
             bytes: vec![0x61, 0, 0, 0],
             vtype: REG_MULTI_SZ,
         };
-        let out2 = format_reg_value("List", &multi).unwrap();
-        assert!(out2.contains("REG_MULTI_SZ"));
-        assert!(out2.ends_with("\"List\"=hex:61,00,00,00"));
+        assert_eq!(
+            format_reg_value("List", &multi).unwrap(),
+            "\"List\"=hex(7):61,00,00,00"
+        );
 
-        // REG_SZ containing a newline falls back to hex instead of corrupting the .reg file
+        let expand = winreg::RegValue {
+            bytes: vec![0x25, 0, 0x58, 0, 0x25, 0, 0, 0],
+            vtype: REG_EXPAND_SZ,
+        };
+        assert_eq!(
+            format_reg_value("Path", &expand).unwrap(),
+            "\"Path\"=hex(2):25,00,58,00,25,00,00,00"
+        );
+
+        // REG_SZ containing a newline falls back to hex(1) instead of corrupting the .reg file
         let sz_nl = winreg::RegValue {
             bytes: vec![0x61, 0, 0x0a, 0, 0, 0],
             vtype: REG_SZ,
         };
         assert_eq!(
             format_reg_value("Odd", &sz_nl).unwrap(),
-            "\"Odd\"=hex:61,00,0a,00,00,00"
+            "\"Odd\"=hex(1):61,00,0a,00,00,00"
         );
     }
 }

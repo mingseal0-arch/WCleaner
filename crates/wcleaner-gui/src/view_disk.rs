@@ -4,16 +4,18 @@
 use super::*;
 use std::f32::consts::TAU;
 
-const SLICE_COLORS: [Color32; 8] = [
-    Color32::from_rgb(15, 108, 189),  // Fluent Brand Blue
-    Color32::from_rgb(3, 131, 135),   // Teal
-    Color32::from_rgb(135, 100, 184), // Purple
-    Color32::from_rgb(218, 59, 1),    // Severe Orange
-    Color32::from_rgb(16, 124, 16),   // Green
-    Color32::from_rgb(157, 93, 0),    // Amber
-    Color32::from_rgb(196, 43, 28),   // Red
-    Color32::from_rgb(112, 112, 112), // Neutral ("Other")
-];
+fn slice_palette(pal: Palette) -> [Color32; 8] {
+    [
+        pal.accent,
+        pal.teal,
+        pal.purple,
+        pal.orange,
+        pal.green,
+        pal.amber,
+        pal.red,
+        pal.text_muted,
+    ]
+}
 
 fn draw_donut_slice(
     painter: &egui::Painter,
@@ -69,16 +71,28 @@ impl WCleanerApp {
                                 egui::Layout::right_to_left(egui::Align::Center),
                                 |ui| {
                                     ui.spacing_mut().item_spacing.x = 6.0;
-                                    // Render directly in right_to_left flow (reversed) so vertical
-                                    // center matches `返回上级` and drive buttons exactly.
-                                    let filter_opts =
-                                        [(false, s.disk_filter_all), (true, s.disk_filter_dirs)];
-                                    segmented_pills_inline(
+                                    // Consistent bordered pill buttons matching toolbar style
+                                    // (`right_to_left` places `仅文件夹` on the right, `全部` on the left).
+                                    if compact_pill_button(
                                         ui,
                                         pal,
-                                        &mut self.disk_only_dirs,
-                                        &filter_opts,
-                                    );
+                                        s.disk_filter_dirs,
+                                        self.disk_only_dirs,
+                                    )
+                                    .clicked()
+                                    {
+                                        self.disk_only_dirs = true;
+                                    }
+                                    if compact_pill_button(
+                                        ui,
+                                        pal,
+                                        s.disk_filter_all,
+                                        !self.disk_only_dirs,
+                                    )
+                                    .clicked()
+                                    {
+                                        self.disk_only_dirs = false;
+                                    }
 
                                     let chart_lbl = if en {
                                         if self.disk_chart_expanded {
@@ -150,6 +164,7 @@ impl WCleanerApp {
                     if let Some(tree) = self.disk_tree.clone() {
                         let cur = tree.resolve_by_indices(&self.disk_nav_path);
                         let total_size = cur.size.max(1);
+                        let slice_colors = slice_palette(pal);
                         let mut chart_items: Vec<(Option<usize>, String, u64, bool, Color32)> =
                             Vec::new();
                         let mut top_sum = 0u64;
@@ -157,7 +172,7 @@ impl WCleanerApp {
                             if child.size == 0 {
                                 continue;
                             }
-                            let col = SLICE_COLORS[chart_items.len() % 7];
+                            let col = slice_colors[chart_items.len() % 7];
                             chart_items.push((
                                 Some(idx),
                                 child.name.clone(),
@@ -173,7 +188,7 @@ impl WCleanerApp {
                                 if en { "Others".into() } else { "其他".into() },
                                 cur.size - top_sum,
                                 false,
-                                SLICE_COLORS[7],
+                                slice_colors[7],
                             ));
                         }
 
@@ -201,6 +216,11 @@ impl WCleanerApp {
                                             let outer_r = chart_size * 0.44;
                                             let inner_r = chart_size * 0.26;
 
+                                            let sum_chart: u64 = chart_items
+                                                .iter()
+                                                .map(|(_, _, sz, _, _)| *sz)
+                                                .sum::<u64>()
+                                                .max(1);
                                             let mut hovered_idx: Option<usize> = None;
                                             if let Some(mouse) = chart_resp.hover_pos() {
                                                 let dx = mouse.x - center.x;
@@ -217,7 +237,7 @@ impl WCleanerApp {
                                                         chart_items.iter().enumerate()
                                                     {
                                                         let span =
-                                                            (*sz as f64 / total_size as f64) as f32
+                                                            (*sz as f64 / sum_chart as f64) as f32
                                                                 * TAU;
                                                         if angle >= acc && angle <= acc + span {
                                                             hovered_idx = Some(i);
@@ -229,11 +249,6 @@ impl WCleanerApp {
                                             }
 
                                             let mut start = -std::f32::consts::FRAC_PI_2;
-                                            let sum_chart: u64 = chart_items
-                                                .iter()
-                                                .map(|(_, _, sz, _, _)| *sz)
-                                                .sum::<u64>()
-                                                .max(1);
                                             for (i, (orig_opt, _name, sz, is_dir, col)) in
                                                 chart_items.iter().enumerate()
                                             {
@@ -281,8 +296,13 @@ impl WCleanerApp {
                                                 let (_, name, sz, is_dir, _) = &chart_items[hi];
                                                 let pct = (*sz as f64 / total_size as f64) * 100.0;
                                                 let tip = if *is_dir {
+                                                    let open_hint = if en {
+                                                        "Click to open folder"
+                                                    } else {
+                                                        "点击展开此目录"
+                                                    };
                                                     format!(
-                                                        "{name}\n{} ({pct:.1}%)\n点击展开此目录",
+                                                        "{name}\n{} ({pct:.1}%)\n{open_hint}",
                                                         format_bytes(*sz)
                                                     )
                                                 } else {
@@ -337,11 +357,21 @@ impl WCleanerApp {
                                                         Rounding::same(2.0),
                                                         *col,
                                                     );
-                                                    let name_lbl = truncate_middle(name, 30);
-                                                    ui.painter().text(
+                                                    let right_txt = format!(
+                                                        "{}  ({pct:.1}%)",
+                                                        format_bytes(*sz)
+                                                    );
+                                                    let right_gal = ui.painter().layout_no_wrap(
+                                                        right_txt.clone(),
+                                                        egui::FontId::proportional(11.4),
+                                                        pal.text_muted,
+                                                    );
+                                                    let right_w = right_gal.size().x + 12.0;
+                                                    paint_clipped_middle(
+                                                        ui.painter(),
                                                         Pos2::new(rr.left() + 18.0, rr.center().y),
-                                                        egui::Align2::LEFT_CENTER,
-                                                        name_lbl,
+                                                        (rr.right() - right_w).max(rr.left() + 60.0),
+                                                        name,
                                                         egui::FontId::proportional(11.9),
                                                         if *is_dir {
                                                             pal.text_primary
@@ -349,14 +379,12 @@ impl WCleanerApp {
                                                             pal.text_secondary
                                                         },
                                                     );
-                                                    ui.painter().text(
-                                                        Pos2::new(rr.right() - 6.0, rr.center().y),
-                                                        egui::Align2::RIGHT_CENTER,
-                                                        format!(
-                                                            "{}  ({pct:.1}%)",
-                                                            format_bytes(*sz)
+                                                    ui.painter().galley(
+                                                        Pos2::new(
+                                                            rr.right() - 6.0 - right_gal.size().x,
+                                                            rr.center().y - right_gal.size().y * 0.5,
                                                         ),
-                                                        egui::FontId::proportional(11.4),
+                                                        right_gal,
                                                         pal.text_muted,
                                                     );
                                                     if *is_dir && rresp.clicked() {
@@ -561,11 +589,19 @@ impl WCleanerApp {
                         }
 
                         if child.is_hard_link_secondary {
-                            status_badge(&mut left_ui, "共享引用", pal.amber);
+                            status_badge(
+                                &mut left_ui,
+                                if en { "Shared Link" } else { "共享引用" },
+                                pal.amber,
+                            );
                         } else if child.hard_link_count > 1 {
                             status_badge(
                                 &mut left_ui,
-                                &format!("多处引用 ×{}", child.hard_link_count),
+                                &if en {
+                                    format!("Hard Links ×{}", child.hard_link_count)
+                                } else {
+                                    format!("多处引用 ×{}", child.hard_link_count)
+                                },
                                 pal.purple,
                             );
                         }
@@ -603,7 +639,11 @@ impl WCleanerApp {
                         {
                             ui.ctx().copy_text(path_str.clone());
                             self.toast = Some((
-                                format!("已复制路径：{path_str}"),
+                                if en {
+                                    format!("Copied path: {path_str}")
+                                } else {
+                                    format!("已复制路径：{path_str}")
+                                },
                                 ToastKind::Info,
                             ));
                         }
@@ -661,7 +701,10 @@ impl WCleanerApp {
             self.mig_source_input = path.to_string_lossy().into_owned();
             self.mig_precheck = None;
             self.tab = ActiveTab::Migration;
-            self.last_main_tab = ActiveTab::Migration;
+            self.toast = None;
+            self.hero_status = None;
+            self.hero_status_hint = None;
+            self.search_query.clear();
             if !self.mig_target_input.trim().is_empty() && !self.busy {
                 self.start_migration_precheck();
             }

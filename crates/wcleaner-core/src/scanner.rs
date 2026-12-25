@@ -54,7 +54,22 @@ const WIN_SAFE_SUBPATHS: &[&str] = &[
 pub fn is_system_critical_path(path: &Path) -> bool {
     #[cfg(windows)]
     {
-        let lower = path.to_string_lossy().replace('/', "\\").to_lowercase();
+        // Logically normalize `..` components so paths like
+        // `C:\Windows\Temp\..\..\System32\cmd.exe` cannot bypass protection.
+        let mut resolved = PathBuf::new();
+        for comp in path.components() {
+            match comp {
+                std::path::Component::CurDir => {}
+                std::path::Component::ParentDir => {
+                    resolved.pop();
+                }
+                other => resolved.push(other.as_os_str()),
+            }
+        }
+        let lower = resolved
+            .to_string_lossy()
+            .replace('/', "\\")
+            .to_lowercase();
         let windir = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
         let win = windir.to_lowercase().trim_end_matches('\\').to_string();
         if let Some(rest) = lower.strip_prefix(&win) {
@@ -75,14 +90,18 @@ pub fn is_system_critical_path(path: &Path) -> bool {
                     .any(|p| rest.starts_with(p) || rest_dir.starts_with(p));
             }
         }
-        // Never let a rule sweep WCleaner's own data directory.
-        let own = app_data_dir().to_string_lossy().to_lowercase();
-        if lower.starts_with(&own) {
+        // Never let a rule sweep WCleaner's own data directory (with boundary check).
+        let own = app_data_dir()
+            .to_string_lossy()
+            .replace('/', "\\")
+            .trim_end_matches('\\')
+            .to_lowercase();
+        if lower == own || lower.starts_with(&format!("{own}\\")) {
             return true;
         }
         if let Ok(local) = std::env::var("LOCALAPPDATA") {
-            let q = format!("{}\\WCleaner\\", local.to_lowercase());
-            if lower.starts_with(&q) {
+            let q = format!("{}\\wcleaner", local.replace('/', "\\").trim_end_matches('\\').to_lowercase());
+            if lower == q || lower.starts_with(&format!("{q}\\")) {
                 return true;
             }
         }
@@ -266,7 +285,6 @@ impl CleaningService {
         // isn't falsely counted as "skipped" by another rule.
         let claimed: Mutex<HashSet<String>> = Mutex::new(HashSet::new());
 
-        let global_exclusions = self.global_exclusions.clone();
         scans
             .par_iter()
             .map(|scan| {
@@ -348,7 +366,7 @@ impl CleaningService {
                         .sum::<u64>();
                 }
 
-                let all_exclusions = self.resolve_exclusions(&global_exclusions);
+                let all_exclusions = self.resolve_exclusions(&[]);
 
                 // Safely prune empty directories for REMOVESELF FileKeys (skipping symlinks/junctions).
                 // Paths were captured at scan time, avoiding an O(n) per-result entry lookup
@@ -474,11 +492,7 @@ fn is_reg_excluded(raw_reg: &str, excludes: &[ResolvedExclude]) -> bool {
             Some(r) => r,
             None => return false,
         };
-        match rest.chars().next() {
-            None => true,
-            Some('\\') | Some('|') => true,
-            _ => false,
-        }
+        matches!(rest.chars().next(), None | Some('\\') | Some('|'))
     })
 }
 
@@ -498,40 +512,25 @@ fn is_reparse_point(path: &Path) -> bool {
 /// Removes a file on Windows even if it has the Read-Only attribute or a path longer than MAX_PATH (260).
 /// Returns `Ok(true)` if deleted, `Ok(false)` if already absent (`NotFound`), or `Err` if locked/denied.
 fn force_remove_file(path: &Path) -> std::io::Result<bool> {
-    let target: PathBuf = {
-        #[cfg(windows)]
-        {
-            let s = path.to_string_lossy();
-            if s.len() >= 240 && !s.starts_with(r"\\?\") {
-                if let Some(unc) = s.strip_prefix(r"\\") {
-                    PathBuf::from(format!(r"\\?\UNC\{}", unc))
-                } else {
-                    PathBuf::from(format!(r"\\?\{}", s))
-                }
-            } else {
-                path.to_path_buf()
-            }
-        }
-        #[cfg(not(windows))]
-        {
-            path.to_path_buf()
-        }
-    };
+    let target = crate::extended_path(path);
 
     match std::fs::remove_file(&target) {
         Ok(()) => Ok(true),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
         Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
-            if let Ok(meta) = std::fs::metadata(&target) {
-                let mut perms = meta.permissions();
-                if perms.readonly() {
-                    perms.set_readonly(false);
-                    let _ = std::fs::set_permissions(&target, perms);
-                    return match std::fs::remove_file(&target) {
-                        Ok(()) => Ok(true),
-                        Err(e2) if e2.kind() == std::io::ErrorKind::NotFound => Ok(false),
-                        Err(e2) => Err(e2),
-                    };
+            if let Ok(meta) = std::fs::symlink_metadata(&target) {
+                if !meta.file_type().is_symlink() {
+                    let mut perms = meta.permissions();
+                    if perms.readonly() {
+                        #[allow(clippy::permissions_set_readonly_false)]
+                        perms.set_readonly(false);
+                        let _ = std::fs::set_permissions(&target, perms);
+                        return match std::fs::remove_file(&target) {
+                            Ok(()) => Ok(true),
+                            Err(e2) if e2.kind() == std::io::ErrorKind::NotFound => Ok(false),
+                            Err(e2) => Err(e2),
+                        };
+                    }
                 }
             }
             Err(e)

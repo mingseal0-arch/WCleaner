@@ -407,40 +407,133 @@ fn copy_attrs(_src: &Path, _dst: &Path) {}
 // Junctions
 // ---------------------------------------------------------------------------
 
-/// Creates a directory junction `link -> target` via PowerShell
-/// (`New-Item -ItemType Junction`), which needs no administrator rights.
-/// Mirrors the escaping conventions of `process_guard.rs`.
+/// Creates a directory junction `link -> target` via native Win32
+/// `DeviceIoControl(FSCTL_SET_REPARSE_POINT)` (`IO_REPARSE_TAG_MOUNT_POINT`),
+/// which requires no administrator rights and no PowerShell.
 #[cfg(windows)]
 pub fn create_junction(link: &Path, target: &Path) -> Result<(), String> {
-    use std::os::windows::process::CommandExt;
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    use std::ffi::c_void;
+    use std::os::windows::ffi::OsStrExt;
 
-    let esc = |p: &Path| p.to_string_lossy().replace('\'', "''");
-    // Newlines would break out of the -Command argument entirely.
-    for p in [link, target] {
-        let s = p.to_string_lossy();
-        if s.contains('\n') || s.contains('\r') {
-            return Err("path contains a newline".into());
-        }
+    const GENERIC_WRITE: u32 = 0x4000_0000;
+    const FILE_SHARE_ALL: u32 = 0x0000_0007;
+    const OPEN_EXISTING: u32 = 3;
+    const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+    const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+    const FSCTL_SET_REPARSE_POINT: u32 = 0x0009_00A4;
+    const IO_REPARSE_TAG_MOUNT_POINT: u32 = 0xA000_0003;
+    const INVALID_HANDLE_VALUE: *mut c_void = -1isize as *mut c_void;
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn CreateFileW(
+            lp_file_name: *const u16,
+            dw_desired_access: u32,
+            dw_share_mode: u32,
+            lp_security_attributes: *const c_void,
+            dw_creation_disposition: u32,
+            dw_flags_and_attributes: u32,
+            h_template_file: *const c_void,
+        ) -> *mut c_void;
+        fn DeviceIoControl(
+            h_device: *mut c_void,
+            dw_io_control_code: u32,
+            lp_in_buffer: *mut c_void,
+            n_in_buffer_size: u32,
+            lp_out_buffer: *mut c_void,
+            n_out_buffer_size: u32,
+            lp_bytes_returned: *mut u32,
+            lp_overlapped: *mut c_void,
+        ) -> i32;
+        fn CloseHandle(h_object: *mut c_void) -> i32;
     }
-    let script = format!(
-        "$ErrorActionPreference='Stop'; New-Item -ItemType Junction -Path '{}' -Target '{}' | Out-Null",
-        esc(link),
-        esc(target)
-    );
-    let output = std::process::Command::new("powershell.exe")
-        .args(["-NoProfile", "-NonInteractive", "-Command", &script])
-        .creation_flags(CREATE_NO_WINDOW)
-        .output();
-    match output {
-        Ok(o) if o.status.success() => Ok(()),
-        Ok(o) => Err(format!(
-            "powershell exit {}: {}",
-            o.status,
-            String::from_utf8_lossy(&o.stderr).trim()
-        )),
-        Err(e) => Err(e.to_string()),
+
+    let abs_target = std::fs::canonicalize(target).unwrap_or_else(|_| target.to_path_buf());
+    let raw = abs_target.to_string_lossy();
+    let (sub_name, print_name) = if let Some(rest) = raw.strip_prefix(r"\\?\UNC\") {
+        (format!(r"\??\UNC\{rest}"), format!(r"\\{rest}"))
+    } else if let Some(rest) = raw.strip_prefix(r"\\?\") {
+        (format!(r"\??\{rest}"), rest.to_string())
+    } else if let Some(rest) = raw.strip_prefix(r"\\") {
+        (format!(r"\??\UNC\{rest}"), raw.to_string())
+    } else {
+        (format!(r"\??\{raw}"), raw.to_string())
+    };
+
+    let sub_u16: Vec<u16> = sub_name.encode_utf16().collect();
+    let print_u16: Vec<u16> = print_name.encode_utf16().collect();
+    let sub_bytes = sub_u16.len() * 2;
+    let print_bytes = print_u16.len() * 2;
+    let path_buf_bytes = sub_bytes + 2 + print_bytes + 2;
+    let reparse_data_len = 8 + path_buf_bytes;
+    if reparse_data_len > 16384 {
+        return Err("target path too long for NTFS junction".into());
     }
+
+    let mut buf = Vec::with_capacity(8 + reparse_data_len);
+    buf.extend_from_slice(&IO_REPARSE_TAG_MOUNT_POINT.to_le_bytes());
+    buf.extend_from_slice(&(reparse_data_len as u16).to_le_bytes());
+    buf.extend_from_slice(&0u16.to_le_bytes()); // Reserved
+    buf.extend_from_slice(&0u16.to_le_bytes()); // SubstituteNameOffset
+    buf.extend_from_slice(&(sub_bytes as u16).to_le_bytes());
+    buf.extend_from_slice(&((sub_bytes + 2) as u16).to_le_bytes()); // PrintNameOffset
+    buf.extend_from_slice(&(print_bytes as u16).to_le_bytes());
+    for u in &sub_u16 {
+        buf.extend_from_slice(&u.to_le_bytes());
+    }
+    buf.extend_from_slice(&0u16.to_le_bytes());
+    for u in &print_u16 {
+        buf.extend_from_slice(&u.to_le_bytes());
+    }
+    buf.extend_from_slice(&0u16.to_le_bytes());
+
+    let link_ext = extended_path(link);
+    std::fs::create_dir(&link_ext).map_err(|e| format!("create junction dir: {e}"))?;
+
+    let link_w: Vec<u16> = link_ext
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    let handle = unsafe {
+        CreateFileW(
+            link_w.as_ptr(),
+            GENERIC_WRITE,
+            FILE_SHARE_ALL,
+            std::ptr::null(),
+            OPEN_EXISTING,
+            FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
+            std::ptr::null(),
+        )
+    };
+    if handle == INVALID_HANDLE_VALUE || handle.is_null() {
+        let err = std::io::Error::last_os_error();
+        let _ = std::fs::remove_dir(&link_ext);
+        return Err(format!("open junction dir: {err}"));
+    }
+
+    let mut returned = 0u32;
+    let ok = unsafe {
+        DeviceIoControl(
+            handle,
+            FSCTL_SET_REPARSE_POINT,
+            buf.as_mut_ptr().cast(),
+            buf.len() as u32,
+            std::ptr::null_mut(),
+            0,
+            &mut returned,
+            std::ptr::null_mut(),
+        )
+    };
+    let last_err = std::io::Error::last_os_error();
+    unsafe {
+        CloseHandle(handle);
+    }
+    if ok == 0 {
+        let _ = std::fs::remove_dir(&link_ext);
+        return Err(format!("FSCTL_SET_REPARSE_POINT failed: {last_err}"));
+    }
+    Ok(())
 }
 
 #[cfg(not(windows))]
@@ -483,33 +576,28 @@ fn remove_junction(link: &Path, target: &Path) -> Result<(), String> {
 // Locking-process pre-check
 // ---------------------------------------------------------------------------
 
-/// Returns process names whose executable lives under `source` (same detection
-/// strategy as `process_guard::detect_uninstall_processes`).
+/// Returns process names whose executable lives under `source` via native Win32 Toolhelp32.
 #[cfg(windows)]
 fn detect_locking_processes(source: &Path) -> Vec<String> {
-    use std::os::windows::process::CommandExt;
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     let root = {
-        let s = source.to_string_lossy().to_string();
-        s.trim_end_matches(['\\', '/']).to_string() + "\\"
+        let s = source.to_string_lossy().replace('/', "\\");
+        format!("{}\\", s.trim_end_matches('\\').to_ascii_lowercase())
     };
-    let root_literal = root.replace('\'', "''");
-    let script = format!(
-        "Get-CimInstance Win32_Process | Where-Object {{ $_.ExecutablePath -and $_.ExecutablePath.StartsWith('{}',[StringComparison]::OrdinalIgnoreCase) }} | ForEach-Object {{ $_.Name }} | Sort-Object -Unique",
-        root_literal
-    );
-    let output = std::process::Command::new("powershell.exe")
-        .args(["-NoProfile", "-NonInteractive", "-Command", &script])
-        .creation_flags(CREATE_NO_WINDOW)
-        .output();
-    match output {
-        Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout)
-            .lines()
-            .map(|l| l.trim().to_string())
-            .filter(|l| !l.is_empty())
-            .collect(),
-        _ => Vec::new(),
-    }
+    let mut names: Vec<String> = crate::process_guard::enumerate_running_processes()
+        .into_iter()
+        .filter(|p| {
+            !p.exe_path.is_empty()
+                && p.exe_path
+                    .replace('/', "\\")
+                    .to_ascii_lowercase()
+                    .starts_with(&root)
+        })
+        .map(|p| p.name)
+        .filter(|n| !n.is_empty())
+        .collect();
+    names.sort_by_key(|n| n.to_ascii_lowercase());
+    names.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
+    names
 }
 
 #[cfg(not(windows))]
@@ -578,7 +666,7 @@ pub fn precheck(source: &Path, target_root: &Path) -> PrecheckReport {
     if !admission.allowed_for_new_migration {
         issues.push(PrecheckIssue::AdmissionDenied(admission.reason_code));
     }
-    let (source_size, source_files) = if source.is_dir() {
+    let (source_files, source_size) = if source.is_dir() {
         measure(source)
     } else {
         (0, 0)
@@ -611,22 +699,28 @@ pub fn precheck(source: &Path, target_root: &Path) -> PrecheckReport {
     }
 
     // Overlap: moving a folder into its own subtree would recurse forever.
-    // This is a structural property of the two paths: it applies even when the
-    // target path does not exist yet, because it would then be created inside
-    // the source subtree.
+    // Normalize separators and `..` components so mixed slashes cannot bypass detection.
     if source.exists() {
-        let s = source.to_string_lossy().to_lowercase();
-        let t = target_root.to_string_lossy().to_lowercase();
-        let t_prefix = if t.ends_with('\\') {
-            t.clone()
-        } else {
-            format!("{t}\\")
+        let norm = |p: &Path| -> String {
+            let mut out = PathBuf::new();
+            for c in p.components() {
+                match c {
+                    std::path::Component::CurDir => {}
+                    std::path::Component::ParentDir => {
+                        out.pop();
+                    }
+                    other => out.push(other.as_os_str()),
+                }
+            }
+            out.to_string_lossy()
+                .replace('/', "\\")
+                .trim_end_matches('\\')
+                .to_lowercase()
         };
-        let s_prefix = if s.ends_with('\\') {
-            s.clone()
-        } else {
-            format!("{s}\\")
-        };
+        let s = norm(source);
+        let t = norm(target_root);
+        let t_prefix = format!("{t}\\");
+        let s_prefix = format!("{s}\\");
         if s == t || s.starts_with(&t_prefix) || t.starts_with(&s_prefix) {
             issues.push(PrecheckIssue::PathsOverlap);
         }
@@ -714,25 +808,32 @@ fn save_records_checked(records: &[MigrationRecord]) -> Result<(), String> {
     let tmp = path.with_extension(format!("{}.tmp", uuid_v4_simple()));
     let bytes = serde_json::to_vec_pretty(records).map_err(|e| e.to_string())?;
     use std::io::Write;
-    let mut file = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&tmp)
-        .map_err(|e| e.to_string())?;
-    file.write_all(&bytes)
-        .and_then(|_| file.sync_all())
-        .map_err(|e| e.to_string())?;
+    {
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp)
+            .map_err(|e| e.to_string())?;
+        file.write_all(&bytes)
+            .and_then(|_| file.sync_all())
+            .map_err(|e| e.to_string())?;
+    } // Close handle before ReplaceFileW / rename on Windows.
     #[cfg(windows)]
     if path.exists() {
-        replace_file_atomic(&tmp, &path).map_err(|e| e.to_string())?;
+        replace_file_atomic(&tmp, &path).map_err(|e| {
+            let _ = std::fs::remove_file(&tmp);
+            e.to_string()
+        })?;
         return Ok(());
     }
-    std::fs::rename(&tmp, &path).map_err(|e| e.to_string())
+    std::fs::rename(&tmp, &path).map_err(|e| {
+        let _ = std::fs::remove_file(&tmp);
+        e.to_string()
+    })
 }
 
 #[cfg(windows)]
 fn replace_file_atomic(temp: &Path, destination: &Path) -> std::io::Result<()> {
-    use std::fs::OpenOptions;
     use std::os::windows::ffi::OsStrExt;
 
     #[link(name = "kernel32")]
@@ -753,7 +854,6 @@ fn replace_file_atomic(temp: &Path, destination: &Path) -> std::io::Result<()> {
             .collect()
     }
 
-    let _file = OpenOptions::new().read(true).open(temp)?;
     let destination_w = wide(destination);
     let temp_w = wide(temp);
     let ok = unsafe {
@@ -907,6 +1007,12 @@ pub fn execute(
     // --- atomic swap ----------------------------------------------------------
     if cancel.load(Ordering::Relaxed) {
         let _ = std::fs::remove_dir_all(&target_ext);
+        journal.stage = TransactionStage::Restored;
+        journal.status = RecordStatus::Restored;
+        journal.note = Some("cancelled before swap".into());
+        records.pop();
+        records.push(journal);
+        let _ = save_records_checked(&records);
         return Err(MigrationError::Cancelled);
     }
     emit(
@@ -920,6 +1026,12 @@ pub fn execute(
     let swap_ext = extended_path(&swap_path);
     if let Err(e) = std::fs::rename(extended_path(source), &swap_ext) {
         let _ = std::fs::remove_dir_all(&target_ext);
+        journal.stage = TransactionStage::Restored;
+        journal.status = RecordStatus::Restored;
+        journal.note = Some(format!("source locked before swap: {e}"));
+        records.pop();
+        records.push(journal);
+        let _ = save_records_checked(&records);
         return Err(MigrationError::SourceLocked(e.to_string()));
     }
 
@@ -1290,6 +1402,10 @@ mod tests {
         let (files, bytes) = measure(&src);
         assert_eq!(files, 3);
         assert_eq!(bytes, 5 + 5 + 1024);
+
+        let report = precheck(&src, &dir);
+        assert_eq!(report.source_files, 3);
+        assert_eq!(report.source_size, 5 + 5 + 1024);
 
         let dst = dir.join("dst");
         let cancel = AtomicBool::new(false);

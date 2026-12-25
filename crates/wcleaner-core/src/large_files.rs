@@ -134,6 +134,14 @@ pub fn scan_large_files(
                 if meta.file_type().is_symlink() {
                     continue;
                 }
+                #[cfg(windows)]
+                {
+                    use std::os::windows::fs::MetadataExt;
+                    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+                    if (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0 {
+                        continue;
+                    }
+                }
                 if meta.is_dir() {
                     if !should_skip_dir(&path, is_root) {
                         stack.push((path, false));
@@ -141,9 +149,8 @@ pub fn scan_large_files(
                 } else if meta.is_file() && meta.len() >= min_bytes {
                     let name = path
                         .file_name()
-                        .and_then(|n| n.to_str())
-                        .unwrap_or("")
-                        .to_string();
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_default();
                     found.push(LargeFileEntry {
                         category: LargeFileCategory::from_path(&path),
                         modified: format_modified(&meta),
@@ -156,7 +163,7 @@ pub fn scan_large_files(
         }
     }
 
-    found.sort_by(|a, b| b.size.cmp(&a.size));
+    found.sort_by_key(|a| std::cmp::Reverse(a.size));
     found.truncate(cap);
     found
 }
@@ -199,7 +206,7 @@ mod tests {
         std::fs::write(base.join("big.iso"), vec![0u8; 200]).unwrap();
 
         let cancel = AtomicBool::new(false);
-        let hits = scan_large_files(&[base.clone()], 50, 100, &cancel);
+        let hits = scan_large_files(std::slice::from_ref(&base), 50, 100, &cancel);
         assert_eq!(hits.len(), 2);
         assert_eq!(hits[0].name, "big.iso");
         assert_eq!(hits[1].name, "mid.mp4");

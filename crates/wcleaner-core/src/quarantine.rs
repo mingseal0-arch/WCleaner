@@ -369,6 +369,7 @@ pub fn quarantine_paths(
 
 /// Lists known batches, pruning stale index entries whose directory is gone.
 pub fn list_batches() -> Vec<QuarantineBatchSummary> {
+    let _guard = BATCH_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let mut index = load_index();
     let mut pruned = false;
     for entry in index.iter_mut() {
@@ -411,32 +412,36 @@ pub fn restore_batch(batch_id: &str) -> RestoreOutcome {
 
     let mut kept: Vec<QuarantineItem> = Vec::new();
     let mut writes = 0usize;
-    // Take the items out first so the manifest can be persisted mid-loop.
+    // Take the items out first so the manifest can be persisted mid-loop
+    // WITHOUT losing remaining unprocessed items if a crash happens mid-restore.
     let items = std::mem::take(&mut batch.items);
-    for item in items {
+    for (idx, item) in items.iter().enumerate() {
         let src = extended_path(&batch.batch_dir().join("items").join(&item.stored_name));
         let dest = PathBuf::from(&item.original_path);
         if dest.exists() || dest.symlink_metadata().is_ok() {
             // Original path occupied: never overwrite, keep the stored copy.
             outcome.conflicts.push(item.original_path.clone());
-            kept.push(item);
+            kept.push(item.clone());
             continue;
         }
         if let Err(e) = ensure_dir(dest.parent().unwrap_or(Path::new("."))) {
             outcome
                 .failed
                 .push((item.original_path.clone(), e.to_string()));
-            kept.push(item);
+            kept.push(item.clone());
             continue;
         }
         match std::fs::rename(&src, extended_path(&dest)) {
             Ok(()) => {
                 outcome.restored += 1;
                 writes += 1;
-                // Persist periodically so a crash mid-restore cannot double-restore.
+                // Persist periodically so a crash mid-restore cannot double-restore
+                // AND never drops remaining unprocessed items from manifest.json.
                 if writes >= 64 {
                     writes = 0;
-                    batch.items = kept.clone();
+                    let mut remaining = kept.clone();
+                    remaining.extend_from_slice(&items[idx + 1..]);
+                    batch.items = remaining;
                     let _ = save_batch(&batch);
                 }
             }
@@ -444,7 +449,7 @@ pub fn restore_batch(batch_id: &str) -> RestoreOutcome {
                 outcome
                     .failed
                     .push((item.original_path.clone(), e.to_string()));
-                kept.push(item);
+                kept.push(item.clone());
             }
         }
     }
@@ -480,15 +485,26 @@ pub fn purge_batch(batch_id: &str) -> PurgeOutcome {
             .push((batch_id.to_string(), "batch not found".into()));
         return outcome;
     };
-    let Some(batch) = load_batch(&summary) else {
+    let Some(mut batch) = load_batch(&summary) else {
         outcome
             .failed
             .push((batch_id.to_string(), "manifest unreadable".into()));
         return outcome;
     };
 
+    let mut remaining = Vec::new();
     for item in &batch.items {
         let src = extended_path(&batch.batch_dir().join("items").join(&item.stored_name));
+        if let Ok(meta) = std::fs::symlink_metadata(&src) {
+            if !meta.file_type().is_symlink() {
+                let mut perms = meta.permissions();
+                if perms.readonly() {
+                    #[allow(clippy::permissions_set_readonly_false)]
+                    perms.set_readonly(false);
+                    let _ = std::fs::set_permissions(&src, perms);
+                }
+            }
+        }
         let res = if item.is_dir {
             std::fs::remove_dir_all(&src)
         } else {
@@ -499,18 +515,31 @@ pub fn purge_batch(batch_id: &str) -> PurgeOutcome {
                 outcome.purged += 1;
                 outcome.purged_bytes = outcome.purged_bytes.saturating_add(item.size_bytes);
             }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                outcome.purged += 1;
+            }
             Err(e) => {
                 outcome
                     .failed
                     .push((item.original_path.clone(), e.to_string()));
+                remaining.push(item.clone());
             }
         }
     }
 
-    if outcome.failed.is_empty() {
+    if remaining.is_empty() {
         let _ = std::fs::remove_dir_all(batch.batch_dir());
         let mut index = load_index();
         index.retain(|e| e.batch_id != batch_id);
+        save_index(&index);
+    } else {
+        batch.items = remaining;
+        let _ = save_batch(&batch);
+        let mut index = load_index();
+        if let Some(e) = index.iter_mut().find(|e| e.batch_id == batch_id) {
+            e.item_count = batch.items.len();
+            e.total_bytes = batch.total_bytes();
+        }
         save_index(&index);
     }
     outcome

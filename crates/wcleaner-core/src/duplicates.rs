@@ -185,7 +185,7 @@ pub fn scan_duplicates(options: &DuplicateScanOptions, cancel: &AtomicBool) -> V
                     if cancel.load(Ordering::Relaxed) {
                         break;
                     }
-                    if let Ok(h) = hash_file(&all_files[i].path) {
+                    if let Ok(h) = hash_file(&all_files[i].path, cancel) {
                         let (base_name, _) = normalize_numbered_filename(&all_files[i].file_name);
                         by_hash
                             .entry((h, base_name))
@@ -196,13 +196,13 @@ pub fn scan_duplicates(options: &DuplicateScanOptions, cancel: &AtomicBool) -> V
                 by_hash
                     .into_iter()
                     .filter(|(_, list)| list.len() >= 2)
-                    .map(|((hash, _base), mut list)| {
+                    .map(|((hash, base), mut list)| {
                         sort_group_files(&mut list);
                         let reason = classify_group(&list, true);
                         let reclaimable = size.saturating_mul((list.len() - 1) as u64);
                         let label = list[0].file_name.clone();
                         DuplicateGroup {
-                            id: format!("content:{}", &hash[..12.min(hash.len())]),
+                            id: format!("content:{}:{}", &hash[..12.min(hash.len())], base),
                             reason,
                             label,
                             files: list,
@@ -244,7 +244,7 @@ pub fn scan_duplicates(options: &DuplicateScanOptions, cancel: &AtomicBool) -> V
         }
     }
 
-    groups.sort_by(|a, b| b.reclaimable_bytes.cmp(&a.reclaimable_bytes));
+    groups.sort_by_key(|a| std::cmp::Reverse(a.reclaimable_bytes));
     groups
 }
 
@@ -511,14 +511,34 @@ pub fn delete_paths(paths: &[PathBuf], mode: DeleteMode) -> DeleteSummary {
         if !p.exists() {
             continue;
         }
+        if crate::scanner::is_system_critical_path(p) || is_reparse_point(p) {
+            summary.failed_count += 1;
+            summary.failed_paths.push(p.to_string_lossy().to_string());
+            continue;
+        }
         let size = path_size(p);
+        let ext = crate::extended_path(p);
         let res = match mode {
             DeleteMode::RecycleBin => trash::delete(p).map_err(|e| e.to_string()),
             DeleteMode::Permanent => {
-                if p.is_dir() {
-                    std::fs::remove_dir_all(p).map_err(|e| e.to_string())
+                if ext.is_dir() {
+                    std::fs::remove_dir_all(&ext).map_err(|e| e.to_string())
                 } else {
-                    std::fs::remove_file(p).map_err(|e| e.to_string())
+                    match std::fs::remove_file(&ext) {
+                        Ok(()) => Ok(()),
+                        Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
+                            if let Ok(meta) = std::fs::symlink_metadata(&ext) {
+                                let mut perms = meta.permissions();
+                                if perms.readonly() {
+                                    #[allow(clippy::permissions_set_readonly_false)]
+                                    perms.set_readonly(false);
+                                    let _ = std::fs::set_permissions(&ext, perms);
+                                }
+                            }
+                            std::fs::remove_file(&ext).map_err(|e2| e2.to_string())
+                        }
+                        Err(e) => Err(e.to_string()),
+                    }
                 }
             }
         };
@@ -607,7 +627,19 @@ fn collect_files(
     visited_dirs: &mut HashSet<String>,
     out: &mut Vec<DuplicateFileItem>,
 ) {
-    if cancel.load(Ordering::Relaxed) {
+    collect_files_depth(dir, min_size, 0, cancel, visited_dirs, out);
+}
+
+fn collect_files_depth(
+    dir: &Path,
+    min_size: u64,
+    depth: usize,
+    cancel: &AtomicBool,
+    visited_dirs: &mut HashSet<String>,
+    out: &mut Vec<DuplicateFileItem>,
+) {
+    const MAX_SCAN_DEPTH: usize = 48;
+    if depth > MAX_SCAN_DEPTH || cancel.load(Ordering::Relaxed) || is_reparse_point(dir) {
         return;
     }
     let dir_key = dir.to_string_lossy().to_ascii_lowercase();
@@ -646,8 +678,8 @@ fn collect_files(
             continue;
         };
         let path = entry.path();
-        if ft.is_dir() && !ft.is_symlink() {
-            collect_files(&path, min_size, cancel, visited_dirs, out);
+        if ft.is_dir() && !ft.is_symlink() && !is_reparse_point(&path) {
+            collect_files_depth(&path, min_size, depth + 1, cancel, visited_dirs, out);
         } else if ft.is_file() {
             let Ok(meta) = entry.metadata() else {
                 continue;
@@ -679,11 +711,17 @@ fn collect_files(
     }
 }
 
-fn hash_file(path: &Path) -> std::io::Result<String> {
+fn hash_file(path: &Path, cancel: &AtomicBool) -> std::io::Result<String> {
     let mut file = File::open(path)?;
     let mut hasher = Sha256::new();
     let mut buf = [0u8; 65536];
     loop {
+        if cancel.load(Ordering::Relaxed) {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::Interrupted,
+                "cancelled",
+            ));
+        }
         let n = file.read(&mut buf)?;
         if n == 0 {
             break;

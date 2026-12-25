@@ -10,21 +10,28 @@ Modern, transparent, single-file Windows cleaner and system tweaker written in *
 
 ## Features
 
-- **System & App Cleaner**: Built-in `Winapp2.ini` (4,100+ community rules) + `winapp_cn.ini` (60+ Chinese & productivity apps) + custom `.ini` rules.
-- **Duplicate File Finder**: Detects identical-content/same-size (SHA-256), same filename, and numbered copies (`file (1).pdf`, `file - 副本.jpg`, `file_2.zip`), with Recycle Bin and Permanent Delete options.
-- **AI & Build Cache Cleaner**: Cleans Cursor, Windsurf, Trae, Kiro, VS Code, Antigravity, JetBrains, Claude Desktop, Ollama, HuggingFace, ModelScope, PyTorch, CUDA/AMD/Intel GPU caches, package managers (`pip/uv/conda/npm/pnpm/bun/cargo/go`), and project build artifacts (`target`, `.next`, `__pycache__`, `obj`, `*.tmp`).
-- **Windows Update Caches**: `SoftwareDistribution\Download` and Delivery Optimization caches ship as built-in cleaner rules (Windows re-downloads what it needs), scanned and cleaned together with everything else.
-- **System Tweaks**: 98 reversible Windows registry tweaks with full Chinese descriptions.
+- **Overview Dashboard**: Live read-only Fluent 2 summary of cumulative space freed, per-drive capacity ring gauges, and module status.
+- **Cache Cleaner (with Quarantine)**: Unified direct multi-category scanner for Windows system caches (`SoftwareDistribution\Download`, Delivery Optimization, logs, dumps, thumbnails), browsers (multi-profile), installed apps & GPU shaders, and AI/dev caches — with same-volume **Quarantine (reversible)** and Direct Delete modes.
+- **Duplicate File Finder**: Detects identical-content/same-size (SHA-256), same filename, and numbered copies (`file (1).pdf`, `file - 副本.jpg`, `file_2.zip`), with smart selection, Recycle Bin, and Permanent Delete.
+- **Large Files & Empty Folders**: Cross-drive large file finder with category/size filters and bottom-up safe empty folder cleaner.
+- **Software Uninstaller & Leftover Cleaner**: Launches official uninstallers, watches for completion, detects locking processes, and scans post-uninstall residuals and system-wide orphan entries/folders (with automatic UTF-16LE `.reg` backups).
+- **Disk Space Analyzer**: Interactive donut chart and drill-down directory tree with fast NTFS MFT acceleration and safe directory fallback.
+- **Folder Migration**: Transactional cross-volume directory migration using NTFS junctions with precheck, copy verification, automatic rollback, and one-click restore.
+- **Registry Cleaner**: Scans orphaned uninstall/startup/App Paths/MUI/firewall/file-association/context-menu/MRU entries with automatic UTF-16LE `.reg` backup before cleaning.
+- **System Tweaks & Toolbox**: 98 reversible Windows registry tweaks (with full Chinese/English UI), Startup Manager, Context Menu Manager (`LegacyDisable`), SSD TRIM / Power Plan toggles, and Network Diagnostics & Repair.
+- **CLI (`wcleaner-cli`)**: Built-in `Winapp2.ini` (4,100+ rules) + `winapp_cn.ini` (80+ Chinese & productivity app rules) for `list`, `scan`, `clean`, `tweaks`, `apps`, `uninstall`, `disk-capability`, and `migration-*` commands.
 
 ## Workspace Structure
 
 ```text
 ├── crates/
-│   ├── wcleaner-core/   # Winapp2 parser, parallel scanner, duplicates, AI/update cache, recycle bin, tweaks
-│   ├── wcleaner-gui/    # Native Rust GUI (eframe/egui) -> WCleaner-win-x64.exe
+│   ├── wcleaner-core/   # Direct cleaner, quarantine, duplicates, large/empty scans, MFT disk analyzer, migration, registry, uninstaller, tweaks
+│   ├── wcleaner-gui/    # Native Rust Fluent 2 GUI (eframe/egui) -> WCleaner-win-x64.exe
 │   └── wcleaner-cli/    # CLI tool for scripting & automation
+├── packaging/msix/      # Microsoft Store MSIX packaging templates & assets
 ├── rules/
-│   ├── winapp_cn.ini    # 60+ Chinese & productivity app rules
+│   ├── winapp_cn.ini    # 80+ Chinese & productivity app rules
+│   ├── migration/       # Verified app migration catalog & directory explanations
 │   └── tweaks/          # WinRules.ini & zh-CN.ini translations
 └── Winapp2.ini          # Community cleaning database
 ```

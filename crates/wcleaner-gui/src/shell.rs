@@ -23,7 +23,7 @@ impl WCleanerApp {
                     .inner_margin(Margin::symmetric(14.0, 8.0)),
             )
             .show(ctx, |ui| {
-                ui.horizontal(|ui| {
+                ui.horizontal_centered(|ui| {
                     // Left: circular W badge + single WCleaner name
                     draw_brand_badge(ui, pal);
                     ui.add_space(6.0);
@@ -144,16 +144,17 @@ impl WCleanerApp {
     }
 
     pub(crate) fn render_summary_header(&mut self, ui: &mut egui::Ui, pal: Palette) {
-        let s = strings(self.settings.language);
+        let lang = self.settings.language;
+        let s = strings(lang);
+        let en = matches!(lang, Lang::EnUs);
 
-        let (headline, sub_left, sub_right, cta_icon, cta_label, cta_action) = match self.tab {
+        let (headline, cta_icon, cta_label, cta_action) = match self.tab {
             ActiveTab::Overview => {
                 // Overview title is already shown in the merged titlebar; skip
                 // the redundant empty hero card so the dashboard fills nicely.
                 return;
             }
             ActiveTab::LargeFiles => {
-                let en = matches!(self.settings.language, Lang::EnUs);
                 if self.busy {
                     (
                         if en {
@@ -161,8 +162,6 @@ impl WCleanerApp {
                         } else {
                             "正在扫描大文件…".to_string()
                         },
-                        String::new(),
-                        String::new(),
                         Some(VecIcon::Ban),
                         s.btn_cancel.to_string(),
                         0u8,
@@ -175,15 +174,11 @@ impl WCleanerApp {
                             } else {
                                 "大文件查找".to_string()
                             }
+                        } else if en {
+                            format!("Found {} item(s)", self.large_results.len())
                         } else {
-                            format!(
-                                "{} · {}",
-                                if en { "Found" } else { "发现" },
-                                format!("{} 项", self.large_results.len())
-                            )
+                            format!("发现 {} 项", self.large_results.len())
                         },
-                        String::new(),
-                        String::new(),
                         Some(VecIcon::Search),
                         s.btn_scan_now.to_string(),
                         16u8,
@@ -191,7 +186,6 @@ impl WCleanerApp {
                 }
             }
             ActiveTab::EmptyFolders => {
-                let en = matches!(self.settings.language, Lang::EnUs);
                 if self.busy {
                     (
                         if en {
@@ -199,8 +193,6 @@ impl WCleanerApp {
                         } else {
                             "正在扫描空文件夹…".to_string()
                         },
-                        String::new(),
-                        String::new(),
                         Some(VecIcon::Ban),
                         s.btn_cancel.to_string(),
                         0u8,
@@ -213,11 +205,11 @@ impl WCleanerApp {
                             } else {
                                 "空文件夹清理".to_string()
                             }
+                        } else if en {
+                            format!("Found {} empty folder(s)", self.empty_results.len())
                         } else {
                             format!("发现 {} 个空文件夹", self.empty_results.len())
                         },
-                        String::new(),
-                        String::new(),
                         Some(VecIcon::Search),
                         s.btn_scan_now.to_string(),
                         17u8,
@@ -225,20 +217,13 @@ impl WCleanerApp {
                 }
             }
             ActiveTab::Cleaner => {
-                let en = matches!(self.settings.language, Lang::EnUs);
                 if self.busy {
                     (
                         if en {
-                            "Scanning Windows, Browser, App & AI caches…".to_string()
+                            "Scanning Caches…".to_string()
                         } else {
-                            "正在统一扫描 Windows、浏览器、应用与 AI 缓存…".to_string()
+                            "正在扫描系统、浏览器、应用与 AI 缓存…".to_string()
                         },
-                        if en {
-                            "Direct multi-category engine".to_string()
-                        } else {
-                            "多维度直检引擎".to_string()
-                        },
-                        String::new(),
                         Some(VecIcon::Ban),
                         s.btn_cancel.to_string(),
                         0u8,
@@ -250,20 +235,8 @@ impl WCleanerApp {
                         .filter(|i| self.direct_selected_results.contains(&i.id))
                         .map(|i| i.size)
                         .sum();
-                    let count = self.direct_selected_results.len();
-                    let total_hits = self.direct_results.len();
                     (
                         format!("{} {}", s.hdr_reclaimable, format_bytes(reclaim)),
-                        if en {
-                            format!("{total_hits} categories found")
-                        } else {
-                            format!("发现 {total_hits} 项可清理缓存")
-                        },
-                        if en {
-                            format!("{count} selected")
-                        } else {
-                            format!("已勾选 {count} 项")
-                        },
                         Some(VecIcon::Trash),
                         s.btn_clean_now.to_string(),
                         1u8,
@@ -275,8 +248,6 @@ impl WCleanerApp {
                         } else {
                             "缓存清理".to_string()
                         },
-                        String::new(),
-                        String::new(),
                         None,
                         s.btn_scan_now.to_string(),
                         2u8,
@@ -288,8 +259,6 @@ impl WCleanerApp {
                 if self.busy {
                     (
                         s.hdr_dup_busy.to_string(),
-                        fill(s.hdr_dup_dirs, &[&self.dup_options.roots.len().to_string()]),
-                        String::new(),
                         Some(VecIcon::Ban),
                         s.btn_cancel.to_string(),
                         0u8,
@@ -300,8 +269,6 @@ impl WCleanerApp {
                             s.hdr_dup_groups,
                             &[&self.dup_groups.len().to_string(), &format_bytes(reclaim)],
                         ),
-                        fill(s.hdr_dup_selected, &[&self.dup_selected.len().to_string()]),
-                        s.hdr_dup_delete_hint.to_string(),
                         Some(VecIcon::Trash),
                         fill(s.cta_delete_count, &[&self.dup_selected.len().to_string()]),
                         10u8,
@@ -312,8 +279,6 @@ impl WCleanerApp {
                             s.hdr_dup_groups,
                             &[&self.dup_groups.len().to_string(), &format_bytes(reclaim)],
                         ),
-                        s.hdr_dup_nothing_selected.to_string(),
-                        s.hdr_dup_select_hint.to_string(),
                         None,
                         s.dup_btn_rescan.to_string(),
                         3u8,
@@ -321,11 +286,6 @@ impl WCleanerApp {
                 } else {
                     (
                         s.nav_dups.to_string(),
-                        fill(
-                            s.hdr_dup_dirs_pending,
-                            &[&self.dup_options.roots.len().to_string()],
-                        ),
-                        s.hdr_dup_match.to_string(),
                         None,
                         s.btn_find_now.to_string(),
                         3u8,
@@ -333,26 +293,17 @@ impl WCleanerApp {
                 }
             }
             ActiveTab::Uninstall => {
+                let apps_only_count = self.uninstall_apps.iter().filter(|a| !a.is_update).count();
                 if self.busy {
                     (
                         s.hdr_uninstall_busy.to_string(),
-                        String::new(),
-                        String::new(),
                         Some(VecIcon::Ban),
                         s.btn_cancel.to_string(),
                         0u8,
                     )
                 } else if !self.uninstall_selected.is_empty() {
                     (
-                        fill(
-                            s.hdr_uninstall_count,
-                            &[&self.uninstall_apps.len().to_string()],
-                        ),
-                        fill(
-                            s.hdr_uninstall_selected,
-                            &[&self.uninstall_selected.len().to_string()],
-                        ),
-                        s.hdr_uninstall_scope.to_string(),
+                        fill(s.hdr_uninstall_count, &[&apps_only_count.to_string()]),
                         Some(VecIcon::AppRemove),
                         fill(
                             s.cta_uninstall_count,
@@ -362,12 +313,7 @@ impl WCleanerApp {
                     )
                 } else if self.uninstall_loaded {
                     (
-                        fill(
-                            s.hdr_uninstall_count,
-                            &[&self.uninstall_apps.len().to_string()],
-                        ),
-                        s.uninstall_need_selection.to_string(),
-                        s.hdr_uninstall_scope.to_string(),
+                        fill(s.hdr_uninstall_count, &[&apps_only_count.to_string()]),
                         None,
                         s.btn_uninstall_refresh.to_string(),
                         15u8,
@@ -375,8 +321,6 @@ impl WCleanerApp {
                 } else {
                     (
                         s.nav_uninstall.to_string(),
-                        s.hdr_uninstall_scope.to_string(),
-                        String::new(),
                         None,
                         s.btn_uninstall_scan.to_string(),
                         15u8,
@@ -393,16 +337,11 @@ impl WCleanerApp {
                 let applied = self
                     .tweak_states
                     .values()
-                    .filter(|&&s| s == TweakState::Applied)
+                    .filter(|&&st| st == TweakState::Applied)
                     .count();
                 if self.busy {
                     (
                         s.hdr_tweaks_busy.to_string(),
-                        fill(
-                            s.hdr_selected_count,
-                            &[&self.tweak_selected.len().to_string()],
-                        ),
-                        String::new(),
                         Some(VecIcon::Ban),
                         s.btn_cancel.to_string(),
                         0u8,
@@ -413,11 +352,6 @@ impl WCleanerApp {
                             s.hdr_tweaks_applied,
                             &[&applied.to_string(), &total.to_string()],
                         ),
-                        fill(
-                            s.hdr_selected_count,
-                            &[&self.tweak_selected.len().to_string()],
-                        ),
-                        s.hdr_tweaks_reversible.to_string(),
                         None,
                         s.btn_check.to_string(),
                         5u8,
@@ -430,8 +364,6 @@ impl WCleanerApp {
                 if self.busy {
                     (
                         s.hdr_reg_busy.to_string(),
-                        s.hdr_reg_busy_sub.to_string(),
-                        String::new(),
                         Some(VecIcon::Ban),
                         s.btn_cancel.to_string(),
                         0u8,
@@ -439,8 +371,6 @@ impl WCleanerApp {
                 } else if total > 0 && selected > 0 {
                     (
                         fill(s.hdr_reg_found, &[&total.to_string()]),
-                        fill(s.hdr_reg_selected, &[&selected.to_string()]),
-                        s.hdr_reg_backup_hint.to_string(),
                         Some(VecIcon::Trash),
                         s.btn_clean_selected.to_string(),
                         7u8,
@@ -448,12 +378,6 @@ impl WCleanerApp {
                 } else {
                     (
                         s.nav_registry.to_string(),
-                        s.hdr_reg_scope.to_string(),
-                        if total > 0 {
-                            fill(s.hdr_reg_total, &[&total.to_string()])
-                        } else {
-                            String::new()
-                        },
                         None,
                         s.btn_scan_registry.to_string(),
                         6u8,
@@ -461,26 +385,9 @@ impl WCleanerApp {
                 }
             }
             ActiveTab::Disk => {
-                let current_path = if let Some(tree) = &self.disk_tree {
-                    tree.resolve_by_indices(&self.disk_nav_path).path.clone()
-                } else {
-                    self.disk_target.clone()
-                };
-                let admission = wcleaner_core::safety::evaluate_path(&current_path);
-                let disk_status = if admission.level
-                    == wcleaner_core::safety::AdmissionLevel::HardDenied
-                {
-                    "系统、卷根或程序安装保护路径，不可迁移。".to_string()
-                } else {
-                    admission.summary.clone()
-                };
                 if self.busy {
-                    let files = self.disk_progress_files.load(Ordering::Relaxed);
-                    let bytes = self.disk_progress_bytes.load(Ordering::Relaxed);
                     (
                         fill(s.hdr_disk_busy, &[&self.disk_target.display().to_string()]),
-                        fill(s.hdr_disk_scanned, &[&files.to_string()]),
-                        format_bytes(bytes),
                         Some(VecIcon::Ban),
                         s.btn_cancel.to_string(),
                         0u8,
@@ -489,12 +396,6 @@ impl WCleanerApp {
                     let cur = tree.resolve_by_indices(&self.disk_nav_path);
                     (
                         format!("{} · {}", cur.name, format_bytes(cur.size)),
-                        format!(
-                            "{} · {}",
-                            fill(s.hdr_disk_dirs, &[&cur.dir_count.to_string()]),
-                            fill(s.hdr_files, &[&cur.file_count.to_string()])
-                        ),
-                        disk_status,
                         None,
                         s.disk_btn_rescan.to_string(),
                         8u8,
@@ -502,8 +403,6 @@ impl WCleanerApp {
                 } else {
                     (
                         s.nav_disk.to_string(),
-                        self.disk_target.display().to_string(),
-                        disk_status,
                         None,
                         s.btn_analyze.to_string(),
                         8u8,
@@ -512,37 +411,41 @@ impl WCleanerApp {
             }
             ActiveTab::Migration => {
                 if self.busy {
+                    let busy_title = match self.mig_busy_kind {
+                        Some(MigrationBusyKind::Precheck) => {
+                            if en { "Running Precheck…" } else { "正在运行迁移预检…" }
+                        }
+                        Some(MigrationBusyKind::Restore) => {
+                            if en { "Restoring Directory…" } else { "正在还原目录…" }
+                        }
+                        _ => {
+                            if en { "Migrating Directory…" } else { "正在迁移目录…" }
+                        }
+                    };
                     (
-                        "正在迁移目录…".to_string(),
-                        self.mig_source_input.clone(),
-                        String::new(),
+                        busy_title.to_string(),
                         Some(VecIcon::Ban),
                         s.btn_cancel.to_string(),
                         0u8,
                     )
                 } else if self.mig_precheck.as_ref().is_some_and(|r| r.ok()) {
                     (
-                        "目录迁移".to_string(),
-                        String::new(),
-                        String::new(),
+                        if en { "Folder Migration".to_string() } else { "目录迁移".to_string() },
                         Some(VecIcon::Export),
-                        "开始迁移…".to_string(),
+                        if en { "Migrate…".to_string() } else { "开始迁移…".to_string() },
                         14u8,
                     )
                 } else {
                     (
-                        "目录迁移".to_string(),
-                        String::new(),
-                        String::new(),
+                        if en { "Folder Migration".to_string() } else { "目录迁移".to_string() },
                         Some(VecIcon::Search),
-                        "运行预检".to_string(),
+                        if en { "Run Precheck".to_string() } else { "运行预检".to_string() },
                         13u8,
                     )
                 }
             }
         };
 
-        let _ = (sub_left, sub_right);
         egui::Frame::none()
             .fill(pal.bg_canvas)
             .inner_margin(Margin::symmetric(16.0, 10.0))
@@ -556,28 +459,43 @@ impl WCleanerApp {
                         ui.horizontal(|ui| {
                             let row_h = 34.0_f32;
                             ui.allocate_ui_with_layout(
-                                Vec2::new((ui.available_width() - 180.0).max(160.0), row_h),
+                                Vec2::new((ui.available_width() - 190.0).max(160.0), row_h),
                                 egui::Layout::left_to_right(egui::Align::Center),
                                 |ui| {
-                                    ui.label(
-                                        egui::RichText::new(&headline)
-                                            .size(19.0)
-                                            .strong()
-                                            .color(pal.text_primary),
+                                    ui.add(
+                                        egui::Label::new(
+                                            egui::RichText::new(&headline)
+                                                .size(19.0)
+                                                .strong()
+                                                .color(pal.text_primary),
+                                        )
+                                        .truncate(),
                                     );
                                     let (done, total) = if self.busy && self.tab == ActiveTab::Disk {
-                                        (
-                                            self.disk_progress_bytes.load(Ordering::Relaxed),
-                                            self.progress_total.load(Ordering::Relaxed),
-                                        )
+                                        let mft_total = self.progress_total.load(Ordering::Relaxed);
+                                        let mft_done = self.progress_done.load(Ordering::Relaxed);
+                                        if mft_done > 0 {
+                                            (mft_done, mft_total)
+                                        } else {
+                                            (
+                                                self.disk_progress_bytes.load(Ordering::Relaxed),
+                                                mft_total,
+                                            )
+                                        }
                                     } else {
                                         (
                                             self.progress_done.load(Ordering::Relaxed),
                                             self.progress_total.load(Ordering::Relaxed),
                                         )
                                     };
+                                    // Explicit transient toast ALWAYS takes precedence over stale hero_status
+                                    // so quick action / toggle / error notices are never shadowed.
                                     let active_notice: Option<(&str, ToastKind, Option<&str>)> =
-                                        if let Some((st_tab, st_msg, st_kind)) = &self.hero_status {
+                                        if let Some((m, k)) = &self.toast {
+                                            Some((m.as_str(), *k, None))
+                                        } else if let Some((st_tab, st_msg, st_kind)) =
+                                            &self.hero_status
+                                        {
                                             if *st_tab == self.tab {
                                                 Some((
                                                     st_msg.as_str(),
@@ -585,14 +503,10 @@ impl WCleanerApp {
                                                     self.hero_status_hint.as_deref(),
                                                 ))
                                             } else {
-                                                self.toast
-                                                    .as_ref()
-                                                    .map(|(m, k)| (m.as_str(), *k, None))
+                                                None
                                             }
                                         } else {
-                                            self.toast
-                                                .as_ref()
-                                                .map(|(m, k)| (m.as_str(), *k, None))
+                                            None
                                         };
                                     let show_hero_status = !self.busy && active_notice.is_some();
                                     let show_done = !self.busy
@@ -708,11 +622,13 @@ impl WCleanerApp {
                                             self.cancel_current_task();
                                         }
                                     } else if !cta_label.is_empty() && {
-                                        let cta_enabled = if cta_action == 13 {
-                                            !self.mig_source_input.trim().is_empty()
-                                                && !self.mig_target_input.trim().is_empty()
-                                        } else {
-                                            true
+                                        let cta_enabled = match cta_action {
+                                            1 => !self.direct_selected_results.is_empty(),
+                                            13 => {
+                                                !self.mig_source_input.trim().is_empty()
+                                                    && !self.mig_target_input.trim().is_empty()
+                                            }
+                                            _ => true,
                                         };
                                         primary_cta_button(
                                             ui,
@@ -728,7 +644,6 @@ impl WCleanerApp {
                                             1 => self.start_direct_clean(),
                                             2 => self.start_direct_scan(),
                                             3 => self.start_scan_duplicates(),
-                                            4 => self.start_scan_ai_cache(),
                                             5 => self.start_check_tweaks(false),
                                             6 => self.start_scan_registry(),
                                             7 => self.request_clean_registry(),
@@ -747,19 +662,6 @@ impl WCleanerApp {
                                                     .sum();
                                                 self.confirm_modal = Some(
                                                     ConfirmAction::DeleteDuplicates(paths, bytes),
-                                                );
-                                            }
-                                            11 => {
-                                                let items: Vec<AiCacheItem> = self
-                                                    .ai_items
-                                                    .iter()
-                                                    .filter(|i| self.ai_selected.contains(&i.id))
-                                                    .cloned()
-                                                    .collect();
-                                                let bytes: u64 =
-                                                    items.iter().map(|i| i.size).sum();
-                                                self.confirm_modal = Some(
-                                                    ConfirmAction::DeleteAiCache(items, bytes),
                                                 );
                                             }
                                             12 => {
@@ -846,7 +748,6 @@ impl WCleanerApp {
                             self.mig_confirm_open = false;
                         }
                         self.tab = t;
-                        self.last_main_tab = t;
                         if t == ActiveTab::Tweaks && self.tweak_states.is_empty() && !self.busy {
                             self.start_check_tweaks(false);
                         }
@@ -1003,9 +904,9 @@ impl WCleanerApp {
                 let line_col = if focused {
                     pal.accent
                 } else if pal.dark {
-                    Color32::from_rgb(138, 138, 138)
+                    Color32::from_rgb(96, 102, 114)
                 } else {
-                    Color32::from_rgb(138, 138, 138)
+                    Color32::from_rgb(168, 176, 188)
                 };
                 let line_h = if focused { 2.0 } else { 1.0 };
                 ui.painter().rect_filled(

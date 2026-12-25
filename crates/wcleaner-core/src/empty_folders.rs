@@ -29,6 +29,22 @@ fn is_protected_dir(path: &Path) -> bool {
     SKIP_DIRS.contains(&lower.as_str())
 }
 
+fn is_reparse(meta: &std::fs::Metadata) -> bool {
+    if meta.file_type().is_symlink() {
+        return true;
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+        (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
+
 /// Scans `root` for empty directories (including directories that only contain
 /// other empty directories). Returns paths deepest-first so deleting in order
 /// removes nested empty chains cleanly.
@@ -38,7 +54,7 @@ pub fn scan_empty_folders(root: &Path, cancel: &AtomicBool, max_results: usize) 
     }
     let mut out = Vec::new();
     let cap = max_results.max(1);
-    visit(root, true, cancel, &mut out, cap);
+    visit(root, true, 0, cancel, &mut out, cap);
     out
 }
 
@@ -47,11 +63,13 @@ pub fn scan_empty_folders(root: &Path, cancel: &AtomicBool, max_results: usize) 
 fn visit(
     dir: &Path,
     is_root: bool,
+    depth: usize,
     cancel: &AtomicBool,
     out: &mut Vec<PathBuf>,
     cap: usize,
 ) -> bool {
-    if cancel.load(Ordering::Relaxed) || out.len() >= cap {
+    const MAX_DEPTH: usize = 64;
+    if depth > MAX_DEPTH || cancel.load(Ordering::Relaxed) || out.len() >= cap {
         return false;
     }
     let Ok(rd) = std::fs::read_dir(dir) else {
@@ -69,14 +87,15 @@ fn visit(
             has_any_non_empty = true;
             continue;
         };
-        if meta.file_type().is_symlink() {
+        if is_reparse(&meta) {
             has_any_non_empty = true;
             continue;
         }
         if meta.is_dir() {
-            if is_protected_dir(&path) {
-                has_any_non_empty = true;
-            } else if !visit(&path, false, cancel, out, cap) {
+            if is_protected_dir(&path)
+                || crate::scanner::is_system_critical_path(&path)
+                || !visit(&path, false, depth + 1, cancel, out, cap)
+            {
                 has_any_non_empty = true;
             }
         } else {
@@ -98,16 +117,24 @@ fn visit(
 pub fn remove_empty_folders(paths: &[PathBuf]) -> (usize, usize) {
     // Sort deepest-first so nested children are removed before parents.
     let mut ordered = paths.to_vec();
-    ordered.sort_by(|a, b| b.components().count().cmp(&a.components().count()));
+    ordered.sort_by_key(|a| std::cmp::Reverse(a.components().count()));
 
     let mut cleaned = 0usize;
     let mut failed = 0usize;
     for p in ordered {
-        if is_protected_dir(&p) {
+        if is_protected_dir(&p) || crate::scanner::is_system_critical_path(&p) {
             failed += 1;
             continue;
         }
-        match std::fs::remove_dir(&p) {
+        // Never remove NTFS junctions or symlinks via `remove_dir`.
+        if let Ok(meta) = std::fs::symlink_metadata(&p) {
+            if is_reparse(&meta) {
+                failed += 1;
+                continue;
+            }
+        }
+        let target = crate::extended_path(&p);
+        match std::fs::remove_dir(&target) {
             Ok(()) => cleaned += 1,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => cleaned += 1,
             Err(_) => failed += 1,

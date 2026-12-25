@@ -30,13 +30,6 @@ pub(crate) enum DupFilter {
     Numbered,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum UninstallFilter {
-    All,
-    Apps,
-    Updates,
-}
-
 /// Leftover items found after uninstalling, awaiting cleanup confirmation.
 #[derive(Debug, Clone)]
 pub(crate) struct ResidualScan {
@@ -78,10 +71,15 @@ pub(crate) enum TweakSubTab {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum FolderPickTarget {
     Duplicates,
-    AiProject,
-    DiskAnalyze,
     MigrationSource,
     MigrationTarget,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum MigrationBusyKind {
+    Precheck,
+    Execute,
+    Restore,
 }
 
 pub(crate) enum NetWorkerEvent {
@@ -110,11 +108,7 @@ pub(crate) enum ToastKind {
 #[derive(Debug, Clone)]
 pub(crate) enum ConfirmAction {
     DeleteDuplicates(Vec<PathBuf>, u64),
-    DeleteAiCache(Vec<AiCacheItem>, u64),
-    CloseLockingApps {
-        apps: Vec<LockingApp>,
-        scans: Vec<ScanResult>,
-    },
+    DeleteLargeFiles(Vec<PathBuf>, u64),
     ElevateForClean(usize),
     CleanRegistry(Vec<RegIssue>),
     Uninstall(Vec<InstalledApp>),
@@ -125,25 +119,6 @@ pub(crate) enum ConfirmAction {
 }
 
 pub(crate) enum WorkerEvent {
-    LoadedEntries {
-        detected: Vec<CleanerEntry>,
-        total_parsed: usize,
-    },
-    ScanFinished(Vec<ScanResult>),
-    CleanFinished {
-        freed_bytes: u64,
-        deleted_items: usize,
-        skipped_files: usize,
-        permission_denied_files: usize,
-        skipped_entries: Vec<(String, usize)>,
-        closed_apps: usize,
-        sys_cleaner_ran: bool,
-        /// Items moved into the same-volume quarantine (Quarantine mode).
-        quarantined_files: usize,
-        quarantined_bytes: u64,
-        /// Files refused by the system-path admission policy.
-        protected_files: usize,
-    },
     /// A quarantine batch was restored to the original paths.
     QuarantineRestored {
         restored: usize,
@@ -160,7 +135,10 @@ pub(crate) enum WorkerEvent {
         deleted_paths: Vec<PathBuf>,
         mode: DeleteMode,
     },
-    AiCacheScanned(Vec<AiCacheItem>),
+    LargeFilesDeleted {
+        summary: DeleteSummary,
+        deleted_paths: Vec<PathBuf>,
+    },
     AppsLoaded(Vec<InstalledApp>),
     /// Emitted when the launched uninstallers all exit: `apps` is the refreshed
     /// installed list (empty when the scan was triggered manually), `residuals`
@@ -187,11 +165,6 @@ pub(crate) enum WorkerEvent {
     },
     OrphansScanned(Vec<OrphanItem>),
     OrphansCleaned(OrphanCleanSummary),
-    AiCacheCleaned {
-        summary: DeleteSummary,
-        cleaned_ids: Vec<String>,
-        mode: DeleteMode,
-    },
     TweaksChecked {
         states: Vec<(String, TweakState)>,
         silent: bool,

@@ -5,32 +5,97 @@ use super::*;
 use std::path::Path;
 use wcleaner_core::migration::{PrecheckIssue, RecordStatus};
 
-fn describe_issue(issue: &PrecheckIssue) -> String {
+fn describe_issue(issue: &PrecheckIssue, en: bool) -> String {
     match issue {
-        PrecheckIssue::SourceMissing => "源目录不存在".into(),
-        PrecheckIssue::SourceNotDirectory => "源路径不是目录".into(),
-        PrecheckIssue::SourceIsReparsePoint => "源目录已是迁移后的关联目录，无需重复迁移".into(),
-        PrecheckIssue::TargetMissing => "目标根目录不存在".into(),
-        PrecheckIssue::TargetNotDirectory => "目标路径不是目录".into(),
-        PrecheckIssue::SameVolume => "源目录与目标目录位于同一磁盘分区，请跨盘迁移".into(),
-        PrecheckIssue::PathsOverlap => "源目录与目标目录存在包含/重叠关系".into(),
-        PrecheckIssue::HardLinksUnsupported => "源目录包含特殊关联文件，暂不支持安全迁移".into(),
-        PrecheckIssue::AdmissionDenied(code) => format!("系统保护限制，暂不支持迁移（{code}）"),
-        PrecheckIssue::TargetAlreadyExists => "目标位置已存在同名目录（拒绝覆盖）".into(),
-        PrecheckIssue::InsufficientSpace { needed, available } => format!(
-            "目标磁盘空间不足：需要 {}，可用 {}",
-            format_bytes(*needed),
-            format_bytes(*available)
-        ),
+        PrecheckIssue::SourceMissing => {
+            if en { "Source directory does not exist" } else { "源目录不存在" }.into()
+        }
+        PrecheckIssue::SourceNotDirectory => {
+            if en { "Source path is not a directory" } else { "源路径不是目录" }.into()
+        }
+        PrecheckIssue::SourceIsReparsePoint => {
+            if en {
+                "Source is already a migrated junction/reparse point"
+            } else {
+                "源目录已是迁移后的关联目录，无需重复迁移"
+            }
+            .into()
+        }
+        PrecheckIssue::TargetMissing => {
+            if en { "Destination root directory does not exist" } else { "目标根目录不存在" }.into()
+        }
+        PrecheckIssue::TargetNotDirectory => {
+            if en { "Destination path is not a directory" } else { "目标路径不是目录" }.into()
+        }
+        PrecheckIssue::SameVolume => {
+            if en {
+                "Source and destination are on the same drive; choose another volume"
+            } else {
+                "源目录与目标目录位于同一磁盘分区，请跨盘迁移"
+            }
+            .into()
+        }
+        PrecheckIssue::PathsOverlap => {
+            if en {
+                "Source and destination paths overlap"
+            } else {
+                "源目录与目标目录存在包含/重叠关系"
+            }
+            .into()
+        }
+        PrecheckIssue::HardLinksUnsupported => {
+            if en {
+                "Source contains NTFS hard links (not safely supported)"
+            } else {
+                "源目录包含特殊关联文件，暂不支持安全迁移"
+            }
+            .into()
+        }
+        PrecheckIssue::AdmissionDenied(code) => {
+            if en {
+                format!("Protected system path ({code})")
+            } else {
+                format!("系统保护限制，暂不支持迁移（{code}）")
+            }
+        }
+        PrecheckIssue::TargetAlreadyExists => {
+            if en {
+                "A folder with the same name already exists at destination"
+            } else {
+                "目标位置已存在同名目录（拒绝覆盖）"
+            }
+            .into()
+        }
+        PrecheckIssue::InsufficientSpace { needed, available } => {
+            if en {
+                format!(
+                    "Insufficient free space: need {}, available {}",
+                    format_bytes(*needed),
+                    format_bytes(*available)
+                )
+            } else {
+                format!(
+                    "目标磁盘空间不足：需要 {}，可用 {}",
+                    format_bytes(*needed),
+                    format_bytes(*available)
+                )
+            }
+        }
         PrecheckIssue::LockedByProcesses(procs) => {
-            format!("以下进程正在占用目录，请先退出：{}", procs.join("、"))
+            if en {
+                format!("Close running process(es) first: {}", procs.join(", "))
+            } else {
+                format!("以下进程正在占用目录，请先退出：{}", procs.join("、"))
+            }
         }
     }
 }
 
 impl WCleanerApp {
     pub(crate) fn render_migration_body(&mut self, ui: &mut egui::Ui, pal: Palette) {
+        let en = matches!(self.settings.language, Lang::EnUs);
         let card_bg = pal.bg_card;
+        let browse_lbl = if en { "Browse…" } else { "浏览…" };
 
         // Top config card — same 16px horizontal gutter & 10px rounding as every other tab
         egui::Frame::none()
@@ -48,12 +113,12 @@ impl WCleanerApp {
 
                         let row_w = ui.available_width();
                         let browse_gal = ui.painter().layout_no_wrap(
-                            "浏览…".to_string(),
+                            browse_lbl.to_string(),
                             egui::FontId::proportional(12.0),
                             pal.text_primary,
                         );
                         let browse_w = browse_gal.size().x + 18.0;
-                        let lbl_w = 56.0_f32;
+                        let lbl_w = if en { 76.0_f32 } else { 56.0_f32 };
                         let gap = 8.0_f32;
                         let input_w = (row_w - lbl_w - browse_w - gap * 2.0).max(140.0);
 
@@ -68,7 +133,7 @@ impl WCleanerApp {
                                 ui.painter().text(
                                     Pos2::new(lbl_r.left(), lbl_r.center().y),
                                     egui::Align2::LEFT_CENTER,
-                                    "源目录",
+                                    if en { "Source" } else { "源目录" },
                                     egui::FontId::proportional(12.6),
                                     pal.text_secondary,
                                 );
@@ -95,7 +160,11 @@ impl WCleanerApp {
                                             .frame(false)
                                             .desired_width(inner_rect.width())
                                             .margin(Vec2::new(0.0, 3.0))
-                                            .hint_text("例如：C:\\Users\\Name\\AppData\\Local\\..."),
+                                            .hint_text(if en {
+                                                "e.g. C:\\Users\\Name\\AppData\\Local\\..."
+                                            } else {
+                                                "例如：C:\\Users\\Name\\AppData\\Local\\..."
+                                            }),
                                     )
                                     .changed();
                                 if changed {
@@ -103,7 +172,7 @@ impl WCleanerApp {
                                 }
                                 if ui
                                     .add_enabled_ui(!self.busy, |ui| {
-                                        compact_pill_button(ui, pal, "浏览…", false)
+                                        compact_pill_button(ui, pal, browse_lbl, false)
                                     })
                                     .inner
                                     .clicked()
@@ -124,7 +193,7 @@ impl WCleanerApp {
                                 ui.painter().text(
                                     Pos2::new(lbl_r.left(), lbl_r.center().y),
                                     egui::Align2::LEFT_CENTER,
-                                    "目标位置",
+                                    if en { "Destination" } else { "目标位置" },
                                     egui::FontId::proportional(12.6),
                                     pal.text_secondary,
                                 );
@@ -151,7 +220,11 @@ impl WCleanerApp {
                                             .frame(false)
                                             .desired_width(inner_rect.width())
                                             .margin(Vec2::new(0.0, 3.0))
-                                            .hint_text("例如：D:\\Migrated"),
+                                            .hint_text(if en {
+                                                "e.g. D:\\Migrated"
+                                            } else {
+                                                "例如：D:\\Migrated"
+                                            }),
                                     )
                                     .changed();
                                 if changed {
@@ -159,7 +232,7 @@ impl WCleanerApp {
                                 }
                                 if ui
                                     .add_enabled_ui(!self.busy, |ui| {
-                                        compact_pill_button(ui, pal, "浏览…", false)
+                                        compact_pill_button(ui, pal, browse_lbl, false)
                                     })
                                     .inner
                                     .clicked()
@@ -187,17 +260,25 @@ impl WCleanerApp {
                                     ui.set_min_width(ui.available_width());
                                     ui.horizontal_wrapped(|ui| {
                                         let (lbl, col) = match decision.level {
-                                            wcleaner_core::safety::AdmissionLevel::HardDenied => {
-                                                ("禁止迁移", pal.red)
-                                            }
-                                            wcleaner_core::safety::AdmissionLevel::VendorGuidance => {
-                                                ("厂商原生", pal.orange)
-                                            }
+                                            wcleaner_core::safety::AdmissionLevel::HardDenied => (
+                                                if en { "Blocked" } else { "禁止迁移" },
+                                                pal.red,
+                                            ),
+                                            wcleaner_core::safety::AdmissionLevel::VendorGuidance => (
+                                                if en { "Native Move" } else { "厂商原生" },
+                                                pal.orange,
+                                            ),
                                             wcleaner_core::safety::AdmissionLevel::ManualConfirm => {
                                                 if decision.application_match.is_some() {
-                                                    ("规则匹配", pal.green)
+                                                    (
+                                                        if en { "Verified" } else { "规则匹配" },
+                                                        pal.green,
+                                                    )
                                                 } else {
-                                                    ("人工确认", pal.teal)
+                                                    (
+                                                        if en { "Manual Confirm" } else { "人工确认" },
+                                                        pal.teal,
+                                                    )
                                                 }
                                             }
                                         };
@@ -211,10 +292,17 @@ impl WCleanerApp {
                                     if let Some(m) = &decision.application_match {
                                         if !m.required_stopped_processes.is_empty() {
                                             ui.label(
-                                                egui::RichText::new(format!(
-                                                    "迁移前需退出：{}",
-                                                    m.required_stopped_processes.join("、")
-                                                ))
+                                                egui::RichText::new(if en {
+                                                    format!(
+                                                        "Close before migrating: {}",
+                                                        m.required_stopped_processes.join(", ")
+                                                    )
+                                                } else {
+                                                    format!(
+                                                        "迁移前需退出：{}",
+                                                        m.required_stopped_processes.join("、")
+                                                    )
+                                                })
                                                 .size(11.6)
                                                 .color(pal.orange),
                                             );
@@ -258,29 +346,46 @@ impl WCleanerApp {
                             ui.spacing_mut().item_spacing.y = 6.0;
                             ui.horizontal_wrapped(|ui| {
                                 if report.ok() {
-                                    status_badge(ui, "预检通过", pal.green);
+                                    status_badge(
+                                        ui,
+                                        if en { "Precheck Passed" } else { "预检通过" },
+                                        pal.green,
+                                    );
                                 } else {
                                     status_badge(
                                         ui,
-                                        &format!("{} 项阻断", report.issues.len()),
+                                        &if en {
+                                            format!("{} Blocker(s)", report.issues.len())
+                                        } else {
+                                            format!("{} 项阻断", report.issues.len())
+                                        },
                                         pal.red,
                                     );
                                 }
                                 ui.label(
-                                    egui::RichText::new(format!(
-                                        "源数据：{}（{} 个文件）",
-                                        format_bytes(report.source_size),
-                                        report.source_files
-                                    ))
+                                    egui::RichText::new(if en {
+                                        format!(
+                                            "Source: {} ({} files)",
+                                            format_bytes(report.source_size),
+                                            report.source_files
+                                        )
+                                    } else {
+                                        format!(
+                                            "源数据：{}（{} 个文件）",
+                                            format_bytes(report.source_size),
+                                            report.source_files
+                                        )
+                                    })
                                     .size(12.4)
                                     .color(pal.text_primary),
                                 );
                                 if let Some(free) = report.target_free {
                                     ui.label(
-                                        egui::RichText::new(format!(
-                                            "· 目标可用：{}",
-                                            format_bytes(free)
-                                        ))
+                                        egui::RichText::new(if en {
+                                            format!("· Destination free: {}", format_bytes(free))
+                                        } else {
+                                            format!("· 目标可用：{}", format_bytes(free))
+                                        })
                                         .size(12.4)
                                         .color(pal.text_secondary),
                                     );
@@ -288,7 +393,7 @@ impl WCleanerApp {
                             });
                             for issue in &report.issues {
                                 ui.label(
-                                    egui::RichText::new(format!("• {}", describe_issue(issue)))
+                                    egui::RichText::new(format!("• {}", describe_issue(issue, en)))
                                         .size(12.0)
                                         .color(pal.red),
                                 );
@@ -309,10 +414,11 @@ impl WCleanerApp {
                         egui::Layout::left_to_right(egui::Align::Center),
                         |ui| {
                             ui.label(
-                                egui::RichText::new(format!(
-                                    "迁移记录（{}）",
-                                    self.migration_records.len()
-                                ))
+                                egui::RichText::new(if en {
+                                    format!("Migration Records ({})", self.migration_records.len())
+                                } else {
+                                    format!("迁移记录（{}）", self.migration_records.len())
+                                })
                                 .size(13.0)
                                 .strong()
                                 .color(pal.text_primary),
@@ -320,7 +426,14 @@ impl WCleanerApp {
                             ui.with_layout(
                                 egui::Layout::right_to_left(egui::Align::Center),
                                 |ui| {
-                                    if compact_pill_button(ui, pal, "刷新", false).clicked() {
+                                    if compact_pill_button(
+                                        ui,
+                                        pal,
+                                        if en { "Refresh" } else { "刷新" },
+                                        false,
+                                    )
+                                    .clicked()
+                                    {
                                         self.migration_records =
                                             wcleaner_core::migration::list_records();
                                     }
@@ -338,7 +451,11 @@ impl WCleanerApp {
                         render_empty_state(
                             ui,
                             pal,
-                            "暂无迁移记录。完成迁移后可在此一键还原回原路径。",
+                            if en {
+                                "No migration records yet. Completed migrations can be restored back here with one click."
+                            } else {
+                                "暂无迁移记录。完成迁移后可在此一键还原回原路径。"
+                            },
                         );
                     } else {
                         for rec in &self.migration_records {
@@ -354,9 +471,15 @@ impl WCleanerApp {
                                 Stroke::new(1.0_f32, pal.border_light),
                             );
                             let (st_lbl, st_col) = match rec.status {
-                                RecordStatus::Active => ("生效中", pal.green),
-                                RecordStatus::Restored => ("已还原", pal.text_secondary),
-                                RecordStatus::Invalid => ("需核查", pal.orange),
+                                RecordStatus::Active => {
+                                    (if en { "Active" } else { "生效中" }, pal.green)
+                                }
+                                RecordStatus::Restored => {
+                                    (if en { "Restored" } else { "已还原" }, pal.text_secondary)
+                                }
+                                RecordStatus::Invalid => {
+                                    (if en { "Verify" } else { "需核查" }, pal.orange)
+                                }
                             };
                             let b_rect = Rect::from_min_max(
                                 Pos2::new(rect.left() + 14.0, rect.top()),
@@ -403,8 +526,13 @@ impl WCleanerApp {
                                         .max_rect(rr)
                                         .layout(egui::Layout::right_to_left(egui::Align::Center)),
                                 );
-                                if compact_pill_button(&mut rui, pal, "还原原目录…", false)
-                                    .clicked()
+                                if compact_pill_button(
+                                    &mut rui,
+                                    pal,
+                                    if en { "Restore…" } else { "还原原目录…" },
+                                    false,
+                                )
+                                .clicked()
                                 {
                                     self.migration_restore_id = Some(rec.id.clone());
                                 }
@@ -420,35 +548,66 @@ impl WCleanerApp {
                 ui.ctx(),
                 pal,
                 "mig_confirm_dialog",
-                "确认执行目录迁移",
+                if en { "Confirm Folder Migration" } else { "确认执行目录迁移" },
                 460.0,
                 |ui| {
-                    ui.label(
-                        egui::RichText::new(format!("源目录：{}", self.mig_source_input.trim()))
+                    ui.add(
+                        egui::Label::new(
+                            egui::RichText::new(if en {
+                                format!("Source: {}", self.mig_source_input.trim())
+                            } else {
+                                format!("源目录：{}", self.mig_source_input.trim())
+                            })
                             .size(12.6)
                             .color(pal.text_primary),
+                        )
+                        .wrap(),
                     );
-                    ui.label(
-                        egui::RichText::new(format!("目标位置：{}", self.mig_target_input.trim()))
+                    ui.add(
+                        egui::Label::new(
+                            egui::RichText::new(if en {
+                                format!("Destination: {}", self.mig_target_input.trim())
+                            } else {
+                                format!("目标位置：{}", self.mig_target_input.trim())
+                            })
                             .size(12.6)
                             .color(pal.text_primary),
+                        )
+                        .wrap(),
                     );
                     ui.add_space(6.0);
                     ui.add(
                         egui::Label::new(
-                            egui::RichText::new(
-                                "流程：复制并校验数据 → 保留备份 → 关联原路径 → 确认可用。任一步失败将自动恢复。",
-                            )
+                            egui::RichText::new(if en {
+                                "Steps: Copy & verify data → Keep backup → Create junction at original path → Verify access. Automatically rolls back on failure."
+                            } else {
+                                "流程：复制并校验数据 → 保留备份 → 关联原路径 → 确认可用。任一步失败将自动恢复。"
+                            })
                             .size(12.0)
                             .color(pal.text_secondary),
                         )
                         .wrap(),
                     );
                     theme::dialog_footer(ui, pal, |ui| {
-                        if primary_cta_button(ui, pal, None, "确认迁移", true).clicked() {
+                        if primary_cta_button(
+                            ui,
+                            pal,
+                            None,
+                            if en { "Confirm Migrate" } else { "确认迁移" },
+                            true,
+                        )
+                        .clicked()
+                        {
                             self.start_execute_migration();
                         }
-                        if compact_pill_button(ui, pal, "取消", false).clicked() {
+                        if compact_pill_button(
+                            ui,
+                            pal,
+                            if en { "Cancel" } else { "取消" },
+                            false,
+                        )
+                        .clicked()
+                        {
                             self.mig_confirm_open = false;
                         }
                     });
@@ -465,24 +624,41 @@ impl WCleanerApp {
                 ui.ctx(),
                 pal,
                 "mig_restore_dialog",
-                "确认还原迁移目录",
+                if en { "Confirm Restore Migration" } else { "确认还原迁移目录" },
                 440.0,
                 |ui| {
                     ui.add(
                         egui::Label::new(
-                            egui::RichText::new(
-                                "将解除原路径关联，并将目标位置数据复制回原路径。失败时会保留目标副本。",
-                            )
+                            egui::RichText::new(if en {
+                                "This removes the junction at the original path and copies data back from the destination. The destination copy is kept if any step fails."
+                            } else {
+                                "将解除原路径关联，并将目标位置数据复制回原路径。失败时会保留目标副本。"
+                            })
                             .size(12.6)
                             .color(pal.text_secondary),
                         )
                         .wrap(),
                     );
                     theme::dialog_footer(ui, pal, |ui| {
-                        if primary_cta_button(ui, pal, None, "确认还原", true).clicked() {
+                        if primary_cta_button(
+                            ui,
+                            pal,
+                            None,
+                            if en { "Confirm Restore" } else { "确认还原" },
+                            true,
+                        )
+                        .clicked()
+                        {
                             self.start_restore_migration(id.clone());
                         }
-                        if compact_pill_button(ui, pal, "取消", false).clicked() {
+                        if compact_pill_button(
+                            ui,
+                            pal,
+                            if en { "Cancel" } else { "取消" },
+                            false,
+                        )
+                        .clicked()
+                        {
                             self.migration_restore_id = None;
                         }
                     });

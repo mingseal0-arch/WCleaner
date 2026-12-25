@@ -289,17 +289,17 @@ impl WCleanerApp {
                                 .show(ui, |ui| {
                                     ui.set_min_width(ui.available_width());
                                     ui.spacing_mut().item_spacing.y = 4.0;
-                                    let newest_ts = g
+                                    let newest_idx = g
                                         .files
                                         .iter()
-                                        .map(|f| f.modified_secs)
-                                        .max()
-                                        .unwrap_or(0);
+                                        .enumerate()
+                                        .filter(|(_, f)| f.modified_secs > 0)
+                                        .max_by_key(|(_, f)| f.modified_secs)
+                                        .map(|(idx, _)| idx);
                                     let en_row = matches!(lang, Lang::EnUs);
                                     for (fi, item) in g.files.iter().enumerate() {
                                         let mut checked = self.dup_selected.contains(&item.path);
-                                        let is_newest =
-                                            newest_ts > 0 && item.modified_secs == newest_ts && fi == 0;
+                                        let is_newest = newest_idx == Some(fi);
                                         let row_w = ui.available_width();
                                         let (row_rect, _) = ui.allocate_exact_size(
                                             Vec2::new(row_w, 32.0),

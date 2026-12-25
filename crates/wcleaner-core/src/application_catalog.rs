@@ -124,12 +124,6 @@ fn normalize(p: &Path) -> Result<PathBuf, String> {
     }
     Ok(o)
 }
-fn rel(p: &Path) -> String {
-    p.to_string_lossy()
-        .replace('/', "\\")
-        .trim_matches('\\')
-        .to_lowercase()
-}
 fn rel_within(path: &str, base: &str) -> bool {
     let path = path.replace('/', "\\").to_lowercase();
     let base = base.replace('/', "\\").to_lowercase();
@@ -139,7 +133,39 @@ fn rel_within(path: &str, base: &str) -> bool {
             .is_some_and(|s| s.starts_with('\\'))
 }
 fn within(p: &Path, r: &Path) -> bool {
-    p == r || p.strip_prefix(r).is_ok()
+    let ps = p
+        .to_string_lossy()
+        .replace('/', "\\")
+        .trim_end_matches('\\')
+        .to_ascii_lowercase();
+    let rs = r
+        .to_string_lossy()
+        .replace('/', "\\")
+        .trim_end_matches('\\')
+        .to_ascii_lowercase();
+    ps == rs
+        || ps
+            .strip_prefix(&rs)
+            .is_some_and(|rest| rest.starts_with('\\'))
+}
+
+fn strip_prefix_ci(p: &Path, r: &Path) -> Option<String> {
+    let ps = p
+        .to_string_lossy()
+        .replace('/', "\\")
+        .trim_end_matches('\\')
+        .to_ascii_lowercase();
+    let rs = r
+        .to_string_lossy()
+        .replace('/', "\\")
+        .trim_end_matches('\\')
+        .to_ascii_lowercase();
+    let rest = ps.strip_prefix(&rs)?;
+    if rest.is_empty() {
+        Some(String::new())
+    } else {
+        rest.strip_prefix('\\').map(str::to_string)
+    }
 }
 fn component_marker(path: &Path, marker: &str) -> bool {
     let p: Vec<_> = path
@@ -231,13 +257,12 @@ pub fn match_path(
             .filter(|(x, _)| x.application_id == r.application_id)
         {
             let root = normalize(&e.install_root)?;
-            if target == root {
-                continue;
-            }
-            let Ok(relative) = target.strip_prefix(&root) else {
+            let Some(relative) = strip_prefix_ci(&target, &root) else {
                 continue;
             };
-            let relative = rel(relative);
+            if relative.is_empty() {
+                continue;
+            }
             if r.relative_forbidden_subpaths
                 .iter()
                 .any(|f| rel_within(&relative, &f.to_lowercase()))

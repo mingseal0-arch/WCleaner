@@ -265,10 +265,8 @@ fn main() -> Result<()> {
         Commands::MigrationAdmission { path } => {
             let decision = wcleaner_core::safety::evaluate_path(&path);
             println!(
-                "{} {} [{}]",
-                format!("{:?}", decision.level),
-                decision.reason_code,
-                decision.summary
+                "{:?} {} [{}]",
+                decision.level, decision.reason_code, decision.summary
             );
             println!(
                 "allowed_for_new_migration={} policy={}",
@@ -557,7 +555,7 @@ fn main() -> Result<()> {
                     None => true,
                 }
             });
-            apps.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+            apps.sort_by_key(|a| a.name.to_lowercase());
 
             if json {
                 println!("{}", serde_json::to_string_pretty(&apps)?);
@@ -677,14 +675,27 @@ fn main() -> Result<()> {
                 println!("Uninstaller launched; waiting for it to exit…");
             }
             let status = child.wait();
-            match &status {
-                Ok(st) if st.success() => {}
-                _ => {
-                    if lang == Lang::ZhCn {
-                        println!("卸载程序未正常结束（可能被取消）。仍会扫描残留文件。");
-                    } else {
-                        println!("Uninstaller did not exit cleanly (possibly cancelled). Residual scan will still run.");
-                    }
+            let still_installed = list_installed_apps().iter().any(|a| a.id == app.id);
+            let exited_ok = matches!(&status, Ok(st) if st.success());
+            if still_installed {
+                if lang == Lang::ZhCn {
+                    println!(
+                        "{}仍在已安装列表中（卸载可能被取消或未完成），已跳过残留清理以保护现有程序。",
+                        app.name
+                    );
+                } else {
+                    println!(
+                        "{} is still registered as installed (uninstall may have been cancelled); skipping residual cleanup to keep the app intact.",
+                        app.name
+                    );
+                }
+                return Ok(());
+            }
+            if !exited_ok {
+                if lang == Lang::ZhCn {
+                    println!("卸载程序返回非零退出码，但程序已从已安装列表移除，继续扫描残留…");
+                } else {
+                    println!("Uninstaller exited non-zero, but app is no longer installed; scanning leftovers…");
                 }
             }
 

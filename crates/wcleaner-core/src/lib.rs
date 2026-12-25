@@ -72,14 +72,6 @@ pub fn custom_rules_dir() -> PathBuf {
     app_data_dir().join("Custom")
 }
 
-/// Checks whether a given path is located in portable mode (next to exe).
-pub fn is_portable_mode() -> bool {
-    std::env::current_exe()
-        .ok()
-        .and_then(|p| p.parent().map(|d| d.join("settings.json").exists()))
-        .unwrap_or(false)
-}
-
 /// Ensures a directory exists on disk.
 pub fn ensure_dir(path: &Path) -> std::io::Result<()> {
     if !path.exists() {

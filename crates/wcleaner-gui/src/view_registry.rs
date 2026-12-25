@@ -107,7 +107,7 @@ impl WCleanerApp {
                     } else {
                         s.reg_empty_hint
                     };
-                    render_empty_state(ui, pal, &msg);
+                    render_empty_state(ui, pal, msg);
                     return;
                 }
 

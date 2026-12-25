@@ -16,16 +16,9 @@ impl WCleanerApp {
         if roots.is_empty() {
             return;
         }
-        self.busy = true;
-        self.toast = None;
-        self.progress_done.store(0, Ordering::Relaxed);
-        self.progress_total.store(0, Ordering::Relaxed);
-        self.progress_complete_tab = None;
-        self.progress_complete_hint = None;
+        self.begin_busy_task(0);
         self.large_results.clear();
         self.large_selected.clear();
-        self.cancel_flag.store(true, Ordering::Relaxed);
-        self.cancel_flag = Arc::new(AtomicBool::new(false));
         let cancel = self.cancel_flag.clone();
         let min_bytes = self.large_min_mb.saturating_mul(1024 * 1024);
         let (tx, rx) = mpsc::channel();
@@ -222,6 +215,10 @@ impl WCleanerApp {
                             egui::FontId::proportional(11.2),
                             pal.text_muted,
                         );
+                        if resp.hovered() {
+                            resp.clone().on_hover_text(&path_str);
+                        }
+                        let mut open_clicked = false;
                         let mut right_ui = ui.new_child(
                             egui::UiBuilder::new()
                                 .max_rect(right_rect)
@@ -235,6 +232,7 @@ impl WCleanerApp {
                         )
                         .clicked()
                         {
+                            open_clicked = true;
                             open_file_in_explorer(&path_str);
                         }
                         right_ui.add_space(8.0);
@@ -245,7 +243,7 @@ impl WCleanerApp {
                                 .color(pal.green),
                         );
 
-                        if resp.clicked() {
+                        if !open_clicked && resp.clicked() {
                             if checked {
                                 self.large_selected.remove(&item.path);
                             } else {
@@ -274,25 +272,13 @@ impl WCleanerApp {
         });
 
         if let Some(paths) = to_recycle {
-            let summary =
-                wcleaner_core::duplicates::delete_paths(&paths, DeleteMode::RecycleBin);
-            let ok = summary.deleted_count;
-            let fail = summary.failed_count;
-            for p in &paths {
-                if !p.exists() {
-                    self.large_selected.remove(p);
-                }
-            }
-            let removed: HashSet<PathBuf> = paths.into_iter().filter(|p| !p.exists()).collect();
-            self.large_results.retain(|i| !removed.contains(&i.path));
-            self.toast = Some((
-                format!("已移至回收站 {ok} 项，失败 {fail} 项"),
-                if fail > 0 {
-                    ToastKind::Warning
-                } else {
-                    ToastKind::Success
-                },
-            ));
+            let bytes: u64 = self
+                .large_results
+                .iter()
+                .filter(|i| self.large_selected.contains(&i.path))
+                .map(|i| i.size)
+                .sum();
+            self.confirm_modal = Some(ConfirmAction::DeleteLargeFiles(paths, bytes));
         }
     }
 }

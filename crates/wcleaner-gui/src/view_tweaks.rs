@@ -178,51 +178,6 @@ impl WCleanerApp {
     fn render_network_repair_modal(&mut self, ctx: &egui::Context, pal: Palette) {
         use wcleaner_core::tweaks::NetworkCheckStatus;
 
-        if let Some(rx) = &self.net_rx {
-            match rx.try_recv() {
-                Ok(NetWorkerEvent::Diagnosed(checks)) => {
-                    self.net_disable_proxy = checks
-                        .iter()
-                        .any(|c| c.id == "proxy" && c.status != NetworkCheckStatus::Ok);
-                    self.net_checks = checks;
-                    self.net_busy = false;
-                    self.net_rx = None;
-                }
-                Ok(NetWorkerEvent::Repaired { summary, checks }) => {
-                    self.net_checks = checks;
-                    self.net_busy = false;
-                    self.net_rx = None;
-                    let ok_cnt = summary.succeeded.len();
-                    let fail_cnt = summary.failed.len();
-                    let mut text = if fail_cnt == 0 {
-                        format!("已完成 {ok_cnt} 项修复并重新检测")
-                    } else {
-                        format!(
-                            "已执行 {ok_cnt} 项，{} 项失败（{}）",
-                            fail_cnt,
-                            summary.failed.join("；")
-                        )
-                    };
-                    if summary.needs_reboot {
-                        text.push_str(" · 请重启电脑使 Winsock 重置生效");
-                    }
-                    self.net_repair_msg = Some((
-                        text,
-                        if fail_cnt == 0 {
-                            ToastKind::Success
-                        } else {
-                            ToastKind::Warning
-                        },
-                    ));
-                }
-                Err(mpsc::TryRecvError::Disconnected) => {
-                    self.net_busy = false;
-                    self.net_rx = None;
-                }
-                Err(mpsc::TryRecvError::Empty) => {}
-            }
-        }
-
         if !self.net_modal_open {
             return;
         }
@@ -265,41 +220,49 @@ impl WCleanerApp {
                         ui.spacing_mut().item_spacing.y = 6.0;
                         for item in &self.net_checks {
                             let (badge_lbl, badge_col) = match item.status {
-                                NetworkCheckStatus::Ok => ("正常", pal.green),
-                                NetworkCheckStatus::Warning => ("警告", pal.orange),
-                                NetworkCheckStatus::Failed => ("故障", pal.red),
+                                NetworkCheckStatus::Ok => {
+                                    (if en { "OK" } else { "正常" }, pal.green)
+                                }
+                                NetworkCheckStatus::Warning => {
+                                    (if en { "Warn" } else { "警告" }, pal.orange)
+                                }
+                                NetworkCheckStatus::Failed => {
+                                    (if en { "Fail" } else { "故障" }, pal.red)
+                                }
                             };
-                            ui.allocate_ui_with_layout(
-                                Vec2::new(ui.available_width(), 22.0),
-                                egui::Layout::left_to_right(egui::Align::Center),
-                                |ui| {
-                                    ui.spacing_mut().item_spacing.x = 8.0;
-                                    status_badge(ui, badge_lbl, badge_col);
-                                    ui.label(
-                                        egui::RichText::new(item.title)
-                                            .size(12.6)
-                                            .strong()
-                                            .color(pal.text_primary),
-                                    );
-                                    ui.label(
+                            ui.horizontal_wrapped(|ui| {
+                                ui.spacing_mut().item_spacing.x = 8.0;
+                                status_badge(ui, badge_lbl, badge_col);
+                                ui.label(
+                                    egui::RichText::new(item.title)
+                                        .size(12.6)
+                                        .strong()
+                                        .color(pal.text_primary),
+                                );
+                                ui.add(
+                                    egui::Label::new(
                                         egui::RichText::new(&item.detail)
                                             .size(11.8)
                                             .color(pal.text_secondary),
-                                    );
-                                },
-                            );
+                                    )
+                                    .wrap(),
+                                );
+                            });
                             if !item.suggestion.is_empty() {
-                                ui.label(
-                                    egui::RichText::new(format!("    {}", item.suggestion))
-                                        .size(11.2)
-                                        .color(pal.text_muted),
+                                ui.add(
+                                    egui::Label::new(
+                                        egui::RichText::new(format!("    {}", item.suggestion))
+                                            .size(11.2)
+                                            .color(pal.text_muted),
+                                    )
+                                    .wrap(),
                                 );
                             }
                         }
                     });
             }
 
-            // Repair options
+            // Repair options (using unified Fluent 2 vector checkboxes)
             egui::Frame::none()
                 .fill(pal.bg_card)
                 .stroke(Stroke::new(1.0_f32, pal.border_light))
@@ -307,28 +270,61 @@ impl WCleanerApp {
                 .inner_margin(Margin::symmetric(12.0, 8.0))
                 .show(ui, |ui| {
                     ui.set_min_width(ui.available_width());
-                    ui.spacing_mut().item_spacing.y = 4.0;
+                    ui.spacing_mut().item_spacing.y = 6.0;
                     ui.label(
-                        egui::RichText::new("修复选项（均安全可控，默认仅执行无风险项）")
-                            .size(12.0)
-                            .strong()
-                            .color(pal.text_primary),
+                        egui::RichText::new(if en {
+                            "Repair Options (safe & reversible; only low-risk items enabled by default)"
+                        } else {
+                            "修复选项（均安全可控，默认仅执行无风险项）"
+                        })
+                        .size(12.0)
+                        .strong()
+                        .color(pal.text_primary),
                     );
                     let mut always_dns = true;
-                    ui.add_enabled(
-                        false,
-                        egui::Checkbox::new(&mut always_dns, "刷新 DNS 缓存（推荐，无需管理员权限）"),
-                    );
+                    ui.add_enabled_ui(false, |ui| {
+                        vector_checkbox_row(
+                            ui,
+                            pal,
+                            &mut always_dns,
+                            if en {
+                                "Flush DNS cache (recommended, no admin needed)"
+                            } else {
+                                "刷新 DNS 缓存（推荐，无需管理员权限）"
+                            },
+                        );
+                    });
                     if proxy_abnormal {
-                        ui.checkbox(&mut self.net_disable_proxy, "关闭异常系统代理（恢复直连）");
+                        vector_checkbox_row(
+                            ui,
+                            pal,
+                            &mut self.net_disable_proxy,
+                            if en {
+                                "Disable unreachable system proxy (restore direct connection)"
+                            } else {
+                                "关闭异常系统代理（恢复直连）"
+                            },
+                        );
                     }
-                    ui.checkbox(
+                    vector_checkbox_row(
+                        ui,
+                        pal,
                         &mut self.net_refresh_arp,
-                        "重新注册 DNS 与清理 ARP 缓存（需管理员权限）",
+                        if en {
+                            "Re-register DNS & clear ARP cache (admin required)"
+                        } else {
+                            "重新注册 DNS 与清理 ARP 缓存（需管理员权限）"
+                        },
                     );
-                    ui.checkbox(
+                    vector_checkbox_row(
+                        ui,
+                        pal,
                         &mut self.net_reset_winsock,
-                        "重置 Winsock 网络协议栈（需管理员权限，重启后生效）",
+                        if en {
+                            "Reset Winsock catalog (admin required, reboot needed)"
+                        } else {
+                            "重置 Winsock 网络协议栈（需管理员权限，重启后生效）"
+                        },
                     );
                 });
 
@@ -338,7 +334,10 @@ impl WCleanerApp {
                     ToastKind::Warning => pal.orange,
                     ToastKind::Info => pal.accent,
                 };
-                ui.label(egui::RichText::new(msg).size(12.0).color(col).strong());
+                ui.add(
+                    egui::Label::new(egui::RichText::new(msg).size(12.0).color(col).strong())
+                        .wrap(),
+                );
             }
 
             theme::dialog_footer(ui, pal, |ui| {
@@ -347,7 +346,7 @@ impl WCleanerApp {
                     pal,
                     None,
                     if self.net_busy {
-                        "处理中…"
+                        if en { "Working…" } else { "处理中…" }
                     } else if en {
                         "Repair Now"
                     } else {
@@ -421,12 +420,7 @@ impl WCleanerApp {
                                 (TweakFilter::Open, s.tweaks_open),
                                 (TweakFilter::Applied, s.tweaks_applied),
                             ];
-                            for (val, lbl) in opts {
-                                let active = self.tweak_filter == val;
-                                if compact_pill_button(ui, pal, lbl, active).clicked() {
-                                    self.tweak_filter = val;
-                                }
-                            }
+                            segmented_pills_inline(ui, pal, &mut self.tweak_filter, &opts);
                             ui.add_space(10.0);
                             if compact_pill_button(
                                 ui,
@@ -436,9 +430,19 @@ impl WCleanerApp {
                             )
                             .clicked()
                             {
-                                let msg = TweakDatabase::flush_dns_cache()
-                                    .unwrap_or_else(|e| format!("操作失败：{e}"));
-                                self.toast = Some((msg, ToastKind::Success));
+                                match TweakDatabase::flush_dns_cache() {
+                                    Ok(msg) => self.toast = Some((msg, ToastKind::Success)),
+                                    Err(e) => {
+                                        self.toast = Some((
+                                            if en {
+                                                format!("Operation failed: {e}")
+                                            } else {
+                                                format!("操作失败：{e}")
+                                            },
+                                            ToastKind::Warning,
+                                        ));
+                                    }
+                                }
                             }
                             let trim_lbl = match (en, self.ssd_trim_enabled) {
                                 (true, Some(true)) => "SSD TRIM: On",
@@ -469,8 +473,13 @@ impl WCleanerApp {
                                     }
                                 } else {
                                     self.ssd_trim_enabled = TweakDatabase::query_ssd_trim_state();
-                                    let msg = TweakDatabase::query_ssd_trim()
-                                        .unwrap_or_else(|e| format!("查询失败：{e}"));
+                                    let msg = TweakDatabase::query_ssd_trim().unwrap_or_else(|e| {
+                                        if en {
+                                            format!("Query failed: {e}")
+                                        } else {
+                                            format!("查询失败：{e}")
+                                        }
+                                    });
                                     self.toast = Some((msg, ToastKind::Info));
                                 }
                             }
@@ -503,7 +512,11 @@ impl WCleanerApp {
                                     }
                                     Err(e) => {
                                         self.toast = Some((
-                                            format!("切换失败：{e}"),
+                                            if en {
+                                                format!("Switch failed: {e}")
+                                            } else {
+                                                format!("切换失败：{e}")
+                                            },
                                             ToastKind::Warning,
                                         ));
                                     }
@@ -786,17 +799,29 @@ impl WCleanerApp {
                 Ok(()) => {
                     self.startup_entries = wcleaner_core::tweaks::list_startup_entries();
                     self.toast = Some((
-                        format!(
-                            "已{}启动项：{}",
-                            if !item.enabled { "启用" } else { "禁用" },
-                            item.name
-                        ),
+                        if en {
+                            format!(
+                                "{} startup item: {}",
+                                if !item.enabled { "Enabled" } else { "Disabled" },
+                                item.name
+                            )
+                        } else {
+                            format!(
+                                "已{}启动项：{}",
+                                if !item.enabled { "启用" } else { "禁用" },
+                                item.name
+                            )
+                        },
                         ToastKind::Success,
                     ));
                 }
                 Err(e) => {
                     self.toast = Some((
-                        format!("操作失败（HKLM 项需管理员权限）：{e}"),
+                        if en {
+                            format!("Failed (HKLM requires Administrator): {e}")
+                        } else {
+                            format!("操作失败（HKLM 项需管理员权限）：{e}")
+                        },
                         ToastKind::Warning,
                     ));
                 }
@@ -967,17 +992,29 @@ impl WCleanerApp {
                 Ok(()) => {
                     self.context_menu_entries = wcleaner_core::tweaks::list_context_menu_entries();
                     self.toast = Some((
-                        format!(
-                            "已{}右键菜单项：{}",
-                            if !item.enabled { "启用" } else { "禁用" },
-                            item.name
-                        ),
+                        if en {
+                            format!(
+                                "{} context menu item: {}",
+                                if !item.enabled { "Enabled" } else { "Disabled" },
+                                item.name
+                            )
+                        } else {
+                            format!(
+                                "已{}右键菜单项：{}",
+                                if !item.enabled { "启用" } else { "禁用" },
+                                item.name
+                            )
+                        },
                         ToastKind::Success,
                     ));
                 }
                 Err(e) => {
                     self.toast = Some((
-                        format!("操作失败（LM 系统级项需管理员权限）：{e}"),
+                        if en {
+                            format!("Failed (HKLM requires Administrator): {e}")
+                        } else {
+                            format!("操作失败（LM 系统级项需管理员权限）：{e}")
+                        },
                         ToastKind::Warning,
                     ));
                 }

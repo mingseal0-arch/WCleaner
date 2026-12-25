@@ -185,29 +185,24 @@ pub(crate) fn render_flat_row(
     resp
 }
 
-pub(crate) fn draw_hairline(ui: &mut egui::Ui, pal: Palette) {
-    let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 1.0), Sense::hover());
-    ui.painter().line_segment(
-        [rect.left_center(), rect.right_center()],
-        Stroke::new(1.0_f32, pal.border_light),
-    );
-}
-
-/// Centered empty-state hint cleanly floating inside the parent card (no nested box).
+/// Centered empty-state hint filling the parent card's full remaining height.
+/// Uses `allocate_exact_size` so the card never collapses vertically around the label.
 pub(crate) fn render_empty_state(ui: &mut egui::Ui, pal: Palette, text: &str) {
-    let min_h = ui.available_height().max(120.0);
+    let min_h = ui.available_height().max(180.0);
     let w = ui.available_width();
-    ui.allocate_ui_with_layout(
-        Vec2::new(w, min_h),
-        egui::Layout::top_down(egui::Align::Center),
-        |ui| {
-            ui.add_space((min_h * 0.42 - 10.0).max(20.0));
-            ui.add(
-                egui::Label::new(egui::RichText::new(text).color(pal.text_muted).size(13.0))
-                    .wrap(),
-            );
-        },
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(w, min_h), Sense::hover());
+    let wrap_w = (w - 48.0).max(160.0);
+    let galley = ui.painter().layout(
+        text.to_string(),
+        egui::FontId::proportional(13.0),
+        pal.text_muted,
+        wrap_w,
     );
+    let pos = Pos2::new(
+        rect.center().x - galley.size().x * 0.5,
+        rect.center().y - galley.size().y * 0.5,
+    );
+    ui.painter().galley(pos, galley, pal.text_muted);
 }
 
 /// Opens a native folder picker dialog via `rfd` (called from an isolated worker thread
@@ -233,37 +228,6 @@ pub(crate) fn open_folder_in_explorer(dir: &std::path::Path) {
     #[cfg(not(windows))]
     {
         let _ = dir;
-    }
-}
-
-/// Runs Windows native Disk Cleanup (`cleanmgr.exe /d C:`) and monitors its process
-/// until it completes, is closed by the user, or cancelled from WCleaner.
-pub(crate) fn run_and_monitor_windows_disk_cleanup(cancel: &AtomicBool) -> bool {
-    #[cfg(windows)]
-    {
-        if let Ok(mut child) = std::process::Command::new("cleanmgr.exe")
-            .args(["/d", "C:"])
-            .spawn()
-        {
-            loop {
-                if cancel.load(Ordering::Relaxed) {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    return false;
-                }
-                match child.try_wait() {
-                    Ok(Some(_status)) => return true,
-                    Ok(None) => std::thread::sleep(std::time::Duration::from_millis(180)),
-                    Err(_) => return false,
-                }
-            }
-        }
-        false
-    }
-    #[cfg(not(windows))]
-    {
-        let _ = cancel;
-        false
     }
 }
 

@@ -26,14 +26,17 @@ const POLICY_VERSION: &str = "wcleaner-path-admission-1";
 /// Classify a candidate path for display and a conservative preflight gate.
 /// Unknown third-party folders require confirmation; system roots are hard denied.
 pub fn evaluate_path(path: &Path) -> AdmissionDecision {
-    let normalized = path.components().collect::<Vec<_>>();
-    let parts: Vec<String> = normalized
-        .iter()
-        .filter_map(|c| match c {
-            Component::Normal(s) => Some(s.to_string_lossy().to_ascii_lowercase()),
-            _ => None,
-        })
-        .collect();
+    // Resolve `..` logically so paths like `C:\Users\..\Windows` cannot bypass HardDenied.
+    let mut parts: Vec<String> = Vec::new();
+    for c in path.components() {
+        match c {
+            Component::Normal(s) => parts.push(s.to_string_lossy().to_ascii_lowercase()),
+            Component::ParentDir => {
+                parts.pop();
+            }
+            Component::CurDir | Component::Prefix(_) | Component::RootDir => {}
+        }
+    }
     let first = parts.first().map(String::as_str).unwrap_or("");
     let denied = parts.is_empty()
         || matches!(
@@ -43,14 +46,12 @@ pub fn evaluate_path(path: &Path) -> AdmissionDecision {
                 | "system volume information"
                 | "program files"
                 | "program files (x86)"
+                | "programdata"
                 | "recovery"
                 | "boot"
                 | "efi"
         )
-        || (first == "windows"
-            && parts
-                .get(1)
-                .is_some_and(|p| matches!(p.as_str(), "system32" | "syswow64")));
+        || (first == "users" && parts.len() <= 2);
     if denied {
         return AdmissionDecision {
             level: AdmissionLevel::HardDenied,
@@ -157,6 +158,19 @@ mod tests {
         assert_eq!(
             evaluate_path(Path::new("D:\\Data\\Photos")).level,
             AdmissionLevel::ManualConfirm
+        );
+        // `..` traversal must not bypass HardDenied
+        assert_eq!(
+            evaluate_path(Path::new(r"C:\Users\A\..\..\Windows\System32")).level,
+            AdmissionLevel::HardDenied
+        );
+        assert_eq!(
+            evaluate_path(Path::new(r"C:\ProgramData")).level,
+            AdmissionLevel::HardDenied
+        );
+        assert_eq!(
+            evaluate_path(Path::new(r"C:\Users\Alice")).level,
+            AdmissionLevel::HardDenied
         );
     }
 }

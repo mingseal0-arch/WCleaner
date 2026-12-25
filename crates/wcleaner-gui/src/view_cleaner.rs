@@ -423,7 +423,8 @@ impl WCleanerApp {
                             .map(|i| i.id.clone())
                             .collect();
 
-                        let groups: Vec<(&str, Color32, &str, &str, bool, Vec<String>)> = vec![
+                        type CategoryGroup<'a> = (&'a str, Color32, &'a str, &'a str, bool, Vec<String>);
+                        let groups: Vec<CategoryGroup<'_>> = vec![
                             (
                                 if en { "WIN" } else { "系统" },
                                 pal.accent,

@@ -527,7 +527,25 @@ pub fn launch_uninstaller(app: &InstalledApp) -> Result<std::process::Child, Str
     };
 
     let mut command = std::process::Command::new(&program);
-    command.args(&cmd.args);
+    #[cfg(windows)]
+    {
+        // Batch wrappers (`cmd.exe /C <raw>`) must use `raw_arg` because
+        // Rust's `Command::args` escapes inner quotes as `\"`, which cmd.exe
+        // does not unescape.
+        let is_cmd_c = cmd.program.eq_ignore_ascii_case("cmd.exe")
+            && cmd.args.len() == 2
+            && cmd.args[0].eq_ignore_ascii_case("/C");
+        if is_cmd_c {
+            use std::os::windows::process::CommandExt;
+            command.arg("/C").raw_arg(&cmd.args[1]);
+        } else {
+            command.args(&cmd.args);
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        command.args(&cmd.args);
+    }
 
     // Prefer a sensible working directory: the registered install location,
     // else the uninstaller's own folder (helps uninstallers using relative paths).
@@ -651,6 +669,112 @@ pub struct ResidualCleanSummary {
     pub needs_elevation: bool,
 }
 
+/// Returns true if `path` is a drive root, contains `..` traversal, is a reparse point,
+/// or points directly to a protected system / user-profile / container directory that
+/// must never be recursively wiped as an app residual.
+fn is_unsafe_residual_dir(path: &Path) -> bool {
+    if path.parent().is_none() {
+        return true;
+    }
+    if path
+        .components()
+        .any(|c| matches!(c, std::path::Component::ParentDir))
+    {
+        return true;
+    }
+    if let Ok(meta) = std::fs::symlink_metadata(path) {
+        if meta.file_type().is_symlink() {
+            return true;
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::MetadataExt;
+            const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+            if (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0 {
+                return true;
+            }
+        }
+    }
+    let parts: Vec<String> = path
+        .components()
+        .filter_map(|c| match c {
+            std::path::Component::Normal(n) => Some(n.to_string_lossy().to_ascii_lowercase()),
+            _ => None,
+        })
+        .collect();
+    if parts.is_empty() {
+        return true;
+    }
+    let first = parts[0].as_str();
+    // Never delete anything inside Windows or system roots, nor container roots themselves.
+    if matches!(
+        first,
+        "windows"
+            | "winnt"
+            | "$recycle.bin"
+            | "system volume information"
+            | "recovery"
+            | "boot"
+            | "efi"
+    ) {
+        return true;
+    }
+    // Container roots (`C:\Program Files`, `C:\Program Files (x86)`, `C:\ProgramData`)
+    if parts.len() == 1
+        && matches!(
+            first,
+            "program files" | "program files (x86)" | "programdata" | "users"
+        )
+    {
+        return true;
+    }
+    // User profile root (`C:\Users\<name>`) or primary user folders (`Desktop`, `Documents`, `Downloads`, `AppData`, `AppData\Local|Roaming|LocalLow`).
+    if first == "users" {
+        if parts.len() <= 2 {
+            return true;
+        }
+        if parts.len() == 3
+            && matches!(
+                parts[2].as_str(),
+                "desktop"
+                    | "documents"
+                    | "downloads"
+                    | "pictures"
+                    | "videos"
+                    | "music"
+                    | "appdata"
+                    | "onedrive"
+            )
+        {
+            return true;
+        }
+        if parts.len() == 4
+            && parts[2] == "appdata"
+            && matches!(parts[3].as_str(), "local" | "roaming" | "locallow")
+        {
+            return true;
+        }
+        if parts.len() == 5
+            && parts[2] == "appdata"
+            && parts[3] == "local"
+            && matches!(parts[4].as_str(), "temp" | "programs" | "packages")
+        {
+            return true;
+        }
+    }
+    // Also protect WCleaner's own data directory.
+    crate::scanner::is_system_critical_path(path)
+}
+
+fn is_elevation_error_msg(msg: &str) -> bool {
+    let lower = msg.to_ascii_lowercase();
+    lower.contains("os error 5")
+        || lower.contains("os error 740")
+        || lower.contains("access is denied")
+        || lower.contains("permission denied")
+        || msg.contains("拒绝访问")
+}
+
 /// Scans for leftovers belonging to an app after its uninstaller finished.
 ///
 /// Looks at three places, in order:
@@ -668,6 +792,9 @@ pub fn scan_residuals(app: &InstalledApp) -> Vec<ResidualCleanupItem> {
     let mut out: Vec<ResidualCleanupItem> = Vec::new();
 
     let mut push_dir = |p: PathBuf, reason: &str, out: &mut Vec<ResidualCleanupItem>| {
+        if is_unsafe_residual_dir(&p) {
+            return;
+        }
         let norm = normalize_dir_key(&p);
         if p.is_dir() && seen_dirs.insert(norm) {
             out.push(ResidualCleanupItem {
@@ -691,17 +818,7 @@ pub fn scan_residuals(app: &InstalledApp) -> Vec<ResidualCleanupItem> {
         let program = program.trim_matches('"');
         if Path::new(program).is_absolute() {
             if let Some(parent) = Path::new(program).parent() {
-                // Never suggest wiping a drive/UNC root (a path that
-                // cannot be parsed has no file name) or an OS-wide folder
-                // the uninstaller happens to live in (e.g. System32).
-                let protected = match parent.file_name() {
-                    None => true,
-                    Some(n) => matches!(
-                        n.to_string_lossy().to_ascii_lowercase().as_str(),
-                        "system32" | "syswow64" | "windows" | "winnt"
-                    ),
-                };
-                if !protected {
+                if !is_unsafe_residual_dir(parent) {
                     push_dir(parent.to_path_buf(), "install", &mut out);
                 }
             }
@@ -1059,14 +1176,8 @@ pub fn clean_residuals(items: &mut [ResidualCleanupItem]) -> ResidualCleanSummar
     for item in items.iter_mut() {
         let (label, result) = match &item.kind {
             ResidualKind::Directory(path) => {
-                // Safety: never wipe drive roots or anything under Windows.
-                let protected = path.parent().is_none()
-                    || path.components().any(|c| match c {
-                        std::path::Component::Normal(n) => {
-                            n.to_string_lossy().eq_ignore_ascii_case("windows")
-                        }
-                        _ => false,
-                    });
+                // Safety: never wipe drive roots, Windows, Program Files, user roots, or reparse points.
+                let protected = is_unsafe_residual_dir(path);
                 let res = if protected {
                     Err((false, "受保护的系统路径".to_string()))
                 } else {
@@ -1082,12 +1193,10 @@ pub fn clean_residuals(items: &mut [ResidualCleanupItem]) -> ResidualCleanSummar
             }
             ResidualKind::File(path) => {
                 let protected = path.parent().is_none()
-                    || path.components().any(|c| match c {
-                        std::path::Component::Normal(n) => {
-                            n.to_string_lossy().eq_ignore_ascii_case("windows")
-                        }
-                        _ => false,
-                    });
+                    || path
+                        .components()
+                        .any(|c| matches!(c, std::path::Component::ParentDir))
+                    || crate::scanner::is_system_critical_path(path);
                 let res = if protected {
                     Err((false, "受保护的系统路径".to_string()))
                 } else {
@@ -1121,8 +1230,7 @@ pub fn clean_residuals(items: &mut [ResidualCleanupItem]) -> ResidualCleanSummar
                             .map(|_| ())
                             .map_err(|e| {
                                 let msg = e.to_string();
-                                let elev = msg.contains("5")
-                                    || msg.to_ascii_lowercase().contains("access");
+                                let elev = is_elevation_error_msg(&msg);
                                 (elev, msg)
                             })
                     }
@@ -1147,8 +1255,7 @@ pub fn clean_residuals(items: &mut [ResidualCleanupItem]) -> ResidualCleanSummar
                             .map(|_| ())
                             .map_err(|e| {
                                 let msg = e.to_string();
-                                let elev = msg.contains("5")
-                                    || msg.to_ascii_lowercase().contains("access");
+                                let elev = is_elevation_error_msg(&msg);
                                 (elev, msg)
                             })
                     }
@@ -1214,9 +1321,13 @@ fn write_residual_reg_backup(paths: &[&String]) -> Option<PathBuf> {
         let Some(hive) = hive_alias(path) else {
             continue;
         };
-        let Some(sub) = path.strip_prefix(&format!("{}\\", hive)) else {
+        // Strip either short (`HKLM\`) or full (`HKEY_LOCAL_MACHINE\`) hive prefix case-insensitively.
+        let Some((_, sub)) = path.split_once('\\') else {
             continue;
         };
+        if sub.is_empty() {
+            continue;
+        }
         let Some((root, label)) = crate::reg_cleaner::hive_to_reg(hive) else {
             continue;
         };
@@ -1235,7 +1346,14 @@ fn write_residual_reg_backup(paths: &[&String]) -> Option<PathBuf> {
     if !any {
         return None;
     }
-    match std::fs::write(&reg_file, content) {
+    // Write UTF-16LE with BOM + CRLF so Windows regedit.exe restores non-ASCII paths losslessly.
+    let mut bytes: Vec<u8> = Vec::with_capacity(2 + content.len() * 2);
+    bytes.extend_from_slice(&[0xFF, 0xFE]);
+    let normalized = content.replace("\r\n", "\n").replace('\n', "\r\n");
+    for unit in normalized.encode_utf16() {
+        bytes.extend_from_slice(&unit.to_le_bytes());
+    }
+    match std::fs::write(&reg_file, bytes) {
         Ok(()) => Some(reg_file),
         Err(_) => None,
     }
@@ -2058,17 +2176,15 @@ pub fn clean_orphans(items: &[OrphanItem]) -> OrphanCleanSummary {
         let is_dir = item.dir_path.is_some();
         let result = match (&item.dir_path, &item.reg_path) {
             (Some(dir), None) => {
-                let dir_norm = dir.to_string_lossy().to_ascii_lowercase();
-                let protected = dir.parent().is_none()
-                    || dir.components().any(|c| match c {
-                        std::path::Component::Normal(n) => {
-                            n.to_string_lossy().eq_ignore_ascii_case("windows")
-                        }
-                        _ => false,
-                    })
-                    || !roots
-                        .iter()
-                        .any(|r| path_within(&dir_norm, &r.to_string_lossy().to_ascii_lowercase()));
+                let dir_norm = normalize_dir_key(dir);
+                let strictly_under_root = roots.iter().any(|r| {
+                    let r_norm = normalize_dir_key(r);
+                    dir_norm != r_norm
+                        && dir_norm
+                            .strip_prefix(&r_norm)
+                            .is_some_and(|rest| rest.starts_with('\\'))
+                });
+                let protected = is_unsafe_residual_dir(dir) || !strictly_under_root;
                 if protected {
                     Err((false, "protected path".to_string()))
                 } else {
@@ -2091,8 +2207,7 @@ pub fn clean_orphans(items: &[OrphanItem]) -> OrphanCleanSummary {
                             .map(|_| ())
                             .map_err(|e| {
                                 let msg = e.to_string();
-                                let elev = msg.contains("5")
-                                    || msg.to_ascii_lowercase().contains("access");
+                                let elev = is_elevation_error_msg(&msg);
                                 (elev, msg)
                             })
                     }

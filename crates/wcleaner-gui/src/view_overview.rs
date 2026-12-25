@@ -211,32 +211,14 @@ impl WCleanerApp {
             0.0
         };
 
-        let live_orphan_count = self
-            .orphan_scan
-            .as_ref()
-            .map(|s| s.items.len())
-            .unwrap_or_else(|| self.overview_stats.map(|s| s.3).unwrap_or(0));
-        let (cache_count, reg_count, orphan_count) =
-            if let Some((cc, _cb, rc, _oc)) = self.overview_stats {
-                let live_rc = if !self.reg_issues.is_empty() || self.reg_scanned_once {
-                    self.reg_issues.len()
-                } else {
-                    rc
-                };
-                (cc, live_rc, live_orphan_count)
-            } else {
-                (
-                    self.direct_results.len(),
-                    self.reg_issues.len(),
-                    live_orphan_count,
-                )
-            };
+        let orphan_count = self.orphan_scan.as_ref().map(|s| s.items.len()).unwrap_or(0);
+        let cache_count = self.direct_results.len();
+        let reg_count = self.reg_issues.len();
 
         let dup_groups = self.dup_groups.len();
         let large_count = self.large_results.len();
         let empty_count = self.empty_results.len();
-        let has_records = self.overview_stats.is_some()
-            || self.reg_scanned_once
+        let has_records = self.reg_scanned_once
             || self.orphan_scan.is_some()
             || !self.direct_results.is_empty()
             || !self.dup_groups.is_empty()
@@ -248,7 +230,7 @@ impl WCleanerApp {
         let drive_rows = if drive_metrics.is_empty() {
             0
         } else {
-            (drive_metrics.len() + drive_cols - 1) / drive_cols
+            drive_metrics.len().div_ceil(drive_cols)
         };
         let hero_h = 132.0_f32;
         let drive_row_h = 86.0_f32;
@@ -1289,17 +1271,20 @@ impl WCleanerApp {
                                 );
 
                                 let tx = rect.left() + 82.0;
-                                ui.painter().text(
+                                let text_max_right = (rect.right() - 12.0).max(tx + 40.0);
+                                paint_clipped_middle(
+                                    ui.painter(),
                                     Pos2::new(tx, rect.center().y - 16.0),
-                                    egui::Align2::LEFT_CENTER,
+                                    (rect.right() - 56.0).max(tx + 36.0),
                                     &drv_name,
                                     egui::FontId::proportional(15.0),
                                     pal.text_primary,
                                 );
-                                ui.painter().text(
+                                paint_clipped_middle(
+                                    ui.painter(),
                                     Pos2::new(tx, rect.center().y + 4.0),
-                                    egui::Align2::LEFT_CENTER,
-                                    if en {
+                                    text_max_right,
+                                    &if en {
                                         format!("Free {}", format_bytes(*free))
                                     } else {
                                         format!("可用 {}", format_bytes(*free))
@@ -1307,10 +1292,11 @@ impl WCleanerApp {
                                     egui::FontId::proportional(12.2),
                                     pal.green,
                                 );
-                                ui.painter().text(
+                                paint_clipped_middle(
+                                    ui.painter(),
                                     Pos2::new(tx, rect.center().y + 21.0),
-                                    egui::Align2::LEFT_CENTER,
-                                    if en {
+                                    text_max_right,
+                                    &if en {
                                         format!(
                                             "{} / {}",
                                             format_bytes(used),
@@ -1373,16 +1359,20 @@ impl WCleanerApp {
             self.disk_target = drv;
             self.disk_nav_path.clear();
             self.tab = ActiveTab::Disk;
-            self.last_main_tab = ActiveTab::Disk;
             self.toast = None;
+            self.hero_status = None;
+            self.hero_status_hint = None;
+            self.mig_confirm_open = false;
             self.search_query.clear();
             if !self.busy {
                 self.start_analyze_disk();
             }
         } else if let Some(t) = jump_to {
             self.tab = t;
-            self.last_main_tab = t;
             self.toast = None;
+            self.hero_status = None;
+            self.hero_status_hint = None;
+            self.mig_confirm_open = false;
             self.search_query.clear();
             if t == ActiveTab::Uninstall && !self.uninstall_loaded && !self.busy {
                 self.load_installed_apps();

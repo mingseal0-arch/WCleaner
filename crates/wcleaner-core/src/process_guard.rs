@@ -422,29 +422,11 @@ const KNOWN_APPS: &[AppSignature] = &[
 
 #[cfg(windows)]
 fn running_process_names() -> HashSet<String> {
-    use std::os::windows::process::CommandExt;
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-
-    let mut set = HashSet::new();
-    let Ok(output) = std::process::Command::new("tasklist")
-        .args(["/FO", "CSV", "/NH"])
-        .creation_flags(CREATE_NO_WINDOW)
-        .output()
-    else {
-        return set;
-    };
-    let text = String::from_utf8_lossy(&output.stdout);
-    for line in text.lines() {
-        let trimmed = line.trim();
-        if let Some(rest) = trimmed.strip_prefix('"') {
-            if let Some(name) = rest.split('"').next() {
-                if !name.is_empty() {
-                    set.insert(name.to_ascii_lowercase());
-                }
-            }
-        }
-    }
-    set
+    enumerate_running_processes()
+        .into_iter()
+        .map(|p| p.name.to_ascii_lowercase())
+        .filter(|n| !n.is_empty())
+        .collect()
 }
 
 #[cfg(not(windows))]

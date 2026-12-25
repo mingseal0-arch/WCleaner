@@ -417,7 +417,7 @@ fn scan_windows(
     use std::{os::windows::ffi::OsStrExt, ptr};
     let root = normalize_volume_root(path)
         .ok_or_else(|| MftScanError::Unsupported("请指定盘符根路径".into()))?;
-    if query_filesystem(&root).as_deref() != Some("NTFS") {
+    if !query_filesystem(&root).is_some_and(|fs| fs.eq_ignore_ascii_case("NTFS")) {
         return Err(MftScanError::Unsupported("卷不是 NTFS".into()));
     }
     let device = format!("\\\\.\\{}", root.to_string_lossy().trim_end_matches('\\'));
@@ -462,7 +462,7 @@ fn scan_windows(
     let bps = vd.bytes_sector as usize;
     let bpc = vd.bytes_cluster as usize;
     let rs = vd.record_size as usize;
-    if bps < 512 || bpc < bps || rs < 512 || rs % bps != 0 {
+    if bps < 512 || bpc < bps || rs < 512 || !rs.is_multiple_of(bps) {
         return Err(MftScanError::Unsupported("NTFS 卷几何参数异常".into()));
     }
     // This initial reader supports only a contiguous $MFT run. It refuses fragmented MFT rather than guessing offsets.
@@ -563,7 +563,7 @@ fn parse_runs(b: &[u8]) -> Result<Vec<(i64, i64)>, MftScanError> {
         for i in 0..ob {
             d |= (b[p + i] as i64) << (i * 8)
         }
-        if b[p + ob - 1] & 0x80 != 0 {
+        if ob < 8 && (b[p + ob - 1] & 0x80 != 0) {
             d |= !0i64 << (ob * 8)
         }
         p += ob;
@@ -579,7 +579,7 @@ fn parse_runs(b: &[u8]) -> Result<Vec<(i64, i64)>, MftScanError> {
 }
 #[cfg(windows)]
 fn usa(b: &mut [u8], bps: usize) -> bool {
-    if b.len() < 48 || bps < 512 || b.len() % bps != 0 || b.get(..4) != Some(b"FILE") {
+    if b.len() < 48 || bps < 512 || !b.len().is_multiple_of(bps) || b.get(..4) != Some(b"FILE") {
         return false;
     }
     let o = u16at(b, 4).unwrap_or(0) as usize;
@@ -723,7 +723,9 @@ fn normalize_volume_root(p: &Path) -> Option<PathBuf> {
         let mut c = p.components();
         match (c.next(), c.next()) {
             (Some(Component::Prefix(x)), Some(Component::RootDir)) => {
-                Some(PathBuf::from(x.as_os_str()).join("\\"))
+                let mut out = PathBuf::from(x.as_os_str());
+                out.push(Component::RootDir);
+                Some(out)
             }
             _ => None,
         }

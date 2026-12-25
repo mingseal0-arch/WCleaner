@@ -22,10 +22,6 @@ pub struct Palette {
     pub accent_hover: Color32,
     pub accent_soft: Color32,
     pub accent_border: Color32,
-    pub seg_active_bg: Color32,
-    pub seg_active_text: Color32,
-    pub seg_track_bg: Color32,
-    pub seg_track_border: Color32,
     pub green: Color32,
     pub orange: Color32,
     pub red: Color32,
@@ -56,10 +52,6 @@ impl Palette {
             accent_hover: Color32::from_rgb(17, 94, 163),    // #115EA3
             accent_soft: Color32::from_rgb(232, 242, 252),
             accent_border: Color32::from_rgb(176, 210, 246),
-            seg_active_bg: Color32::from_rgb(15, 108, 189),
-            seg_active_text: Color32::WHITE,
-            seg_track_bg: Color32::TRANSPARENT,
-            seg_track_border: Color32::from_rgb(220, 226, 235),
             green: Color32::from_rgb(16, 124, 16),
             orange: Color32::from_rgb(214, 72, 18),
             red: Color32::from_rgb(196, 43, 28),
@@ -90,10 +82,6 @@ impl Palette {
             accent_hover: Color32::from_rgb(104, 178, 248),
             accent_soft: Color32::from_rgb(24, 48, 74),
             accent_border: Color32::from_rgb(46, 98, 148),
-            seg_active_bg: Color32::from_rgb(76, 162, 245),
-            seg_active_text: Color32::WHITE,
-            seg_track_bg: Color32::TRANSPARENT,
-            seg_track_border: Color32::from_rgb(58, 62, 72),
             green: Color32::from_rgb(88, 184, 92),
             orange: Color32::from_rgb(245, 114, 40),
             red: Color32::from_rgb(246, 134, 146),
@@ -317,7 +305,7 @@ pub fn status_badge_clipped(
         let mut lo = 0usize;
         let mut hi = chars.len();
         while lo < hi {
-            let mid = (lo + hi + 1) / 2;
+            let mid = (lo + hi).div_ceil(2);
             let cand: String = chars[..mid].iter().collect::<String>() + "…";
             let g = ui.painter().layout_no_wrap(cand, font.clone(), color);
             if g.size().x <= text_budget {
@@ -383,95 +371,47 @@ pub fn status_badge(ui: &mut egui::Ui, text: &str, color: Color32) -> egui::Resp
     resp
 }
 
-/// Generates a crisp 32x32 royal-blue circular app icon for the Windows taskbar.
+const APP_LOGO_RGBA: &[u8] = include_bytes!("../assets/AppLogo64.rgba");
+const APP_LOGO_SIZE: usize = 64;
+
+/// Loads the embedded 64×64 RGBA app icon exported from `assets/AppIcon.ico`
+/// so taskbar, Alt-Tab, titlebar logo, and EXE icon are always identical.
 pub fn build_app_icon() -> egui::IconData {
-    let size = 32usize;
-    let mut rgba = vec![0u8; size * size * 4];
-    let center = (size as f32 - 1.0) * 0.5;
-    let outer_r = 15.0_f32;
-    let inner_r = 12.2_f32;
-
-    for y in 0..size {
-        for x in 0..size {
-            let dx = x as f32 - center;
-            let dy = y as f32 - center;
-            let dist = (dx * dx + dy * dy).sqrt();
-            let idx = (y * size + x) * 4;
-
-            if dist <= inner_r {
-                rgba[idx] = 37;
-                rgba[idx + 1] = 99;
-                rgba[idx + 2] = 235;
-                rgba[idx + 3] = 255;
-            } else if dist <= outer_r {
-                let alpha =
-                    ((outer_r - dist) / (outer_r - inner_r) * 140.0).clamp(0.0, 255.0) as u8;
-                rgba[idx] = 96;
-                rgba[idx + 1] = 165;
-                rgba[idx + 2] = 250;
-                rgba[idx + 3] = alpha;
-            }
-        }
-    }
-
-    let mut plot = |px: f32, py: f32| {
-        for oy in -1..=1 {
-            for ox in -1..=1 {
-                let ix = (px.round() as i32 + ox).clamp(0, size as i32 - 1) as usize;
-                let iy = (py.round() as i32 + oy).clamp(0, size as i32 - 1) as usize;
-                let idx = (iy * size + ix) * 4;
-                rgba[idx] = 255;
-                rgba[idx + 1] = 255;
-                rgba[idx + 2] = 255;
-                rgba[idx + 3] = 255;
-            }
-        }
-    };
-    let segs = [
-        ((9.0, 11.0), (12.0, 21.0)),
-        ((12.0, 21.0), (15.5, 14.0)),
-        ((15.5, 14.0), (19.0, 21.0)),
-        ((19.0, 21.0), (22.0, 11.0)),
-    ];
-    for ((x0, y0), (x1, y1)) in segs {
-        for step in 0..=20 {
-            let t = step as f32 / 20.0;
-            plot(x0 + (x1 - x0) * t, y0 + (y1 - y0) * t);
-        }
-    }
-
     egui::IconData {
-        rgba,
-        width: size as u32,
-        height: size as u32,
+        rgba: APP_LOGO_RGBA.to_vec(),
+        width: APP_LOGO_SIZE as u32,
+        height: APP_LOGO_SIZE as u32,
     }
 }
 
-/// Draws the circular royal-blue brand logo badge (merged top bar left).
-pub fn draw_brand_badge(ui: &mut egui::Ui, pal: Palette) {
-    let size = Vec2::splat(30.0);
-    let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
-    let p = ui.painter();
-    let c = rect.center();
-    let halo = Color32::from_rgba_unmultiplied(pal.accent.r(), pal.accent.g(), pal.accent.b(), 36);
-    p.circle_filled(c, 15.0, halo);
-    p.circle_filled(c, 12.0, pal.accent);
-    p.text(
-        c + Vec2::new(0.0, 0.5),
-        egui::Align2::CENTER_CENTER,
-        "W",
-        egui::FontId::proportional(14.5),
-        Color32::WHITE,
-    );
+/// Draws the embedded app logo texture (merged top bar left) matching `AppIcon.ico`.
+pub fn draw_brand_badge(ui: &mut egui::Ui, _pal: Palette) {
+    let tex_id = egui::Id::new("wcleaner_brand_logo_tex");
+    let tex: egui::TextureHandle = ui
+        .ctx()
+        .data_mut(|d| d.get_temp::<egui::TextureHandle>(tex_id))
+        .unwrap_or_else(|| {
+            let color_image = egui::ColorImage::from_rgba_unmultiplied(
+                [APP_LOGO_SIZE, APP_LOGO_SIZE],
+                APP_LOGO_RGBA,
+            );
+            let handle = ui.ctx().load_texture(
+                "wcleaner_brand_logo",
+                color_image,
+                egui::TextureOptions::LINEAR,
+            );
+            ui.ctx().data_mut(|d| d.insert_temp(tex_id, handle.clone()));
+            handle
+        });
+    let size = Vec2::splat(26.0);
+    ui.add(egui::Image::from_texture(&tex).fit_to_exact_size(size));
 }
 
 #[derive(Clone, Copy)]
 pub enum VecIcon {
-    Gear,
     FileDoc,
     Search,
     Sliders,
-    Sort,
     Shield,
     Layers,
     Wrench,
@@ -482,9 +422,7 @@ pub enum VecIcon {
     Folder,
     Back,
     Ban,
-    Check,
     Export,
-    Import,
     WinMin,
     WinMax,
     WinClose,
@@ -497,20 +435,6 @@ pub fn draw_vec_icon(painter: &egui::Painter, rect: Rect, icon: VecIcon, color: 
     let st = Stroke::new(1.5_f32, color);
 
     match icon {
-        VecIcon::Gear => {
-            painter.circle_stroke(c, r * 0.62, st);
-            painter.circle_stroke(c, r * 0.24, st);
-            for i in 0..6 {
-                let a = (i as f32 / 6.0) * TAU;
-                painter.line_segment(
-                    [
-                        c + Vec2::angled(a) * (r * 0.70),
-                        c + Vec2::angled(a) * (r * 1.05),
-                    ],
-                    Stroke::new(1.6_f32, color),
-                );
-            }
-        }
         VecIcon::FileDoc => {
             let doc = Rect::from_center_size(c, Vec2::new(r * 1.45, r * 1.75));
             painter.rect_stroke(doc, Rounding::same(2.0), st);
@@ -558,26 +482,6 @@ pub fn draw_vec_icon(painter: &egui::Painter, rect: Rect, icon: VecIcon, color: 
                 );
                 painter.circle_filled(c + Vec2::new(dot_x, y_off), 2.3, color);
             }
-        }
-        VecIcon::Sort => {
-            painter.line_segment(
-                [
-                    c + Vec2::new(-r * 0.75, -r * 0.5),
-                    c + Vec2::new(r * 0.75, -r * 0.5),
-                ],
-                st,
-            );
-            painter.line_segment(
-                [c + Vec2::new(-r * 0.75, 0.0), c + Vec2::new(r * 0.35, 0.0)],
-                st,
-            );
-            painter.line_segment(
-                [
-                    c + Vec2::new(-r * 0.75, r * 0.5),
-                    c + Vec2::new(0.0, r * 0.5),
-                ],
-                st,
-            );
         }
         VecIcon::Shield => {
             let pts = vec![
@@ -734,22 +638,6 @@ pub fn draw_vec_icon(painter: &egui::Painter, rect: Rect, icon: VecIcon, color: 
                 st,
             );
         }
-        VecIcon::Check => {
-            painter.line_segment(
-                [
-                    c + Vec2::new(-r * 0.6, 0.0),
-                    c + Vec2::new(-r * 0.12, r * 0.5),
-                ],
-                Stroke::new(1.8_f32, color),
-            );
-            painter.line_segment(
-                [
-                    c + Vec2::new(-r * 0.12, r * 0.5),
-                    c + Vec2::new(r * 0.65, -r * 0.48),
-                ],
-                Stroke::new(1.8_f32, color),
-            );
-        }
         VecIcon::Export => {
             painter.line_segment(
                 [c + Vec2::new(0.0, r * 0.45), c + Vec2::new(0.0, -r * 0.75)],
@@ -766,33 +654,6 @@ pub fn draw_vec_icon(painter: &egui::Painter, rect: Rect, icon: VecIcon, color: 
                 [
                     c + Vec2::new(0.0, -r * 0.75),
                     c + Vec2::new(r * 0.45, -r * 0.25),
-                ],
-                st,
-            );
-            painter.line_segment(
-                [
-                    c + Vec2::new(-r * 0.7, r * 0.72),
-                    c + Vec2::new(r * 0.7, r * 0.72),
-                ],
-                st,
-            );
-        }
-        VecIcon::Import => {
-            painter.line_segment(
-                [c + Vec2::new(0.0, -r * 0.75), c + Vec2::new(0.0, r * 0.45)],
-                st,
-            );
-            painter.line_segment(
-                [
-                    c + Vec2::new(0.0, r * 0.45),
-                    c + Vec2::new(-r * 0.45, -r * 0.05),
-                ],
-                st,
-            );
-            painter.line_segment(
-                [
-                    c + Vec2::new(0.0, r * 0.45),
-                    c + Vec2::new(r * 0.45, -r * 0.05),
                 ],
                 st,
             );
@@ -842,7 +703,11 @@ pub fn icon_button(
             .rect_filled(rect, Rounding::same(4.0), pal.accent_soft);
     } else if hovered {
         let bg = if danger_hover {
-            Color32::from_rgb(196, 43, 28)
+            if pal.dark {
+                Color32::from_rgb(196, 43, 28)
+            } else {
+                pal.red
+            }
         } else {
             pal.bg_subtle
         };
@@ -886,7 +751,11 @@ pub fn primary_cta_button(
     let (rect, resp) = ui.allocate_exact_size(desired, sense);
 
     let fill = if enabled && resp.is_pointer_button_down_on() {
-        Color32::from_rgb(12, 59, 94)
+        if pal.dark {
+            Color32::from_rgb(52, 134, 214)
+        } else {
+            Color32::from_rgb(12, 74, 132)
+        }
     } else if enabled && resp.hovered() {
         pal.accent_hover
     } else {
@@ -1092,26 +961,6 @@ pub fn compact_pill_button(
     resp
 }
 
-/// Fluent 2 TabList / Pivot control — clean horizontal tabs with 2px Brand bottom indicator.
-/// Fixed height (28px) matches `compact_pill_button` so toolbars align cleanly.
-pub fn segmented_pills<T: Copy + PartialEq>(
-    ui: &mut egui::Ui,
-    pal: Palette,
-    current: &mut T,
-    options: &[(T, &str)],
-) -> bool {
-    let mut changed = false;
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 4.0;
-        for &(val, label) in options {
-            if draw_tab_item(ui, pal, val, label, current) {
-                changed = true;
-            }
-        }
-    });
-    changed
-}
-
 /// Renders Fluent 2 TabList items directly into the caller's layout (useful
 /// inside `right_to_left(Align::Center)` toolbars to avoid nested-horizontal
 /// vertical drift).
@@ -1177,15 +1026,6 @@ fn draw_tab_item<T: Copy + PartialEq>(
     } else {
         false
     }
-}
-
-/// Clean card container for Settings / Custom sections.
-pub fn section_card(pal: Palette) -> egui::Frame {
-    egui::Frame::none()
-        .fill(pal.bg_surface)
-        .stroke(Stroke::new(1.0_f32, pal.border))
-        .rounding(Rounding::same(8.0))
-        .inner_margin(Margin::symmetric(16.0, 12.0))
 }
 
 /// Standard unified Fluent 2 toolbar card across every tab:

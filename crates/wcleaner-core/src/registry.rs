@@ -65,6 +65,18 @@ mod win {
         }
     }
 
+    fn is_unsafe_delete_subkey(sub_key: &str) -> bool {
+        let trimmed = sub_key.trim().trim_matches('\\');
+        if trimmed.is_empty() {
+            return true;
+        }
+        // Refuse deleting top-level hive roots like `SOFTWARE`, `SYSTEM`, `SECURITY`, `SAM`, `HARDWARE`.
+        if !trimmed.contains('\\') {
+            return true;
+        }
+        false
+    }
+
     pub fn delete_reg_entry(entry: &RegKeyEntry) -> Result<bool> {
         let hive =
             parse_hive(&entry.hive).ok_or_else(|| anyhow!("Unknown hive: {}", entry.hive))?;
@@ -76,6 +88,9 @@ mod win {
                 Err(_) => Ok(false),
             }
         } else {
+            if is_unsafe_delete_subkey(&entry.sub_key) {
+                return Err(anyhow!("Refusing to delete top-level registry key: {}", entry.sub_key));
+            }
             match root.delete_subkey_all(&entry.sub_key) {
                 Ok(()) => Ok(true),
                 Err(_) => Ok(false),
@@ -178,6 +193,9 @@ mod win {
     pub fn delete_key_tree(path: &str) -> Result<()> {
         let (hive, sub_key) = split_hive_and_subkey(path)
             .ok_or_else(|| anyhow!("Invalid registry path: {}", path))?;
+        if is_unsafe_delete_subkey(sub_key) {
+            return Err(anyhow!("Refusing to delete top-level registry key: {}", path));
+        }
         let root = RegKey::predef(hive);
         match root.delete_subkey_all(sub_key) {
             Ok(()) => Ok(()),

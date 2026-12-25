@@ -107,41 +107,51 @@ impl WCleanerApp {
                                                     pal.purple,
                                                     p.to_string_lossy().to_string(),
                                                     if item.reason == "shortcut" {
-                                                        "快捷方式"
+                                                        if en_m { "Shortcut" } else { "快捷方式" }
+                                                    } else if en_m {
+                                                        "Leftover file"
                                                     } else {
                                                         "残留文件"
                                                     },
                                                     p.parent().map(|d| d.to_path_buf()),
                                                 )
                                             }
-                                            ResidualKind::RegistryKey(k) => (
-                                                if matches!(self.settings.language, Lang::EnUs) {
-                                                    "REG"
-                                                } else {
-                                                    "注册"
-                                                },
-                                                pal.orange,
-                                                k.clone(),
-                                                match item.reason.as_str() {
-                                                    "service" => "残留服务注册表",
-                                                    _ => s.uninstall_reason_registry,
-                                                },
-                                                None,
-                                            ),
+                                            ResidualKind::RegistryKey(k) => {
+                                                let en_m = matches!(self.settings.language, Lang::EnUs);
+                                                (
+                                                    if en_m { "REG" } else { "注册" },
+                                                    pal.orange,
+                                                    k.clone(),
+                                                    match item.reason.as_str() {
+                                                        "service" => {
+                                                            if en_m {
+                                                                "Leftover service registry"
+                                                            } else {
+                                                                "残留服务注册表"
+                                                            }
+                                                        }
+                                                        _ => s.uninstall_reason_registry,
+                                                    },
+                                                    None,
+                                                )
+                                            }
                                             ResidualKind::RegistryValue {
                                                 key_path,
                                                 value_name,
-                                            } => (
-                                                if matches!(self.settings.language, Lang::EnUs) {
-                                                    "REG"
-                                                } else {
-                                                    "注册"
-                                                },
-                                                pal.orange,
-                                                format!("{}\\{}", key_path, value_name),
-                                                "残留启动项",
-                                                None,
-                                            ),
+                                            } => {
+                                                let en_m = matches!(self.settings.language, Lang::EnUs);
+                                                (
+                                                    if en_m { "REG" } else { "注册" },
+                                                    pal.orange,
+                                                    format!("{}\\{}", key_path, value_name),
+                                                    if en_m {
+                                                        "Leftover startup entry"
+                                                    } else {
+                                                        "残留启动项"
+                                                    },
+                                                    None,
+                                                )
+                                            }
                                         };
                                     let row_w = ui.available_width();
                                     let (rect, resp) = ui.allocate_exact_size(
@@ -179,27 +189,30 @@ impl WCleanerApp {
                                     draw_vector_checkbox(&mut left_ui, pal, checked);
                                     status_badge(&mut left_ui, badge, badge_col);
                                     let text_x = rect.left() + 104.0;
-                                    let max_chars =
-                                        ((rect.width() - right_w - 116.0) / 7.0).max(20.0) as usize;
+                                    let text_max_right =
+                                        (rect.right() - right_w - 8.0).max(text_x + 40.0);
                                     if reason.is_empty() {
-                                        ui.painter().text(
+                                        paint_clipped_middle(
+                                            ui.painter(),
                                             Pos2::new(text_x, rect.center().y),
-                                            egui::Align2::LEFT_CENTER,
-                                            truncate_middle(&full_path, max_chars),
+                                            text_max_right,
+                                            &full_path,
                                             egui::FontId::proportional(12.2),
                                             pal.text_primary,
                                         );
                                     } else {
-                                        ui.painter().text(
+                                        paint_clipped_middle(
+                                            ui.painter(),
                                             Pos2::new(text_x, rect.center().y - 8.0),
-                                            egui::Align2::LEFT_CENTER,
-                                            truncate_middle(&full_path, max_chars),
+                                            text_max_right,
+                                            &full_path,
                                             egui::FontId::proportional(12.2),
                                             pal.text_primary,
                                         );
-                                        ui.painter().text(
+                                        paint_clipped_middle(
+                                            ui.painter(),
                                             Pos2::new(text_x, rect.center().y + 8.5),
-                                            egui::Align2::LEFT_CENTER,
+                                            text_max_right,
                                             reason,
                                             egui::FontId::proportional(11.0),
                                             pal.text_muted,
@@ -208,6 +221,7 @@ impl WCleanerApp {
                                     if resp.hovered() {
                                         resp.clone().on_hover_text(&full_path);
                                     }
+                                    let mut open_clicked = false;
                                     if let Some(p) = open_dir {
                                         let right_rect = Rect::from_min_max(
                                             Pos2::new(rect.right() - right_w, rect.top()),
@@ -228,10 +242,11 @@ impl WCleanerApp {
                                         )
                                         .clicked()
                                         {
+                                            open_clicked = true;
                                             open_folder_in_explorer(&p);
                                         }
                                     }
-                                    if resp.clicked() {
+                                    if !open_clicked && resp.clicked() {
                                         checked = !checked;
                                         if checked {
                                             scan.selected.insert(i);
@@ -422,25 +437,28 @@ impl WCleanerApp {
                                     draw_vector_checkbox(&mut left_ui, pal, checked);
                                     status_badge(&mut left_ui, badge, badge_col);
                                     let text_x = rect.left() + 96.0;
-                                    let max_chars =
-                                        ((rect.width() - right_w - 108.0) / 7.0).max(20.0) as usize;
-                                    ui.painter().text(
+                                    let text_max_right =
+                                        (rect.right() - right_w - 8.0).max(text_x + 40.0);
+                                    paint_clipped_middle(
+                                        ui.painter(),
                                         Pos2::new(text_x, rect.center().y - 8.0),
-                                        egui::Align2::LEFT_CENTER,
-                                        truncate_middle(&title, max_chars),
+                                        text_max_right,
+                                        &title,
                                         egui::FontId::proportional(12.6),
                                         pal.text_primary,
                                     );
-                                    ui.painter().text(
+                                    paint_clipped_middle(
+                                        ui.painter(),
                                         Pos2::new(text_x, rect.center().y + 8.5),
-                                        egui::Align2::LEFT_CENTER,
-                                        truncate_middle(&subtitle, max_chars + 12),
+                                        text_max_right,
+                                        &subtitle,
                                         egui::FontId::proportional(11.2),
                                         pal.text_muted,
                                     );
                                     if resp.hovered() {
                                         resp.clone().on_hover_text(&subtitle);
                                     }
+                                    let mut open_clicked = false;
                                     if let Some(p) = open_dir {
                                         let right_rect = Rect::from_min_max(
                                             Pos2::new(rect.right() - right_w, rect.top()),
@@ -461,10 +479,11 @@ impl WCleanerApp {
                                         )
                                         .clicked()
                                         {
+                                            open_clicked = true;
                                             open_folder_in_explorer(&p);
                                         }
                                     }
-                                    if resp.clicked() {
+                                    if !open_clicked && resp.clicked() {
                                         checked = !checked;
                                         if checked {
                                             scan.selected.insert(i);
@@ -508,67 +527,6 @@ impl WCleanerApp {
         };
         let lang = self.settings.language;
         let s = strings(lang);
-
-        if let ConfirmAction::CloseLockingApps { apps, scans } = action {
-            let title = s.modal_locking_title;
-            let keep = theme::show_content_dialog(ctx, pal, "locking_apps_modal", title, 420.0, |ui| {
-                ui.add(
-                    egui::Label::new(
-                        egui::RichText::new(s.modal_locking_body)
-                            .size(12.6)
-                            .color(pal.text_secondary),
-                    )
-                    .wrap(),
-                );
-                ui.add_space(6.0);
-                egui::Frame::none()
-                    .fill(pal.bg_surface)
-                    .stroke(Stroke::new(1.0_f32, pal.border))
-                    .rounding(Rounding::same(8.0))
-                    .inner_margin(Margin::symmetric(12.0, 8.0))
-                    .show(ui, |ui| {
-                        ui.set_min_width(ui.available_width());
-                        for app in &apps {
-                            ui.label(
-                                egui::RichText::new(format!(
-                                    "• {} ({})",
-                                    app.display_name(lang),
-                                    app.process_name
-                                ))
-                                .strong()
-                                .color(pal.text_primary),
-                            );
-                        }
-                    });
-                theme::dialog_footer(ui, pal, |ui| {
-                    if primary_cta_button(ui, pal, None, s.modal_close_apps, true).clicked() {
-                        self.confirm_modal = None;
-                        self.start_clean_with_scans(scans.clone(), Some(apps.clone()));
-                    }
-                    if action_pill_button(
-                        ui,
-                        pal,
-                        None,
-                        s.modal_clean_anyway,
-                        false,
-                        false,
-                        true,
-                    )
-                    .clicked()
-                    {
-                        self.confirm_modal = None;
-                        self.start_clean_with_scans(scans.clone(), None);
-                    }
-                    if compact_pill_button(ui, pal, s.btn_cancel, false).clicked() {
-                        self.confirm_modal = None;
-                    }
-                });
-            });
-            if !keep {
-                self.confirm_modal = None;
-            }
-            return;
-        }
 
         if let ConfirmAction::CloseUninstallProcesses { apps, processes } = action {
             let keep = theme::show_content_dialog(
@@ -909,10 +867,10 @@ impl WCleanerApp {
         }
 
         let (count, bytes) = match &action {
-            ConfirmAction::DeleteDuplicates(p, b) => (p.len(), *b),
-            ConfirmAction::DeleteAiCache(i, b) => (i.len(), *b),
-            ConfirmAction::CloseLockingApps { .. }
-            | ConfirmAction::CloseUninstallProcesses { .. }
+            ConfirmAction::DeleteDuplicates(p, b) | ConfirmAction::DeleteLargeFiles(p, b) => {
+                (p.len(), *b)
+            }
+            ConfirmAction::CloseUninstallProcesses { .. }
             | ConfirmAction::ElevateForClean(_)
             | ConfirmAction::CleanRegistry(_)
             | ConfirmAction::Uninstall(_) => unreachable!(),
@@ -933,10 +891,7 @@ impl WCleanerApp {
                 )
                 .wrap(),
             );
-            let (recycle_label, perm_label) = match &action {
-                ConfirmAction::DeleteAiCache(..) => (s.ai_btn_recycle, s.ai_btn_permanent),
-                _ => (s.dup_btn_recycle, s.dup_btn_permanent),
-            };
+            let (recycle_label, perm_label) = (s.dup_btn_recycle, s.dup_btn_permanent);
             theme::dialog_footer(ui, pal, |ui| {
                 if action_pill_button(
                     ui,
@@ -953,8 +908,8 @@ impl WCleanerApp {
                         ConfirmAction::DeleteDuplicates(ref paths, _) => {
                             self.start_delete_duplicates(paths.clone(), DeleteMode::Permanent);
                         }
-                        ConfirmAction::DeleteAiCache(ref items, _) => {
-                            self.start_clean_ai_cache(items.clone(), DeleteMode::Permanent);
+                        ConfirmAction::DeleteLargeFiles(ref paths, _) => {
+                            self.start_delete_large_files(paths.clone(), DeleteMode::Permanent);
                         }
                         _ => {}
                     }
@@ -966,8 +921,8 @@ impl WCleanerApp {
                         ConfirmAction::DeleteDuplicates(ref paths, _) => {
                             self.start_delete_duplicates(paths.clone(), DeleteMode::RecycleBin);
                         }
-                        ConfirmAction::DeleteAiCache(ref items, _) => {
-                            self.start_clean_ai_cache(items.clone(), DeleteMode::RecycleBin);
+                        ConfirmAction::DeleteLargeFiles(ref paths, _) => {
+                            self.start_delete_large_files(paths.clone(), DeleteMode::RecycleBin);
                         }
                         _ => {}
                     }
@@ -1022,7 +977,24 @@ impl WCleanerApp {
                 ui.add_space(6.0);
 
                 if batches.is_empty() {
-                    render_empty_state(ui, pal, s.quarantine_empty);
+                    let (rect, _) = ui.allocate_exact_size(
+                        Vec2::new(ui.available_width(), 96.0),
+                        Sense::hover(),
+                    );
+                    let galley = ui.painter().layout(
+                        s.quarantine_empty.to_string(),
+                        egui::FontId::proportional(13.0),
+                        pal.text_muted,
+                        (rect.width() - 32.0).max(160.0),
+                    );
+                    ui.painter().galley(
+                        Pos2::new(
+                            rect.center().x - galley.size().x * 0.5,
+                            rect.center().y - galley.size().y * 0.5,
+                        ),
+                        galley,
+                        pal.text_muted,
+                    );
                 } else {
                     egui::ScrollArea::vertical()
                         .max_height(300.0)
@@ -1065,14 +1037,27 @@ impl WCleanerApp {
                                             ui.with_layout(
                                                 egui::Layout::right_to_left(egui::Align::Center),
                                                 |ui| {
-                                                    if compact_pill_button(
-                                                        ui,
-                                                        pal,
-                                                        s.quarantine_purge,
-                                                        is_armed,
-                                                    )
-                                                    .clicked()
-                                                    {
+                                                    let purge_clicked = if is_armed {
+                                                        action_pill_button(
+                                                            ui,
+                                                            pal,
+                                                            Some((VecIcon::Trash, pal.red)),
+                                                            s.quarantine_purge,
+                                                            false,
+                                                            true,
+                                                            true,
+                                                        )
+                                                        .clicked()
+                                                    } else {
+                                                        compact_pill_button(
+                                                            ui,
+                                                            pal,
+                                                            s.quarantine_purge,
+                                                            false,
+                                                        )
+                                                        .clicked()
+                                                    };
+                                                    if purge_clicked {
                                                         if is_armed {
                                                             purge_req = Some(b.batch_id.clone());
                                                         } else {
@@ -1119,8 +1104,21 @@ impl WCleanerApp {
                                     .color(pal.red),
                             );
                         }
-                        if compact_pill_button(ui, pal, s.quarantine_purge_all, all_armed).clicked()
-                        {
+                        let all_clicked = if all_armed {
+                            action_pill_button(
+                                ui,
+                                pal,
+                                Some((VecIcon::Trash, pal.red)),
+                                s.quarantine_purge_all,
+                                false,
+                                true,
+                                true,
+                            )
+                            .clicked()
+                        } else {
+                            compact_pill_button(ui, pal, s.quarantine_purge_all, false).clicked()
+                        };
+                        if all_clicked {
                             if all_armed {
                                 purge_all_req = true;
                             } else {

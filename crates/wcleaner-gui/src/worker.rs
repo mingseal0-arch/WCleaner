@@ -3,16 +3,27 @@
 use super::*;
 
 impl WCleanerApp {
+    pub(crate) fn begin_busy_task(&mut self, total: u64) {
+        self.busy = true;
+        self.toast = None;
+        self.progress_done.store(0, Ordering::Relaxed);
+        self.progress_total.store(total, Ordering::Relaxed);
+        self.progress_complete_tab = None;
+        self.progress_complete_hint = None;
+        self.cancel_flag.store(true, Ordering::Relaxed);
+        self.cancel_flag = Arc::new(AtomicBool::new(false));
+    }
+
     pub(crate) fn cancel_current_task(&mut self) {
         self.cancel_flag.store(true, Ordering::Relaxed);
         self.cancel_flag = Arc::new(AtomicBool::new(false));
-        self.clean_stage.store(0, Ordering::Relaxed);
         self.progress_done.store(0, Ordering::Relaxed);
         self.progress_total.store(0, Ordering::Relaxed);
         self.progress_complete_tab = None;
         self.progress_complete_hint = None;
         self.hero_status = None;
         self.hero_status_hint = None;
+        self.mig_busy_kind = None;
         self.rx = None;
         self.busy = false;
         let s = strings(self.settings.language);
@@ -20,13 +31,25 @@ impl WCleanerApp {
     }
 
     pub(crate) fn pick_folder_sync(&mut self, target: FolderPickTarget) {
-        let s = strings(self.settings.language);
+        let lang = self.settings.language;
+        let s = strings(lang);
+        let en = matches!(lang, Lang::EnUs);
         let title = match target {
             FolderPickTarget::Duplicates => s.pick_title_dups,
-            FolderPickTarget::AiProject => s.pick_title_ai,
-            FolderPickTarget::DiskAnalyze => s.pick_title_disk,
-            FolderPickTarget::MigrationSource => "选择要迁移的源目录",
-            FolderPickTarget::MigrationTarget => "选择迁移目标根目录",
+            FolderPickTarget::MigrationSource => {
+                if en {
+                    "Select source folder to migrate"
+                } else {
+                    "选择要迁移的源目录"
+                }
+            }
+            FolderPickTarget::MigrationTarget => {
+                if en {
+                    "Select destination root folder"
+                } else {
+                    "选择迁移目标根目录"
+                }
+            }
         }
         .to_string();
 
@@ -36,260 +59,6 @@ impl WCleanerApp {
         std::thread::spawn(move || {
             let picked = pick_folder_windows_sta(&title);
             let _ = tx.send(picked);
-            ctx.request_repaint();
-        });
-    }
-
-    pub(crate) fn start_load_entries(&mut self) {
-        self.busy = true;
-        self.scan_results.clear();
-
-        let settings = self.settings.clone();
-        let (tx, rx) = mpsc::channel();
-        let ctx = self.egui_ctx.clone();
-        self.rx = Some(rx);
-
-        std::thread::spawn(move || {
-            let mut raw = Vec::new();
-            if settings.enable_winapp_cn {
-                if let Some(p) = resolve_data_file("winapp_cn.ini") {
-                    if let Ok(list) = Winapp2Parser::parse_file(&p) {
-                        raw.extend(list);
-                    }
-                } else {
-                    raw.extend(Winapp2Parser::parse(
-                        EMBEDDED_WINAPP_CN_INI,
-                        "winapp_cn.ini",
-                    ));
-                }
-            }
-            if settings.enable_winapp2 {
-                if let Some(p) = resolve_data_file("Winapp2.ini") {
-                    if let Ok(list) = Winapp2Parser::parse_file(&p) {
-                        raw.extend(list);
-                    }
-                } else {
-                    raw.extend(Winapp2Parser::parse(EMBEDDED_WINAPP2_INI, "Winapp2.ini"));
-                }
-            }
-            if let Some(custom) = &settings.custom_database_path {
-                let p = PathBuf::from(custom);
-                if p.exists() {
-                    if let Ok(list) = Winapp2Parser::parse_file(&p) {
-                        raw.extend(list);
-                    }
-                }
-            }
-            let cdir = custom_rules_dir();
-            if cdir.is_dir() {
-                if let Ok(rd) = std::fs::read_dir(cdir) {
-                    for item in rd.flatten() {
-                        let p = item.path();
-                        if p.extension().and_then(|s| s.to_str()) == Some("ini") {
-                            if let Ok(list) = Winapp2Parser::parse_file(&p) {
-                                raw.extend(list);
-                            }
-                        }
-                    }
-                }
-            }
-
-            let total_parsed = raw.len();
-            let detector = DetectionService::new();
-            let detected: Vec<CleanerEntry> = detector.filter_installed(raw);
-
-            let _ = tx.send(WorkerEvent::LoadedEntries {
-                detected,
-                total_parsed,
-            });
-            ctx.request_repaint();
-        });
-    }
-
-    pub(crate) fn start_scan(&mut self) {
-        let mut picked: Vec<CleanerEntry> = self
-            .entries
-            .iter()
-            .filter(|e| self.selected_entries.contains(&e.name))
-            .cloned()
-            .collect();
-
-        if picked.is_empty() {
-            picked = self
-                .entries
-                .iter()
-                .filter(|e| e.warning.is_none())
-                .cloned()
-                .collect();
-            for e in &picked {
-                self.selected_entries.insert(e.name.clone());
-            }
-        }
-
-        if picked.is_empty() {
-            let msg = strings(self.settings.language)
-                .status_nothing_selected
-                .to_string();
-            self.toast = Some((msg, ToastKind::Warning));
-            return;
-        }
-
-        self.busy = true;
-        self.scan_results.clear();
-        self.scan_selected_files.clear();
-        self.expanded_scan_entry = None;
-        self.toast = None;
-        self.cancel_flag.store(true, Ordering::Relaxed);
-        self.cancel_flag = Arc::new(AtomicBool::new(false));
-
-        let exclusions = self.settings.parsed_exclusions();
-        let cancel = self.cancel_flag.clone();
-        let (tx, rx) = mpsc::channel();
-        let ctx = self.egui_ctx.clone();
-        self.rx = Some(rx);
-
-        self.progress_done.store(0, Ordering::Relaxed);
-        self.progress_total
-            .store(picked.len() as u64, Ordering::Relaxed);
-        let progress_done = self.progress_done.clone();
-
-        std::thread::spawn(move || {
-            let svc = CleaningService::new(exclusions);
-            let mut results = svc.scan_entries_with_progress(&picked, &cancel, &progress_done);
-            results.sort_by(|a, b| b.total_bytes.cmp(&a.total_bytes));
-            let _ = tx.send(WorkerEvent::ScanFinished(results));
-            ctx.request_repaint();
-        });
-    }
-
-    pub(crate) fn start_clean(&mut self) {
-        if self.scan_results.is_empty() {
-            self.start_scan();
-            return;
-        }
-        // Only clean files that remain checked in scan_selected_files
-        let scans: Vec<ScanResult> = self
-            .scan_results
-            .iter()
-            .filter_map(|r| {
-                let files: Vec<_> = r
-                    .files
-                    .iter()
-                    .filter(|f| self.scan_selected_files.contains(&f.path))
-                    .cloned()
-                    .collect();
-                if files.is_empty() && r.reg_keys.is_empty() {
-                    return None;
-                }
-                let total_bytes = files.iter().map(|f| f.size).sum();
-                Some(ScanResult {
-                    entry_name: r.entry_name.clone(),
-                    files,
-                    reg_keys: r.reg_keys.clone(),
-                    total_bytes,
-                    remove_self_paths: r.remove_self_paths.clone(),
-                    depth_truncated_dirs: r.depth_truncated_dirs,
-                })
-            })
-            .collect();
-
-        if scans.is_empty() {
-            self.toast = Some((
-                strings(self.settings.language)
-                    .status_nothing_selected
-                    .to_string(),
-                ToastKind::Warning,
-            ));
-            return;
-        }
-
-        // Detect running apps that lock targeted caches (Chrome, Edge, WeChat, etc.)
-        let locking = detect_running_locking_apps(&scans);
-        if !locking.is_empty() {
-            self.confirm_modal = Some(ConfirmAction::CloseLockingApps {
-                apps: locking,
-                scans,
-            });
-            return;
-        }
-
-        self.start_clean_with_scans(scans, None);
-    }
-
-    pub(crate) fn start_clean_with_scans(
-        &mut self,
-        scans: Vec<ScanResult>,
-        apps_to_close: Option<Vec<LockingApp>>,
-    ) {
-        self.busy = true;
-        self.clean_stage.store(1, Ordering::Relaxed);
-        self.cancel_flag.store(true, Ordering::Relaxed);
-        self.cancel_flag = Arc::new(AtomicBool::new(false));
-
-        let exclusions = self.settings.parsed_exclusions();
-        let mode = self.settings.clean_mode;
-        let cancel = self.cancel_flag.clone();
-        let stage = self.clean_stage.clone();
-        let (tx, rx) = mpsc::channel();
-        let ctx = self.egui_ctx.clone();
-        self.rx = Some(rx);
-
-        self.progress_done.store(0, Ordering::Relaxed);
-        self.progress_total.store(
-            scans
-                .iter()
-                .map(|s| s.files.len() + s.reg_keys.len())
-                .sum::<usize>() as u64,
-            Ordering::Relaxed,
-        );
-        let progress_done = self.progress_done.clone();
-
-        std::thread::spawn(move || {
-            let closed_apps = if let Some(apps) = apps_to_close {
-                close_locking_apps(&apps)
-            } else {
-                0
-            };
-            let svc = CleaningService::new(exclusions);
-            let cleaned = svc.clean_scan_results_with_mode(&scans, &cancel, &progress_done, mode);
-            let freed_bytes = cleaned.iter().map(|c| c.freed_bytes).sum();
-            let deleted_items = cleaned
-                .iter()
-                .map(|c| c.deleted_files + c.deleted_reg_keys)
-                .sum();
-            let quarantined_files = cleaned.iter().map(|c| c.quarantined_files).sum();
-            let quarantined_bytes = cleaned.iter().map(|c| c.quarantined_bytes).sum();
-            let protected_files = cleaned.iter().map(|c| c.protected_files).sum();
-            let skipped_files = cleaned.iter().map(|c| c.skipped_files).sum();
-            let permission_denied_files = cleaned.iter().map(|c| c.permission_denied_files).sum();
-            let mut skipped_entries: Vec<(String, usize)> = cleaned
-                .iter()
-                .filter(|c| c.skipped_files > 0)
-                .map(|c| (c.entry_name.clone(), c.skipped_files))
-                .collect();
-            skipped_entries.sort_by(|a, b| b.1.cmp(&a.1));
-
-            // Phase 2: Automatically invoke Windows Disk Cleanup (cleanmgr) and monitor until done/cancelled
-            let mut sys_cleaner_ran = false;
-            if !cancel.load(Ordering::Relaxed) {
-                stage.store(2, Ordering::Relaxed);
-                ctx.request_repaint();
-                sys_cleaner_ran = run_and_monitor_windows_disk_cleanup(&cancel);
-            }
-            stage.store(0, Ordering::Relaxed);
-
-            let _ = tx.send(WorkerEvent::CleanFinished {
-                freed_bytes,
-                deleted_items,
-                skipped_files,
-                permission_denied_files,
-                skipped_entries,
-                closed_apps,
-                sys_cleaner_ran,
-                quarantined_files,
-                quarantined_bytes,
-                protected_files,
-            });
             ctx.request_repaint();
         });
     }
@@ -306,7 +75,7 @@ impl WCleanerApp {
         if self.busy {
             return;
         }
-        self.busy = true;
+        self.begin_busy_task(0);
         let (tx, rx) = mpsc::channel();
         let ctx = self.egui_ctx.clone();
         self.rx = Some(rx);
@@ -326,7 +95,7 @@ impl WCleanerApp {
         if self.busy {
             return;
         }
-        self.busy = true;
+        self.begin_busy_task(0);
         let (tx, rx) = mpsc::channel();
         let ctx = self.egui_ctx.clone();
         self.rx = Some(rx);
@@ -345,7 +114,7 @@ impl WCleanerApp {
         if self.busy {
             return;
         }
-        self.busy = true;
+        self.begin_busy_task(0);
         let (tx, rx) = mpsc::channel();
         let ctx = self.egui_ctx.clone();
         self.rx = Some(rx);
@@ -361,30 +130,26 @@ impl WCleanerApp {
     }
 
     pub(crate) fn start_scan_duplicates(&mut self) {
+        if self.busy {
+            return;
+        }
         if self.dup_options.roots.is_empty() {
             let s = strings(self.settings.language);
             self.toast = Some((s.dup_need_folder.to_string(), ToastKind::Warning));
             return;
         }
-        self.busy = true;
-        self.toast = None;
+        self.begin_busy_task(0);
         if self
             .hero_status
             .as_ref()
-            .is_some_and(|(t, _, _)| *t == ActiveTab::Cleaner)
+            .is_some_and(|(t, _, _)| *t == ActiveTab::Duplicates)
         {
             self.hero_status = None;
             self.hero_status_hint = None;
         }
-        self.progress_done.store(0, Ordering::Relaxed);
-        self.progress_total.store(0, Ordering::Relaxed);
-        self.progress_complete_tab = None;
-        self.progress_complete_hint = None;
         self.dup_groups.clear();
         self.dup_selected.clear();
         self.expanded_dup_group = None;
-        self.cancel_flag.store(true, Ordering::Relaxed);
-        self.cancel_flag = Arc::new(AtomicBool::new(false));
 
         let opts = self.dup_options.clone();
         let cancel = self.cancel_flag.clone();
@@ -400,6 +165,9 @@ impl WCleanerApp {
     }
 
     pub(crate) fn start_delete_duplicates(&mut self, paths: Vec<PathBuf>, mode: DeleteMode) {
+        if self.busy {
+            return;
+        }
         if paths.is_empty() {
             self.toast = Some((
                 strings(self.settings.language)
@@ -409,7 +177,7 @@ impl WCleanerApp {
             ));
             return;
         }
-        self.busy = true;
+        self.begin_busy_task(0);
         let (tx, rx) = mpsc::channel();
         let ctx = self.egui_ctx.clone();
         self.rx = Some(rx);
@@ -434,31 +202,42 @@ impl WCleanerApp {
         });
     }
 
-    pub(crate) fn start_scan_ai_cache(&mut self) {
-        self.busy = true;
-        self.toast = None;
-        self.ai_items.clear();
-        self.ai_selected.clear();
-        self.expanded_ai_group = None;
-        self.cancel_flag.store(true, Ordering::Relaxed);
-        self.cancel_flag = Arc::new(AtomicBool::new(false));
-
-        let roots = self.ai_project_roots.clone();
-        let cancel = self.cancel_flag.clone();
+    pub(crate) fn start_delete_large_files(&mut self, paths: Vec<PathBuf>, mode: DeleteMode) {
+        if self.busy {
+            return;
+        }
+        if paths.is_empty() {
+            return;
+        }
+        self.begin_busy_task(0);
         let (tx, rx) = mpsc::channel();
         let ctx = self.egui_ctx.clone();
         self.rx = Some(rx);
 
         std::thread::spawn(move || {
-            let items = scan_ai_and_build_caches(&roots, &cancel);
-            let _ = tx.send(WorkerEvent::AiCacheScanned(items));
+            let summary = delete_paths(&paths, mode);
+            let failed_set: HashSet<String> = summary
+                .failed_paths
+                .iter()
+                .map(|s| s.to_ascii_lowercase())
+                .collect();
+            let deleted_paths: Vec<PathBuf> = paths
+                .into_iter()
+                .filter(|p| !failed_set.contains(&p.to_string_lossy().to_ascii_lowercase()))
+                .collect();
+            let _ = tx.send(WorkerEvent::LargeFilesDeleted {
+                summary,
+                deleted_paths,
+            });
             ctx.request_repaint();
         });
     }
 
     pub(crate) fn load_installed_apps(&mut self) {
-        self.busy = true;
-        self.toast = None;
+        if self.busy {
+            return;
+        }
+        self.begin_busy_task(0);
         let (tx, rx) = mpsc::channel();
         let ctx = self.egui_ctx.clone();
         self.rx = Some(rx);
@@ -555,29 +334,6 @@ impl WCleanerApp {
         }
     }
 
-    /// Scans the given (user-selected) apps for leftovers on demand, from the
-    /// uninstall toolbar. Uses the same residual modal flow as the automatic
-    /// post-uninstall scan.
-    pub(crate) fn scan_residuals_for(&mut self, apps: Vec<InstalledApp>) {
-        self.busy = true;
-        self.toast = None;
-        let (tx, rx) = mpsc::channel();
-        let ctx = self.egui_ctx.clone();
-        self.uninstall_watch_rx = Some(rx);
-        std::thread::spawn(move || {
-            let mut residuals: Vec<ResidualCleanupItem> = Vec::new();
-            let mut seen: HashSet<String> = HashSet::new();
-            for app in &apps {
-                collect_residuals(app, &mut residuals, &mut seen);
-            }
-            let _ = tx.send(WorkerEvent::UninstallWatched {
-                apps: Vec::new(),
-                residuals,
-            });
-            ctx.request_repaint();
-        });
-    }
-
     /// Deletes the checked leftovers from the residual modal.
     pub(crate) fn start_clean_residuals(&mut self) {
         let scan = match self.residual_scan.take() {
@@ -595,11 +351,10 @@ impl WCleanerApp {
     }
 
     pub(crate) fn start_clean_residuals_items(&mut self, picked: Vec<ResidualCleanupItem>) {
-        if picked.is_empty() {
+        if self.busy || picked.is_empty() {
             return;
         }
-        self.busy = true;
-        self.toast = None;
+        self.begin_busy_task(0);
         let (tx, rx) = mpsc::channel();
         let ctx = self.egui_ctx.clone();
         self.rx = Some(rx);
@@ -622,8 +377,10 @@ impl WCleanerApp {
     /// Runs the system-wide orphan scan (stale uninstall entries + orphan
     /// program folders) on a worker thread.
     pub(crate) fn start_orphan_scan(&mut self) {
-        self.busy = true;
-        self.toast = None;
+        if self.busy {
+            return;
+        }
+        self.begin_busy_task(0);
         let (tx, rx) = mpsc::channel();
         let ctx = self.egui_ctx.clone();
         self.rx = Some(rx);
@@ -651,11 +408,10 @@ impl WCleanerApp {
     }
 
     pub(crate) fn start_clean_orphans_items(&mut self, picked: Vec<OrphanItem>) {
-        if picked.is_empty() {
+        if self.busy || picked.is_empty() {
             return;
         }
-        self.busy = true;
-        self.toast = None;
+        self.begin_busy_task(0);
         let (tx, rx) = mpsc::channel();
         let ctx = self.egui_ctx.clone();
         self.rx = Some(rx);
@@ -666,46 +422,14 @@ impl WCleanerApp {
         });
     }
 
-    pub(crate) fn start_clean_ai_cache(&mut self, items: Vec<AiCacheItem>, mode: DeleteMode) {
-        if items.is_empty() {
-            self.toast = Some((
-                strings(self.settings.language)
-                    .status_nothing_selected
-                    .to_string(),
-                ToastKind::Warning,
-            ));
+    pub(crate) fn start_check_tweaks(&mut self, silent: bool) {
+        if self.busy {
             return;
         }
-        self.busy = true;
-        let (tx, rx) = mpsc::channel();
-        let ctx = self.egui_ctx.clone();
-        self.rx = Some(rx);
-
-        std::thread::spawn(move || {
-            let summary = clean_ai_cache_items(&items, mode);
-            let failed_set: HashSet<String> = summary
-                .failed_paths
-                .iter()
-                .map(|s| s.to_ascii_lowercase())
-                .collect();
-            let cleaned_ids: Vec<String> = items
-                .iter()
-                .filter(|i| !failed_set.contains(&i.path.to_string_lossy().to_ascii_lowercase()))
-                .map(|i| i.id.clone())
-                .collect();
-            let _ = tx.send(WorkerEvent::AiCacheCleaned {
-                summary,
-                cleaned_ids,
-                mode,
-            });
-            ctx.request_repaint();
-        });
-    }
-
-    pub(crate) fn start_check_tweaks(&mut self, silent: bool) {
-        self.busy = true;
-        if !silent {
-            self.toast = None;
+        let saved_toast = if silent { self.toast.clone() } else { None };
+        self.begin_busy_task(0);
+        if silent {
+            self.toast = saved_toast;
         }
         let rules: Vec<_> = self
             .tweak_db
@@ -729,6 +453,9 @@ impl WCleanerApp {
     }
 
     pub(crate) fn start_tweak_action(&mut self, apply: bool) {
+        if self.busy {
+            return;
+        }
         let picked: Vec<_> = self
             .tweak_db
             .rules
@@ -746,7 +473,7 @@ impl WCleanerApp {
             return;
         }
 
-        self.busy = true;
+        self.begin_busy_task(0);
         let (tx, rx) = mpsc::channel();
         let ctx = self.egui_ctx.clone();
         self.rx = Some(rx);
@@ -792,15 +519,11 @@ impl WCleanerApp {
     }
 
     pub(crate) fn start_scan_registry(&mut self) {
-        self.busy = true;
+        if self.busy {
+            return;
+        }
+        self.begin_busy_task(0);
         self.reg_scanned_once = true;
-        self.toast = None;
-        self.progress_done.store(0, Ordering::Relaxed);
-        self.progress_total.store(0, Ordering::Relaxed);
-        self.progress_complete_tab = None;
-        self.progress_complete_hint = None;
-        self.cancel_flag.store(true, Ordering::Relaxed);
-        self.cancel_flag = Arc::new(AtomicBool::new(false));
         let cancel = self.cancel_flag.clone();
         let (tx, rx) = mpsc::channel();
         let ctx = self.egui_ctx.clone();
@@ -849,12 +572,11 @@ impl WCleanerApp {
     }
 
     pub(crate) fn start_clean_registry_items(&mut self, picked: Vec<RegIssue>) {
-        if picked.is_empty() {
+        if self.busy || picked.is_empty() {
             return;
         }
         let cleaned_ids: Vec<String> = picked.iter().map(|i| i.id.clone()).collect();
-        self.busy = true;
-        self.toast = None;
+        self.begin_busy_task(0);
         let (tx, rx) = mpsc::channel();
         let ctx = self.egui_ctx.clone();
         self.rx = Some(rx);
@@ -873,8 +595,8 @@ impl WCleanerApp {
         if self.busy {
             return;
         }
-        self.busy = true;
-        self.toast = None;
+        self.begin_busy_task(0);
+        self.direct_expanded_id = None;
         if self
             .hero_status
             .as_ref()
@@ -883,12 +605,6 @@ impl WCleanerApp {
             self.hero_status = None;
             self.hero_status_hint = None;
         }
-        self.progress_done.store(0, Ordering::Relaxed);
-        self.progress_total.store(0, Ordering::Relaxed);
-        self.progress_complete_tab = None;
-        self.progress_complete_hint = None;
-        self.cancel_flag.store(true, Ordering::Relaxed);
-        self.cancel_flag = Arc::new(AtomicBool::new(false));
         let cancel = self.cancel_flag.clone();
         let enabled: Option<HashSet<String>> = if self.cleaner_filter == CleanerFilter::DefaultClean
         {
@@ -919,8 +635,8 @@ impl WCleanerApp {
         if selected.is_empty() {
             return;
         }
-        self.busy = true;
-        self.toast = None;
+        let total_files: u64 = selected.iter().map(|i| i.file_count).sum();
+        self.begin_busy_task(total_files);
         if self
             .hero_status
             .as_ref()
@@ -929,11 +645,6 @@ impl WCleanerApp {
             self.hero_status = None;
             self.hero_status_hint = None;
         }
-        self.cancel_flag.store(true, Ordering::Relaxed);
-        self.cancel_flag = Arc::new(AtomicBool::new(false));
-        let total_files: u64 = selected.iter().map(|i| i.file_count).sum();
-        self.progress_done.store(0, Ordering::Relaxed);
-        self.progress_total.store(total_files, Ordering::Relaxed);
         let mode = self.settings.clean_mode;
         let cancel = self.cancel_flag.clone();
         let done = self.progress_done.clone();
@@ -951,9 +662,8 @@ impl WCleanerApp {
         if self.busy {
             return;
         }
-        self.busy = true;
-        self.cancel_flag.store(true, Ordering::Relaxed);
-        self.cancel_flag = Arc::new(AtomicBool::new(false));
+        self.begin_busy_task(0);
+        self.mig_busy_kind = Some(MigrationBusyKind::Restore);
         let cancel = self.cancel_flag.clone();
         let (tx, rx) = mpsc::channel();
         let ctx = self.egui_ctx.clone();
@@ -967,18 +677,27 @@ impl WCleanerApp {
     }
 
     pub(crate) fn start_migration_precheck(&mut self) {
+        if self.busy {
+            return;
+        }
         let src = self.mig_source_input.trim().trim_matches('"');
         let dst = self.mig_target_input.trim().trim_matches('"');
         if src.is_empty() || dst.is_empty() {
-            self.toast = Some(("请先填写或选择源目录与目标目录".into(), ToastKind::Warning));
+            let en = matches!(self.settings.language, Lang::EnUs);
+            self.toast = Some((
+                if en {
+                    "Please enter or choose both source and destination folders".into()
+                } else {
+                    "请先填写或选择源目录与目标目录".into()
+                },
+                ToastKind::Warning,
+            ));
             return;
         }
         let source = PathBuf::from(src);
         let target_root = PathBuf::from(dst);
-        if self.busy {
-            return;
-        }
-        self.busy = true;
+        self.begin_busy_task(0);
+        self.mig_busy_kind = Some(MigrationBusyKind::Precheck);
         self.mig_precheck = None;
         let (tx, rx) = mpsc::channel();
         let ctx = self.egui_ctx.clone();
@@ -998,12 +717,9 @@ impl WCleanerApp {
         }
         let source = PathBuf::from(src);
         let target_root = PathBuf::from(dst);
-        self.busy = true;
+        self.begin_busy_task(100);
+        self.mig_busy_kind = Some(MigrationBusyKind::Execute);
         self.mig_confirm_open = false;
-        self.cancel_flag.store(true, Ordering::Relaxed);
-        self.cancel_flag = Arc::new(AtomicBool::new(false));
-        self.progress_done.store(0, Ordering::Relaxed);
-        self.progress_total.store(100, Ordering::Relaxed);
         let cancel = self.cancel_flag.clone();
         let pd = self.progress_done.clone();
         let pt = self.progress_total.clone();
@@ -1027,56 +743,55 @@ impl WCleanerApp {
     }
 
     pub(crate) fn start_analyze_disk(&mut self) {
+        if self.busy {
+            return;
+        }
         if !self.disk_target.is_dir() {
             let s = strings(self.settings.language);
             let path = self.disk_target.display().to_string();
             self.toast = Some((fill(s.disk_target_missing, &[&path]), ToastKind::Warning));
             return;
         }
-        self.busy = true;
-        self.toast = None;
-        self.disk_nav_path.clear();
-        self.disk_progress_files.store(0, Ordering::Relaxed);
-        self.disk_progress_bytes.store(0, Ordering::Relaxed);
         let expected_used = drive_free_total(&self.disk_target)
             .map(|(avail, total)| total.saturating_sub(avail))
             .unwrap_or(0);
-        self.progress_done.store(0, Ordering::Relaxed);
-        self.progress_total.store(expected_used, Ordering::Relaxed);
-        self.progress_complete_tab = None;
-        self.progress_complete_hint = None;
-        self.cancel_flag.store(true, Ordering::Relaxed);
-        self.cancel_flag = Arc::new(AtomicBool::new(false));
+        self.begin_busy_task(expected_used);
+        self.disk_nav_path.clear();
+        self.disk_progress_files.store(0, Ordering::Relaxed);
+        self.disk_progress_bytes.store(0, Ordering::Relaxed);
 
         let lang = self.settings.language;
         let target = self.disk_target.clone();
-        self.disk_capability = Some(wcleaner_core::mft_scan::probe_volume(&target));
-        let capability_path = target.clone();
+        let is_volume_root = target.parent().is_none();
         let cancel = self.cancel_flag.clone();
         let pf = self.disk_progress_files.clone();
         let pb = self.disk_progress_bytes.clone();
+        let pd = self.progress_done.clone();
+        let pt = self.progress_total.clone();
         let (tx, rx) = mpsc::channel();
         let ctx = self.egui_ctx.clone();
         self.rx = Some(rx);
 
         std::thread::spawn(move || {
-            let node = if wcleaner_core::mft_scan::probe_volume(&capability_path).supports_raw_mft {
+            let node = if is_volume_root
+                && wcleaner_core::mft_scan::probe_volume(&target).supports_raw_mft
+            {
                 let pf_mft = pf.clone();
-                let pb_mft = pb.clone();
-                let progress_cb = move |records: u64, bytes: Option<u64>| {
+                let pd_mft = pd.clone();
+                let pt_mft = pt.clone();
+                let progress_cb = move |records: u64, total_records: Option<u64>| {
                     pf_mft.store(records, Ordering::Relaxed);
-                    if let Some(b) = bytes {
-                        pb_mft.store(b, Ordering::Relaxed);
+                    pd_mft.store(records, Ordering::Relaxed);
+                    if let Some(tot) = total_records {
+                        pt_mft.store(tot, Ordering::Relaxed);
                     }
                 };
-                match wcleaner_core::mft_scan::scan_volume(
-                    &capability_path,
-                    &cancel,
-                    Some(&progress_cb),
-                ) {
+                match wcleaner_core::mft_scan::scan_volume(&target, &cancel, Some(&progress_cb)) {
                     Ok(node) => Some(node),
                     Err(err) => {
                         eprintln!("MFT 扫描回退到目录遍历：{err}");
+                        pd.store(0, Ordering::Relaxed);
+                        pt.store(expected_used, Ordering::Relaxed);
                         analyze_disk(&target, &cancel, &pf, &pb, lang)
                     }
                 }
@@ -1105,27 +820,6 @@ impl WCleanerApp {
                                     Some((fill(s.dup_added_folder, &[&shown]), ToastKind::Info));
                             }
                         }
-                        FolderPickTarget::AiProject => {
-                            if !self.ai_project_roots.contains(&dir) {
-                                self.ai_project_roots.push(dir.clone());
-                                if !self.busy {
-                                    self.start_scan_ai_cache();
-                                } else {
-                                    let s = strings(self.settings.language);
-                                    let shown = dir.display().to_string();
-                                    self.toast = Some((
-                                        fill(s.ai_added_project, &[&shown]),
-                                        ToastKind::Info,
-                                    ));
-                                }
-                            }
-                        }
-                        FolderPickTarget::DiskAnalyze => {
-                            self.disk_target = dir;
-                            if !self.busy {
-                                self.start_analyze_disk();
-                            }
-                        }
                         FolderPickTarget::MigrationSource => {
                             self.mig_source_input = dir.display().to_string();
                             self.mig_precheck = None;
@@ -1138,6 +832,67 @@ impl WCleanerApp {
                 }
                 Ok(None) | Err(mpsc::TryRecvError::Disconnected) => {
                     self.folder_rx = None;
+                }
+                Err(mpsc::TryRecvError::Empty) => {}
+            }
+        }
+
+        // 1.2. Poll network diagnostics/repair worker regardless of active tab
+        if let Some(rx) = &self.net_rx {
+            use wcleaner_core::tweaks::NetworkCheckStatus;
+            let en = matches!(self.settings.language, Lang::EnUs);
+            match rx.try_recv() {
+                Ok(NetWorkerEvent::Diagnosed(checks)) => {
+                    self.net_disable_proxy = checks
+                        .iter()
+                        .any(|c| c.id == "proxy" && c.status != NetworkCheckStatus::Ok);
+                    self.net_checks = checks;
+                    self.net_busy = false;
+                    self.net_rx = None;
+                }
+                Ok(NetWorkerEvent::Repaired { summary, checks }) => {
+                    self.net_checks = checks;
+                    self.net_busy = false;
+                    self.net_rx = None;
+                    let ok_cnt = summary.succeeded.len();
+                    let fail_cnt = summary.failed.len();
+                    let mut text = if fail_cnt == 0 {
+                        if en {
+                            format!("Completed {ok_cnt} repair step(s) and rechecked")
+                        } else {
+                            format!("已完成 {ok_cnt} 项修复并重新检测")
+                        }
+                    } else if en {
+                        format!(
+                            "Ran {ok_cnt} step(s), {fail_cnt} failed ({})",
+                            summary.failed.join("; ")
+                        )
+                    } else {
+                        format!(
+                            "已执行 {ok_cnt} 项，{} 项失败（{}）",
+                            fail_cnt,
+                            summary.failed.join("；")
+                        )
+                    };
+                    if summary.needs_reboot {
+                        text.push_str(if en {
+                            " · Restart PC to finish Winsock reset"
+                        } else {
+                            " · 请重启电脑使 Winsock 重置生效"
+                        });
+                    }
+                    self.net_repair_msg = Some((
+                        text,
+                        if fail_cnt == 0 {
+                            ToastKind::Success
+                        } else {
+                            ToastKind::Warning
+                        },
+                    ));
+                }
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    self.net_busy = false;
+                    self.net_rx = None;
                 }
                 Err(mpsc::TryRecvError::Empty) => {}
             }
@@ -1166,6 +921,7 @@ impl WCleanerApp {
                             Some((fill(s.toast_close_failed, &[&joined]), ToastKind::Warning));
                     }
                     if !remaining.is_empty() {
+                        self.busy = false;
                         self.confirm_modal = Some(ConfirmAction::CloseUninstallProcesses {
                             apps,
                             processes: remaining,
@@ -1226,6 +982,7 @@ impl WCleanerApp {
                 Ok(_) => {}
                 Err(mpsc::TryRecvError::Disconnected) => {
                     self.uninstall_watch_rx = None;
+                    self.busy = false;
                 }
                 Err(mpsc::TryRecvError::Empty) => {}
             }
@@ -1250,151 +1007,8 @@ impl WCleanerApp {
             self.progress_total.store(0, Ordering::Relaxed);
             self.rx = None;
 
+            let en = matches!(self.settings.language, Lang::EnUs);
             match ev {
-                WorkerEvent::LoadedEntries {
-                    detected,
-                    total_parsed,
-                } => {
-                    self.total_parsed_rules = total_parsed;
-                    self.selected_entries = detected
-                        .iter()
-                        .filter(|e| e.warning.is_none())
-                        .map(|e| e.name.clone())
-                        .collect();
-                    self.entries = detected;
-                }
-                WorkerEvent::ScanFinished(results) => {
-                    let total_bytes: u64 = results
-                        .iter()
-                        .flat_map(|r| r.files.iter())
-                        .map(|f| f.size)
-                        .sum();
-                    let total_files: usize = results.iter().map(|r| r.files.len()).sum();
-                    self.scan_selected_files = results
-                        .iter()
-                        .flat_map(|r| r.files.iter().map(|f| f.path.clone()))
-                        .collect();
-                    self.scan_results = results;
-                    let s = strings(self.settings.language);
-                    if !self.scan_results.is_empty() {
-                        // Auto-jump to results when hits are found
-                        self.direct_showing_results = true;
-                        let mut msg = fill(
-                            s.scan_summary,
-                            &[
-                                &self.scan_results.len().to_string(),
-                                &total_files.to_string(),
-                                &format_bytes(total_bytes),
-                            ],
-                        );
-                        let total_truncated: usize = self
-                            .scan_results
-                            .iter()
-                            .map(|r| r.depth_truncated_dirs)
-                            .sum();
-                        if total_truncated > 0 {
-                            msg.push_str(&fill(s.scan_depth_cap, &[&total_truncated.to_string()]));
-                        }
-                        self.toast = Some((msg, ToastKind::Info));
-                    } else {
-                        self.toast = Some((s.scan_clean.to_string(), ToastKind::Success));
-                    }
-                }
-                WorkerEvent::CleanFinished {
-                    freed_bytes,
-                    deleted_items,
-                    skipped_files,
-                    permission_denied_files,
-                    skipped_entries,
-                    closed_apps,
-                    sys_cleaner_ran,
-                    quarantined_files,
-                    quarantined_bytes,
-                    protected_files,
-                } => {
-                    self.scan_results.clear();
-                    self.scan_selected_files.clear();
-                    self.expanded_scan_entry = None;
-                    self.cleaner_filter = CleanerFilter::DefaultClean;
-                    // Quarantined items count as cleaned for history purposes;
-                    // freed bytes stay honest (0 until the quarantine is purged).
-                    self.settings
-                        .record_clean(freed_bytes, deleted_items + quarantined_files);
-                    let s = strings(self.settings.language);
-                    let mut extras = Vec::new();
-                    if closed_apps > 0 {
-                        extras.push(fill(s.clean_closed_apps, &[&closed_apps.to_string()]));
-                    }
-                    if sys_cleaner_ran {
-                        extras.push(s.clean_sys_done.to_string());
-                    }
-                    let extra_note = if extras.is_empty() {
-                        String::new()
-                    } else {
-                        format!("（{}）", extras.join(" · "))
-                    };
-                    let detail = if skipped_files > 0 && !skipped_entries.is_empty() {
-                        let top: Vec<String> = skipped_entries
-                            .iter()
-                            .take(3)
-                            .map(|(n, c)| format!("{} ({})", n, c))
-                            .collect();
-                        let joined = top.join(s.clean_list_sep);
-                        fill(s.clean_detail, &[&joined])
-                    } else {
-                        String::new()
-                    };
-                    let msg = if quarantined_files > 0 {
-                        let mut m = fill(
-                            s.clean_quarantined,
-                            &[
-                                &extra_note,
-                                &quarantined_files.to_string(),
-                                &format_bytes(quarantined_bytes),
-                            ],
-                        );
-                        if skipped_files > 0 {
-                            m.push('，');
-                            m.push_str(&fill(s.clean_skipped_count, &[&skipped_files.to_string()]));
-                        }
-                        if protected_files > 0 {
-                            m.push('，');
-                            m.push_str(&fill(
-                                s.clean_skipped_count,
-                                &[&protected_files.to_string()],
-                            ));
-                        }
-                        m.push_str(&detail);
-                        m
-                    } else if skipped_files > 0 {
-                        fill(
-                            s.clean_skipped,
-                            &[
-                                &extra_note,
-                                &deleted_items.to_string(),
-                                &format_bytes(freed_bytes),
-                                &skipped_files.to_string(),
-                                &detail,
-                            ],
-                        )
-                    } else {
-                        fill(
-                            s.clean_done,
-                            &[
-                                &extra_note,
-                                &deleted_items.to_string(),
-                                &format_bytes(freed_bytes),
-                            ],
-                        )
-                    };
-                    self.toast = Some((msg, ToastKind::Success));
-
-                    // If any files failed due to PermissionDenied and we are not elevated, prompt UAC
-                    if permission_denied_files > 0 && !is_running_as_admin() {
-                        self.confirm_modal =
-                            Some(ConfirmAction::ElevateForClean(permission_denied_files));
-                    }
-                }
                 WorkerEvent::QuarantineRestored { restored, failed } => {
                     let s = strings(self.settings.language);
                     self.toast = Some((
@@ -1414,6 +1028,9 @@ impl WCleanerApp {
                     batches,
                     freed_bytes,
                 } => {
+                    if freed_bytes > 0 {
+                        self.settings.record_clean(freed_bytes, batches);
+                    }
                     let s = strings(self.settings.language);
                     self.toast = Some((
                         fill(
@@ -1453,6 +1070,11 @@ impl WCleanerApp {
                         g.reclaimable_bytes = g.files.iter().skip(1).map(|f| f.size).sum();
                     }
                     self.dup_groups.retain(|g| g.files.len() >= 2);
+                    if let Some(exp) = &self.expanded_dup_group {
+                        if !self.dup_groups.iter().any(|g| g.id == *exp) {
+                            self.expanded_dup_group = None;
+                        }
+                    }
 
                     let s = strings(self.settings.language);
                     let msg = match mode {
@@ -1482,35 +1104,39 @@ impl WCleanerApp {
                         },
                     ));
                 }
-                WorkerEvent::AiCacheScanned(items) => {
-                    let total_bytes: u64 = items.iter().map(|i| i.size).sum();
-                    self.ai_selected = items
+                WorkerEvent::LargeFilesDeleted {
+                    summary,
+                    deleted_paths,
+                } => {
+                    self.settings
+                        .record_clean(summary.freed_bytes, summary.deleted_count);
+                    let removed: HashSet<String> = deleted_paths
                         .iter()
-                        .filter(|i| i.default_selected)
-                        .map(|i| i.id.clone())
+                        .map(|p| p.to_string_lossy().to_ascii_lowercase())
                         .collect();
-                    self.ai_items = items;
-                    let s = strings(self.settings.language);
-                    let msg = if self.ai_items.is_empty() {
-                        s.ai_scan_none.to_string()
-                    } else {
-                        fill(
-                            s.ai_scan_found,
-                            &[
-                                &self.ai_items.len().to_string(),
-                                &format_bytes(total_bytes),
-                                &self.ai_selected.len().to_string(),
-                            ],
-                        )
-                    };
-                    self.toast = None;
-                    self.hero_status = Some((
-                        ActiveTab::Cleaner,
-                        msg,
-                        if self.ai_items.is_empty() {
-                            ToastKind::Success
+                    self.large_selected
+                        .retain(|p| !removed.contains(&p.to_string_lossy().to_ascii_lowercase()));
+                    self.large_results.retain(|i| {
+                        !removed.contains(&i.path.to_string_lossy().to_ascii_lowercase())
+                    });
+                    let ok = summary.deleted_count;
+                    let fail = summary.failed_count;
+                    self.toast = Some((
+                        if en {
+                            format!(
+                                "Removed {ok} file(s) ({}), {fail} failed",
+                                format_bytes(summary.freed_bytes)
+                            )
                         } else {
-                            ToastKind::Info
+                            format!(
+                                "已清理 {ok} 个大文件（{}），失败 {fail} 项",
+                                format_bytes(summary.freed_bytes)
+                            )
+                        },
+                        if fail > 0 {
+                            ToastKind::Warning
+                        } else {
+                            ToastKind::Success
                         },
                     ));
                 }
@@ -1538,20 +1164,31 @@ impl WCleanerApp {
                         &[&cleaned.to_string(), &failed.to_string()],
                     );
                     if !errors.is_empty() {
-                        let brief = errors.iter().take(2).cloned().collect::<Vec<_>>().join("；");
-                        msg.push_str(&format!("（{}）", brief));
+                        let sep = if en { "; " } else { "；" };
+                        let brief = errors.iter().take(2).cloned().collect::<Vec<_>>().join(sep);
+                        msg.push_str(&format!(" ({brief})"));
                     }
                     self.hero_status = Some((
                         ActiveTab::Uninstall,
                         if failed == 0 {
-                            format!("已清理 {cleaned} 项残留")
+                            if en {
+                                format!("Cleaned {cleaned} residual(s)")
+                            } else {
+                                format!("已清理 {cleaned} 项残留")
+                            }
+                        } else if en {
+                            format!("Cleaned {cleaned} · Failed {failed}")
                         } else {
                             format!("已清理 {cleaned} 项 · 失败 {failed} 项")
                         },
                         kind,
                     ));
                     if needs_elevation && !is_running_as_admin() && !failed_items.is_empty() {
-                        msg.push_str(" — 需要管理员权限删除 Program Files 或 HKLM 残留");
+                        msg.push_str(if en {
+                            " — Administrator rights required for Program Files or HKLM items"
+                        } else {
+                            " — 需要管理员权限删除 Program Files 或 HKLM 残留"
+                        });
                         self.pending_elevated_task =
                             Some(PendingElevatedTask::Residuals(failed_items));
                         self.confirm_modal = Some(ConfirmAction::ElevateForClean(failed));
@@ -1600,9 +1237,6 @@ impl WCleanerApp {
                 }
                 WorkerEvent::OrphansCleaned(summary) => {
                     self.busy = false;
-                    if let Some(stats) = self.overview_stats.as_mut() {
-                        stats.3 = 0;
-                    }
                     let s = strings(self.settings.language);
                     let bad = summary.dirs_failed + summary.reg_failed;
                     let mut msg = fill(
@@ -1617,9 +1251,22 @@ impl WCleanerApp {
                     self.hero_status = Some((
                         ActiveTab::Uninstall,
                         if bad == 0 {
+                            if en {
+                                format!(
+                                    "Cleaned {} folder(s) · {} registry key(s)",
+                                    summary.dirs_cleaned, summary.reg_cleaned
+                                )
+                            } else {
+                                format!(
+                                    "已清理 {} 目录 · {} 注册表项",
+                                    summary.dirs_cleaned, summary.reg_cleaned
+                                )
+                            }
+                        } else if en {
                             format!(
-                                "已清理 {} 目录 · {} 注册表项",
-                                summary.dirs_cleaned, summary.reg_cleaned
+                                "Cleaned {} · Failed {}",
+                                summary.dirs_cleaned + summary.reg_cleaned,
+                                bad
                             )
                         } else {
                             format!(
@@ -1638,7 +1285,11 @@ impl WCleanerApp {
                         && !is_running_as_admin()
                         && !summary.failed_items.is_empty()
                     {
-                        msg.push_str(" — 需要管理员权限删除 Program Files 或 HKLM 残留");
+                        msg.push_str(if en {
+                            " — Administrator rights required for Program Files or HKLM items"
+                        } else {
+                            " — 需要管理员权限删除 Program Files 或 HKLM 残留"
+                        });
                         self.pending_elevated_task =
                             Some(PendingElevatedTask::Orphans(summary.failed_items));
                         self.confirm_modal = Some(ConfirmAction::ElevateForClean(bad));
@@ -1648,54 +1299,6 @@ impl WCleanerApp {
                     } else {
                         None
                     };
-                }
-                WorkerEvent::AiCacheCleaned {
-                    summary,
-                    cleaned_ids,
-                    mode,
-                } => {
-                    self.settings
-                        .record_clean(summary.freed_bytes, summary.deleted_count);
-                    let id_set: HashSet<String> = cleaned_ids.into_iter().collect();
-                    self.ai_selected.retain(|id| !id_set.contains(id));
-                    self.ai_items.retain_mut(|item| {
-                        if !id_set.contains(&item.id) {
-                            return true;
-                        }
-                        if !item.path.exists() {
-                            return false;
-                        }
-                        item.size = wcleaner_core::duplicates::path_size(&item.path);
-                        item.size > 0
-                    });
-
-                    let s = strings(self.settings.language);
-                    let msg = match mode {
-                        DeleteMode::RecycleBin => fill(
-                            s.ai_cleaned_recycle,
-                            &[
-                                &summary.deleted_count.to_string(),
-                                &format_bytes(summary.freed_bytes),
-                                &summary.failed_count.to_string(),
-                            ],
-                        ),
-                        DeleteMode::Permanent => fill(
-                            s.ai_cleaned_permanent,
-                            &[
-                                &summary.deleted_count.to_string(),
-                                &format_bytes(summary.freed_bytes),
-                                &summary.failed_count.to_string(),
-                            ],
-                        ),
-                    };
-                    self.toast = Some((
-                        msg,
-                        if summary.deleted_count == 0 && summary.failed_count > 0 {
-                            ToastKind::Warning
-                        } else {
-                            ToastKind::Success
-                        },
-                    ));
                 }
                 WorkerEvent::TweaksChecked { states, silent } => {
                     self.tweak_states = states.into_iter().collect();
@@ -1755,8 +1358,6 @@ impl WCleanerApp {
                         && summary.backup_path.is_none()
                         && summary.deleted_count == 0;
                     if backup_failed {
-                        // Core aborts when the restorable backup cannot be created, so
-                        // keep the items listed and warn instead of reporting success.
                         let s = strings(self.settings.language);
                         self.toast = Some((s.reg_backup_failed.to_string(), ToastKind::Warning));
                     } else {
@@ -1774,9 +1375,6 @@ impl WCleanerApp {
                             .collect();
                         self.reg_issues.retain(|i| !removed.contains(&i.id));
                         self.reg_selected.retain(|id| !removed.contains(id));
-                        if let Some(stats) = self.overview_stats.as_mut() {
-                            stats.2 = self.reg_issues.len();
-                        }
 
                         let s = strings(self.settings.language);
                         let mut msg = fill(s.reg_clean_done, &[&summary.deleted_count.to_string()]);
@@ -1792,7 +1390,16 @@ impl WCleanerApp {
                         self.hero_status = Some((
                             ActiveTab::Registry,
                             if summary.failed_count == 0 {
-                                format!("已清理 {} 项注册表", summary.deleted_count)
+                                if en {
+                                    format!("Cleaned {} registry item(s)", summary.deleted_count)
+                                } else {
+                                    format!("已清理 {} 项注册表", summary.deleted_count)
+                                }
+                            } else if en {
+                                format!(
+                                    "Cleaned {} · Failed {}",
+                                    summary.deleted_count, summary.failed_count
+                                )
                             } else {
                                 format!(
                                     "已清理 {} 项 · 失败 {} 项",
@@ -1809,7 +1416,11 @@ impl WCleanerApp {
                             && !is_running_as_admin()
                             && !summary.failed_items.is_empty()
                         {
-                            msg.push_str(" — HKLM 项需管理员权限");
+                            msg.push_str(if en {
+                                " — HKLM entries require Administrator rights"
+                            } else {
+                                " — HKLM 项需管理员权限"
+                            });
                             self.pending_elevated_task =
                                 Some(PendingElevatedTask::Registry(summary.failed_items));
                             self.confirm_modal =
@@ -1831,6 +1442,7 @@ impl WCleanerApp {
                         .collect();
                     self.direct_results = items;
                     self.direct_showing_results = true;
+                    self.direct_expanded_id = None;
                     self.toast = None;
                     if self
                         .hero_status
@@ -1855,24 +1467,19 @@ impl WCleanerApp {
                     let cleaned: HashSet<String> = summary.cleaned_ids.iter().cloned().collect();
                     self.direct_results.retain(|i| !cleaned.contains(&i.id));
                     self.direct_selected_results.retain(|id| !cleaned.contains(id));
-                    let freed = if summary.quarantined_files > 0 {
-                        summary.quarantined_bytes
-                    } else {
-                        summary.freed_bytes
-                    };
-                    let items_cnt = if summary.quarantined_files > 0 {
-                        summary.quarantined_files
-                    } else {
-                        summary.deleted_files
-                    };
-                    if items_cnt > 0 {
-                        self.settings.record_clean(freed, items_cnt);
+                    if self
+                        .direct_expanded_id
+                        .as_ref()
+                        .is_some_and(|id| cleaned.contains(id))
+                    {
+                        self.direct_expanded_id = None;
                     }
-                    if let Some(stats) = self.overview_stats.as_mut() {
-                        stats.0 = 0;
-                        stats.1 = 0;
+                    // Quarantining moves files on the same volume (0 bytes freed until purged);
+                    // keep history's freed_bytes honest by recording only actually freed bytes.
+                    let items_cnt = summary.deleted_files + summary.quarantined_files;
+                    if items_cnt > 0 || summary.freed_bytes > 0 {
+                        self.settings.record_clean(summary.freed_bytes, items_cnt);
                     }
-                    let en = matches!(self.settings.language, Lang::EnUs);
                     let is_admin = is_running_as_admin();
                     let other_files = summary
                         .failed_files
@@ -2008,31 +1615,59 @@ impl WCleanerApp {
                 }
                 WorkerEvent::MigrationRestored { id, result } => {
                     self.busy = false;
+                    self.mig_busy_kind = None;
                     self.migration_restore_id = None;
                     self.migration_records = wcleaner_core::migration::list_records();
                     self.toast = Some(match result {
-                        Ok(()) => (format!("迁移 {} 已还原", id), ToastKind::Success),
+                        Ok(()) => (
+                            if en {
+                                format!("Migration {id} restored")
+                            } else {
+                                format!("迁移 {id} 已还原")
+                            },
+                            ToastKind::Success,
+                        ),
                         Err(e) => (
-                            format!("迁移还原未完成，数据保留：{}", e),
+                            if en {
+                                format!("Restore incomplete, data preserved: {e}")
+                            } else {
+                                format!("迁移还原未完成，数据保留：{e}")
+                            },
                             ToastKind::Warning,
                         ),
                     });
                 }
                 WorkerEvent::MigrationPrechecked(report) => {
                     self.busy = false;
+                    self.mig_busy_kind = None;
                     let ok = report.ok();
                     self.toast = Some(if ok {
                         (
-                            format!(
-                                "预检通过：{} 个文件（{}），可以执行迁移",
-                                report.source_files,
-                                format_bytes(report.source_size)
-                            ),
+                            if en {
+                                format!(
+                                    "Precheck passed: {} file(s) ({}), ready to migrate",
+                                    report.source_files,
+                                    format_bytes(report.source_size)
+                                )
+                            } else {
+                                format!(
+                                    "预检通过：{} 个文件（{}），可以执行迁移",
+                                    report.source_files,
+                                    format_bytes(report.source_size)
+                                )
+                            },
                             ToastKind::Success,
                         )
                     } else {
                         (
-                            format!("预检发现 {} 项阻断问题，请先处理", report.issues.len()),
+                            if en {
+                                format!(
+                                    "Precheck found {} blocking issue(s)",
+                                    report.issues.len()
+                                )
+                            } else {
+                                format!("预检发现 {} 项阻断问题，请先处理", report.issues.len())
+                            },
                             ToastKind::Warning,
                         )
                     });
@@ -2040,6 +1675,7 @@ impl WCleanerApp {
                 }
                 WorkerEvent::MigrationExecuted(result) => {
                     self.busy = false;
+                    self.mig_busy_kind = None;
                     self.progress_total.store(0, Ordering::Relaxed);
                     self.progress_done.store(0, Ordering::Relaxed);
                     self.migration_records = wcleaner_core::migration::list_records();
@@ -2047,13 +1683,21 @@ impl WCleanerApp {
                         Ok(rec) => {
                             self.mig_precheck = None;
                             self.toast = Some((
-                                format!("迁移完成：{} → {}", rec.source, rec.target),
+                                if en {
+                                    format!("Migrated: {} → {}", rec.source, rec.target)
+                                } else {
+                                    format!("迁移完成：{} → {}", rec.source, rec.target)
+                                },
                                 ToastKind::Success,
                             ));
                         }
                         Err(e) => {
                             self.toast = Some((
-                                format!("迁移未完成（已自动回滚/保留原数据）：{e}"),
+                                if en {
+                                    format!("Migration failed (rolled back / original kept): {e}")
+                                } else {
+                                    format!("迁移未完成（已自动回滚/保留原数据）：{e}")
+                                },
                                 ToastKind::Warning,
                             ));
                         }

@@ -8,16 +8,9 @@ impl WCleanerApp {
             return;
         }
         let target = self.empty_target.clone();
-        self.busy = true;
-        self.toast = None;
-        self.progress_done.store(0, Ordering::Relaxed);
-        self.progress_total.store(0, Ordering::Relaxed);
-        self.progress_complete_tab = None;
-        self.progress_complete_hint = None;
+        self.begin_busy_task(0);
         self.empty_results.clear();
         self.empty_selected.clear();
-        self.cancel_flag.store(true, Ordering::Relaxed);
-        self.cancel_flag = Arc::new(AtomicBool::new(false));
         let cancel = self.cancel_flag.clone();
         let (tx, rx) = mpsc::channel();
         let ctx = self.egui_ctx.clone();
@@ -166,6 +159,10 @@ impl WCleanerApp {
                             egui::FontId::proportional(11.2),
                             pal.text_muted,
                         );
+                        if resp.hovered() {
+                            resp.clone().on_hover_text(&path_str);
+                        }
+                        let mut open_clicked = false;
                         let mut right_ui = ui.new_child(
                             egui::UiBuilder::new()
                                 .max_rect(right_rect)
@@ -179,10 +176,11 @@ impl WCleanerApp {
                         )
                         .clicked()
                         {
+                            open_clicked = true;
                             open_folder_in_explorer(dir);
                         }
 
-                        if resp.clicked() {
+                        if !open_clicked && resp.clicked() {
                             if checked {
                                 self.empty_selected.remove(dir);
                             } else {
@@ -216,7 +214,11 @@ impl WCleanerApp {
             self.empty_results.retain(|p| p.exists());
             self.empty_selected.retain(|p| p.exists());
             self.toast = Some((
-                format!("空文件夹清理完成：删除 {cleaned} 项，失败 {failed} 项"),
+                if en {
+                    format!("Empty folders cleaned: {cleaned} removed, {failed} failed")
+                } else {
+                    format!("空文件夹清理完成：删除 {cleaned} 项，失败 {failed} 项")
+                },
                 if failed > 0 {
                     ToastKind::Warning
                 } else {

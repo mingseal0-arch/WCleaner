@@ -22,7 +22,7 @@ use eframe::egui::{
 };
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver};
 use std::sync::Arc;
 use theme::{
@@ -31,10 +31,6 @@ use theme::{
     primary_cta_button, render_list_panel, segmented_pills_inline,
     status_badge, vector_checkbox_row, Palette, VecIcon,
 };
-use wcleaner_core::ai_cache::{
-    clean_ai_cache_items, scan_ai_and_build_caches, AiCacheItem,
-};
-use wcleaner_core::detector::DetectionService;
 use wcleaner_core::disk_analyzer::{
     analyze_disk, list_available_drives, take_skipped_dir_count, DiskNode,
 };
@@ -43,18 +39,14 @@ use wcleaner_core::duplicates::{
     DuplicateGroup, DuplicateReason, DuplicateScanOptions,
 };
 use wcleaner_core::i18n::{fill, strings, Lang};
-use wcleaner_core::mft_scan::VolumeScanCapability;
-use wcleaner_core::models::{format_bytes, CleanMode, CleanerEntry, ScanResult};
-use wcleaner_core::parser::Winapp2Parser;
+use wcleaner_core::models::{format_bytes, CleanMode};
 use wcleaner_core::process_guard::{
-    close_locking_apps, close_uninstall_processes, detect_running_locking_apps,
-    detect_uninstall_processes, LockingApp, UninstallProcess,
+    close_uninstall_processes, detect_uninstall_processes, UninstallProcess,
 };
 use wcleaner_core::quarantine::QuarantineBatchSummary;
 use wcleaner_core::reg_cleaner::{
     clean_registry_issues, scan_registry_issues, RegCleanSummary, RegIssue, RegIssueKind,
 };
-use wcleaner_core::scanner::CleaningService;
 use wcleaner_core::settings::{AppSettings, ThemeMode};
 use wcleaner_core::tweaks::{localize_tweak_category, TweakDatabase, TweakState};
 use wcleaner_core::uninstall::{
@@ -62,38 +54,23 @@ use wcleaner_core::uninstall::{
     scan_residuals, InstalledApp, OrphanCleanSummary, OrphanItem, OrphanKind, ResidualCleanupItem,
     ResidualKind,
 };
-use wcleaner_core::{
-    custom_rules_dir, resolve_data_file, EMBEDDED_WINAPP2_INI,
-    EMBEDDED_WINAPP_CN_INI,
-};
 
 use helpers::*;
 use types::*;
 
 pub(crate) struct WCleanerApp {
     tab: ActiveTab,
-    last_main_tab: ActiveTab,
     settings: AppSettings,
     search_query: String,
 
     // Direct multi-category cleaner state (Windows / Browser / App / AI)
+    cleaner_filter: CleanerFilter,
     direct_catalog: Vec<wcleaner_core::direct_cleaner::DirectCleanItem>,
     direct_catalog_selected: HashSet<String>,
     direct_results: Vec<wcleaner_core::direct_cleaner::DirectCleanItem>,
     direct_selected_results: HashSet<String>,
     direct_showing_results: bool,
     direct_expanded_id: Option<String>,
-
-    // Cleaner state (legacy fields retained for worker compatibility)
-    cleaner_filter: CleanerFilter,
-    entries: Vec<CleanerEntry>,
-    selected_entries: HashSet<String>,
-    total_parsed_rules: usize,
-    scan_results: Vec<ScanResult>,
-    scan_selected_files: HashSet<String>,
-    scan_file_limits: HashMap<String, usize>,
-    expanded_scan_entry: Option<String>,
-    source_modal: Option<(String, String)>,
 
     // Duplicates state
     dup_filter: DupFilter,
@@ -103,15 +80,7 @@ pub(crate) struct WCleanerApp {
     expanded_dup_group: Option<String>,
     dup_path_input: String,
 
-    // AI & Build Cache state (merged into the Cleaner tab as a filter view)
-    ai_project_roots: Vec<PathBuf>,
-    ai_items: Vec<AiCacheItem>,
-    ai_selected: HashSet<String>,
-    expanded_ai_group: Option<String>,
-    ai_path_input: String,
-
     // Software uninstaller state
-    uninstall_filter: UninstallFilter,
     uninstall_apps: Vec<InstalledApp>,
     uninstall_selected: HashSet<String>,
     uninstall_loaded: bool,
@@ -135,7 +104,6 @@ pub(crate) struct WCleanerApp {
     disk_progress_bytes: Arc<AtomicU64>,
     disk_only_dirs: bool,
     disk_chart_expanded: bool,
-    disk_capability: Option<VolumeScanCapability>,
     migration_records: Vec<wcleaner_core::migration::MigrationRecord>,
     migration_restore_id: Option<String>,
 
@@ -144,6 +112,7 @@ pub(crate) struct WCleanerApp {
     mig_target_input: String,
     mig_precheck: Option<wcleaner_core::migration::PrecheckReport>,
     mig_confirm_open: bool,
+    mig_busy_kind: Option<MigrationBusyKind>,
 
     // Tweaks state
     tweak_sub_tab: TweakSubTab,
@@ -167,8 +136,6 @@ pub(crate) struct WCleanerApp {
     net_refresh_arp: bool,
     net_reset_winsock: bool,
     net_repair_msg: Option<(String, ToastKind)>,
-    // Overview dashboard checkup summary: (cache_count, cache_bytes, reg_count, orphan_count)
-    overview_stats: Option<(usize, u64, usize, usize)>,
     // Large files finder
     large_all_drives: bool,
     large_target: PathBuf,
@@ -194,7 +161,6 @@ pub(crate) struct WCleanerApp {
     // Async worker state
     egui_ctx: egui::Context,
     busy: bool,
-    clean_stage: Arc<AtomicU8>,
     /// Items finished / items total of the running scan or clean task, driving the
     /// header progress bar (`progress_total == 0` hides it).
     progress_done: Arc<AtomicU64>,
@@ -237,7 +203,6 @@ impl WCleanerApp {
 
         let mut app = Self {
             tab: ActiveTab::Overview,
-            last_main_tab: ActiveTab::Overview,
             settings,
             search_query: String::new(),
             cleaner_filter: CleanerFilter::DefaultClean,
@@ -247,26 +212,12 @@ impl WCleanerApp {
             direct_selected_results: HashSet::new(),
             direct_showing_results: false,
             direct_expanded_id: None,
-            entries: Vec::new(),
-            selected_entries: HashSet::new(),
-            total_parsed_rules: 0,
-            scan_results: Vec::new(),
-            scan_selected_files: HashSet::new(),
-            scan_file_limits: HashMap::new(),
-            expanded_scan_entry: None,
-            source_modal: None,
             dup_filter: DupFilter::All,
             dup_options: DuplicateScanOptions::default(),
             dup_groups: Vec::new(),
             dup_selected: HashSet::new(),
             expanded_dup_group: None,
             dup_path_input: String::new(),
-            ai_project_roots: Vec::new(),
-            ai_items: Vec::new(),
-            ai_selected: HashSet::new(),
-            expanded_ai_group: None,
-            ai_path_input: String::new(),
-            uninstall_filter: UninstallFilter::All,
             uninstall_apps: Vec::new(),
             uninstall_selected: HashSet::new(),
             uninstall_loaded: false,
@@ -284,13 +235,13 @@ impl WCleanerApp {
             disk_progress_bytes: Arc::new(AtomicU64::new(0)),
             disk_only_dirs: false,
             disk_chart_expanded: true,
-            disk_capability: None,
             migration_records: wcleaner_core::migration::list_records(),
             migration_restore_id: None,
             mig_source_input: String::new(),
             mig_target_input: String::new(),
             mig_precheck: None,
             mig_confirm_open: false,
+            mig_busy_kind: None,
             tweak_sub_tab: TweakSubTab::Rules,
             tweak_filter: TweakFilter::All,
             tweak_db,
@@ -311,7 +262,6 @@ impl WCleanerApp {
             net_refresh_arp: false,
             net_reset_winsock: false,
             net_repair_msg: None,
-            overview_stats: None,
             large_all_drives: false,
             large_target: PathBuf::from(r"C:\"),
             large_min_mb: 100,
@@ -327,7 +277,6 @@ impl WCleanerApp {
             quarantine_purge_armed: None,
             egui_ctx: cc.egui_ctx.clone(),
             busy: false,
-            clean_stage: Arc::new(AtomicU8::new(0)),
             progress_done: Arc::new(AtomicU64::new(0)),
             progress_total: Arc::new(AtomicU64::new(0)),
             progress_complete_tab: None,
@@ -342,17 +291,21 @@ impl WCleanerApp {
             uninstall_watch_rx: None,
         };
 
+        let en = matches!(app.settings.language, Lang::EnUs);
         if let Some(pending) = take_pending_elevated() {
             let elevated = is_running_as_admin();
             match pending {
                 PendingElevatedTask::Residuals(items) if !items.is_empty() => {
                     app.tab = ActiveTab::Uninstall;
-                    app.last_main_tab = ActiveTab::Uninstall;
                     let cnt = items.len();
                     if elevated {
                         app.hero_status = Some((
                             ActiveTab::Uninstall,
-                            format!("已提权，继续清理 {} 项残留…", cnt),
+                            if en {
+                                format!("Elevated — cleaning {cnt} residual(s)…")
+                            } else {
+                                format!("已提权，继续清理 {cnt} 项残留…")
+                            },
                             ToastKind::Info,
                         ));
                         app.start_clean_residuals_items(items);
@@ -360,19 +313,26 @@ impl WCleanerApp {
                         let selected = (0..items.len()).collect();
                         app.residual_scan = Some(ResidualScan { items, selected });
                         app.toast = Some((
-                            "当前仍非管理员权限，请手动确认后重试".into(),
+                            if en {
+                                "Still not elevated as Administrator — please confirm and retry".into()
+                            } else {
+                                "当前仍非管理员权限，请手动确认后重试".into()
+                            },
                             ToastKind::Warning,
                         ));
                     }
                 }
                 PendingElevatedTask::Orphans(items) if !items.is_empty() => {
                     app.tab = ActiveTab::Uninstall;
-                    app.last_main_tab = ActiveTab::Uninstall;
                     let cnt = items.len();
                     if elevated {
                         app.hero_status = Some((
                             ActiveTab::Uninstall,
-                            format!("已提权，继续清理 {} 项孤立残留…", cnt),
+                            if en {
+                                format!("Elevated — cleaning {cnt} orphan item(s)…")
+                            } else {
+                                format!("已提权，继续清理 {cnt} 项孤立残留…")
+                            },
                             ToastKind::Info,
                         ));
                         app.start_clean_orphans_items(items);
@@ -383,12 +343,15 @@ impl WCleanerApp {
                 }
                 PendingElevatedTask::Registry(items) if !items.is_empty() => {
                     app.tab = ActiveTab::Registry;
-                    app.last_main_tab = ActiveTab::Registry;
                     let cnt = items.len();
                     if elevated {
                         app.hero_status = Some((
                             ActiveTab::Registry,
-                            format!("已提权，继续清理 {} 项注册表…", cnt),
+                            if en {
+                                format!("Elevated — cleaning {cnt} registry item(s)…")
+                            } else {
+                                format!("已提权，继续清理 {cnt} 项注册表…")
+                            },
                             ToastKind::Info,
                         ));
                         app.start_clean_registry_items(items);
@@ -400,11 +363,14 @@ impl WCleanerApp {
                 }
                 PendingElevatedTask::RescanCleaner => {
                     app.tab = ActiveTab::Cleaner;
-                    app.last_main_tab = ActiveTab::Cleaner;
                     if elevated {
                         app.hero_status = Some((
                             ActiveTab::Cleaner,
-                            "已以管理员权限重启".into(),
+                            if en {
+                                "Restarted as Administrator".into()
+                            } else {
+                                "已以管理员权限重启".into()
+                            },
                             ToastKind::Info,
                         ));
                         app.start_direct_scan();
@@ -412,8 +378,6 @@ impl WCleanerApp {
                 }
                 _ => {}
             }
-        } else {
-            app.start_load_entries();
         }
         app
     }
@@ -439,37 +403,20 @@ impl eframe::App for WCleanerApp {
                 .filter(|p| p.is_dir())
                 .collect()
         });
-        if !dropped.is_empty() {
-            match self.tab {
-                ActiveTab::Duplicates => {
-                    let mut added = 0usize;
-                    for dir in dropped {
-                        if !self.dup_options.roots.contains(&dir) {
-                            self.dup_options.roots.push(dir);
-                            added += 1;
-                        }
-                    }
-                    if added > 0 {
-                        let s = strings(self.settings.language);
-                        self.toast = Some((
-                            fill(s.dup_dropped_added, &[&added.to_string()]),
-                            ToastKind::Info,
-                        ));
-                    }
+        if !dropped.is_empty() && self.tab == ActiveTab::Duplicates {
+            let mut added = 0usize;
+            for dir in dropped {
+                if !self.dup_options.roots.contains(&dir) {
+                    self.dup_options.roots.push(dir);
+                    added += 1;
                 }
-                ActiveTab::Cleaner if false => {
-                    let mut added = 0usize;
-                    for dir in dropped {
-                        if !self.ai_project_roots.contains(&dir) {
-                            self.ai_project_roots.push(dir);
-                            added += 1;
-                        }
-                    }
-                    if added > 0 && !self.busy {
-                        self.start_scan_ai_cache();
-                    }
-                }
-                _ => {}
+            }
+            if added > 0 {
+                let s = strings(self.settings.language);
+                self.toast = Some((
+                    fill(s.dup_dropped_added, &[&added.to_string()]),
+                    ToastKind::Info,
+                ));
             }
         }
 
@@ -508,37 +455,8 @@ impl eframe::App for WCleanerApp {
         self.render_orphan_modal(ctx, pal);
         self.render_quarantine_modal(ctx, pal);
 
-        if let Some((title, src)) = self.source_modal.clone() {
-            let s = strings(self.settings.language);
-            let keep = theme::show_content_dialog(ctx, pal, "source_modal", &title, 520.0, |ui| {
-                let mut text = src;
-                egui::ScrollArea::vertical()
-                    .max_height(340.0)
-                    .show(ui, |ui| {
-                        ui.add(
-                            egui::TextEdit::multiline(&mut text)
-                                .code_editor()
-                                .desired_width(f32::INFINITY),
-                        );
-                    });
-                theme::dialog_footer(ui, pal, |ui| {
-                    if compact_pill_button(ui, pal, s.btn_close, false).clicked() {
-                        self.source_modal = None;
-                    }
-                });
-            });
-            if !keep {
-                self.source_modal = None;
-            }
-        }
-
         // Crisp rounded outer frame border for the frameless window
         let screen = ctx.screen_rect();
-        let border_col = if pal.dark {
-            Color32::from_rgb(64, 74, 94)
-        } else {
-            Color32::from_rgb(203, 213, 225)
-        };
         ctx.layer_painter(egui::LayerId::new(
             egui::Order::Foreground,
             egui::Id::new("window_border"),
@@ -546,7 +464,7 @@ impl eframe::App for WCleanerApp {
         .rect_stroke(
             screen.shrink(0.5),
             Rounding::same(8.0),
-            Stroke::new(1.0_f32, border_col),
+            Stroke::new(1.0_f32, pal.border),
         );
     }
 }

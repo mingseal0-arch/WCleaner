@@ -927,7 +927,7 @@ pub fn list_startup_entries() -> Vec<StartupEntry> {
                 }
             }
         }
-        out.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+        out.sort_by_key(|a| a.name.to_lowercase());
         out
     }
     #[cfg(not(windows))]
@@ -1231,7 +1231,7 @@ pub fn list_context_menu_entries() -> Vec<ContextMenuEntry> {
                 });
             }
         }
-        out.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+        out.sort_by_key(|a| a.name.to_lowercase());
         out
     }
     #[cfg(not(windows))]
@@ -1297,7 +1297,7 @@ pub fn diagnose_network() -> Vec<NetworkCheckItem> {
                     if lower.contains("ipv4") || line.contains("IPv4") {
                         if let Some((_, rhs)) = line.split_once(':').or_else(|| line.split_once('：'))
                         {
-                            let ip = rhs.trim().trim_end_matches("(首选)").trim();
+                            let ip = rhs.trim().split('(').next().unwrap_or("").trim();
                             if !ip.starts_with("127.") && !ip.starts_with("169.254.") && !ip.is_empty()
                             {
                                 found = Some(ip.to_string());
