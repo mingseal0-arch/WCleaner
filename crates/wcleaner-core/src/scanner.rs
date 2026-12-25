@@ -31,6 +31,7 @@ const WIN_SAFE_SUBPATHS: &[&str] = &[
     r"\serviceprofiles\localservice\appdata\local\fontcache\",
     r"\temp\",
     r"\cbstemp\",
+    r"\winsxs\temp\",
     r"\logs\",
     r"\panther\",
     r"\debug\",
@@ -807,6 +808,7 @@ mod tests {
         assert!(!is_system_critical_path(Path::new(r"C:\Windows\Panther")));
         assert!(!is_system_critical_path(Path::new(r"C:\Windows\Prefetch")));
         assert!(!is_system_critical_path(Path::new(r"C:\Windows\CbsTemp")));
+        assert!(!is_system_critical_path(Path::new(r"C:\Windows\WinSxS\Temp")));
         assert!(!is_system_critical_path(Path::new(
             r"C:\Windows\SoftwareDistribution\Download"
         )));

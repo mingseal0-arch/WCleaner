@@ -47,7 +47,7 @@ impl WCleanerApp {
                         egui::Frame::none()
                             .fill(card_bg)
                             .stroke(Stroke::new(1.0_f32, pal.border))
-                            .rounding(Rounding::same(8.0))
+                            .rounding(Rounding::same(10.0))
                             .inner_margin(Margin::same(16.0))
                             .show(ui, |ui| {
                                 ui.set_min_width(ui.available_width());
@@ -178,7 +178,7 @@ impl WCleanerApp {
                                     egui::Frame::none()
                                         .fill(pal.bg_surface)
                                         .stroke(Stroke::new(1.0_f32, pal.border_light))
-                                        .rounding(Rounding::same(8.0))
+                                        .rounding(Rounding::same(10.0))
                                         .inner_margin(Margin::symmetric(12.0, 8.0))
                                         .show(ui, |ui| {
                                             ui.horizontal_wrapped(|ui| {
@@ -281,7 +281,7 @@ impl WCleanerApp {
                                         pal.orange.gamma_multiply(0.45)
                                     },
                                 ))
-                                .rounding(Rounding::same(8.0))
+                                .rounding(Rounding::same(10.0))
                                 .inner_margin(Margin::same(16.0))
                                 .show(ui, |ui| {
                                     ui.set_min_width(ui.available_width());
@@ -333,7 +333,7 @@ impl WCleanerApp {
                         egui::Frame::none()
                             .fill(card_bg)
                             .stroke(Stroke::new(1.0_f32, pal.border))
-                            .rounding(Rounding::same(8.0))
+                            .rounding(Rounding::same(10.0))
                             .inner_margin(Margin::same(16.0))
                             .show(ui, |ui| {
                                 ui.set_min_width(ui.available_width());
@@ -373,7 +373,7 @@ impl WCleanerApp {
                                         egui::Frame::none()
                                             .fill(pal.bg_surface)
                                             .stroke(Stroke::new(1.0_f32, pal.border_light))
-                                            .rounding(Rounding::same(8.0))
+                                            .rounding(Rounding::same(10.0))
                                             .inner_margin(Margin::symmetric(12.0, 9.0))
                                             .show(ui, |ui| {
                                                 ui.horizontal_wrapped(|ui| {

@@ -38,69 +38,68 @@ impl Palette {
     pub fn light() -> Self {
         Self {
             dark: false,
-            // Microsoft Fluent 2 (Windows 11) Light Ramp:
-            // Communication Blue #0F6CBD + Neutral Background layering.
-            bg_canvas: Color32::from_rgb(245, 245, 245), // NeutralBackground3
-            bg_card: Color32::WHITE,                     // NeutralBackground1
-            bg_sidebar: Color32::from_rgb(240, 240, 240), // Mica NavigationView base
+            // Modern Windows 11 Fluent 2 Light Ramp with cool Mica separation:
+            bg_canvas: Color32::from_rgb(244, 246, 250),
+            bg_card: Color32::WHITE,
+            bg_sidebar: Color32::from_rgb(236, 240, 246),
             bg_page: Color32::WHITE,
-            bg_surface: Color32::from_rgb(250, 250, 250), // NeutralBackground2
-            bg_subtle: Color32::from_rgb(235, 235, 235),  // Subtle hover fill
-            bg_row_selected: Color32::from_rgb(235, 243, 252), // BrandBackground2
-            bg_row_hover: Color32::from_rgb(245, 245, 245),
-            border: Color32::from_rgb(224, 224, 224),       // NeutralStroke2
-            border_light: Color32::from_rgb(235, 235, 235), // NeutralStroke3
-            text_primary: Color32::from_rgb(36, 36, 36),    // NeutralForeground1
-            text_secondary: Color32::from_rgb(97, 97, 97),  // NeutralForeground2
-            text_muted: Color32::from_rgb(112, 112, 112),   // NeutralForeground3
-            accent: Color32::from_rgb(15, 108, 189),        // BrandBackground #0F6CBD
-            accent_hover: Color32::from_rgb(17, 94, 163),   // BrandBackgroundHover #115EA3
-            accent_soft: Color32::from_rgb(235, 243, 252),  // BrandBackground2 #EBF3FC
-            accent_border: Color32::from_rgb(180, 214, 250), // BrandStroke2 #B4D6FA
+            bg_surface: Color32::from_rgb(249, 250, 252),
+            bg_subtle: Color32::from_rgb(232, 236, 242),
+            bg_row_selected: Color32::from_rgb(234, 243, 253),
+            bg_row_hover: Color32::from_rgb(242, 245, 250),
+            border: Color32::from_rgb(220, 226, 235),
+            border_light: Color32::from_rgb(235, 239, 245),
+            text_primary: Color32::from_rgb(30, 34, 41),
+            text_secondary: Color32::from_rgb(86, 94, 108),
+            text_muted: Color32::from_rgb(122, 130, 143),
+            accent: Color32::from_rgb(15, 108, 189),         // Fluent #0F6CBD
+            accent_hover: Color32::from_rgb(17, 94, 163),    // #115EA3
+            accent_soft: Color32::from_rgb(232, 242, 252),
+            accent_border: Color32::from_rgb(176, 210, 246),
             seg_active_bg: Color32::from_rgb(15, 108, 189),
             seg_active_text: Color32::WHITE,
             seg_track_bg: Color32::TRANSPARENT,
-            seg_track_border: Color32::from_rgb(224, 224, 224),
-            green: Color32::from_rgb(16, 124, 16),   // Success #107C10
-            orange: Color32::from_rgb(218, 59, 1),   // Severe #DA3B01
-            red: Color32::from_rgb(196, 43, 28),     // Danger #C42B1C
-            purple: Color32::from_rgb(135, 100, 184),
-            teal: Color32::from_rgb(3, 131, 135),    // #038387
-            amber: Color32::from_rgb(157, 93, 0),    // Warning #9D5D00
+            seg_track_border: Color32::from_rgb(220, 226, 235),
+            green: Color32::from_rgb(16, 124, 16),
+            orange: Color32::from_rgb(214, 72, 18),
+            red: Color32::from_rgb(196, 43, 28),
+            purple: Color32::from_rgb(124, 92, 184),
+            teal: Color32::from_rgb(6, 128, 134),
+            amber: Color32::from_rgb(164, 98, 6),
         }
     }
 
     pub fn dark() -> Self {
         Self {
             dark: true,
-            // Microsoft Fluent 2 (Windows 11) Dark Ramp:
-            bg_canvas: Color32::from_rgb(31, 31, 31),   // NeutralBackground3
-            bg_card: Color32::from_rgb(41, 41, 41),     // NeutralBackground1
-            bg_sidebar: Color32::from_rgb(20, 20, 20),  // Mica NavigationView base
-            bg_page: Color32::from_rgb(41, 41, 41),
-            bg_surface: Color32::from_rgb(36, 36, 36),  // NeutralBackground2
-            bg_subtle: Color32::from_rgb(56, 56, 56),   // Subtle hover
-            bg_row_selected: Color32::from_rgb(22, 44, 66),
-            bg_row_hover: Color32::from_rgb(51, 51, 51),
-            border: Color32::from_rgb(61, 61, 61),
-            border_light: Color32::from_rgb(51, 51, 51),
-            text_primary: Color32::WHITE,
-            text_secondary: Color32::from_rgb(214, 214, 214),
-            text_muted: Color32::from_rgb(173, 173, 173),
-            accent: Color32::from_rgb(71, 158, 245),       // Brand #479EF5
-            accent_hover: Color32::from_rgb(98, 171, 245), // #62ABF5
-            accent_soft: Color32::from_rgb(22, 44, 66),
-            accent_border: Color32::from_rgb(43, 91, 138),
-            seg_active_bg: Color32::from_rgb(71, 158, 245),
+            // Modern Windows 11 Fluent 2 Dark Slate Ramp:
+            bg_canvas: Color32::from_rgb(30, 32, 37),
+            bg_card: Color32::from_rgb(39, 42, 48),
+            bg_sidebar: Color32::from_rgb(24, 26, 31),
+            bg_page: Color32::from_rgb(39, 42, 48),
+            bg_surface: Color32::from_rgb(34, 36, 42),
+            bg_subtle: Color32::from_rgb(52, 56, 64),
+            bg_row_selected: Color32::from_rgb(24, 48, 74),
+            bg_row_hover: Color32::from_rgb(47, 50, 58),
+            border: Color32::from_rgb(58, 62, 72),
+            border_light: Color32::from_rgb(48, 51, 59),
+            text_primary: Color32::from_rgb(245, 247, 250),
+            text_secondary: Color32::from_rgb(202, 208, 218),
+            text_muted: Color32::from_rgb(154, 162, 176),
+            accent: Color32::from_rgb(76, 162, 245),
+            accent_hover: Color32::from_rgb(104, 178, 248),
+            accent_soft: Color32::from_rgb(24, 48, 74),
+            accent_border: Color32::from_rgb(46, 98, 148),
+            seg_active_bg: Color32::from_rgb(76, 162, 245),
             seg_active_text: Color32::WHITE,
             seg_track_bg: Color32::TRANSPARENT,
-            seg_track_border: Color32::from_rgb(61, 61, 61),
-            green: Color32::from_rgb(84, 176, 84),
-            orange: Color32::from_rgb(247, 99, 12),
-            red: Color32::from_rgb(255, 153, 164),
-            purple: Color32::from_rgb(180, 160, 255),
-            teal: Color32::from_rgb(76, 194, 255),
-            amber: Color32::from_rgb(252, 225, 0),
+            seg_track_border: Color32::from_rgb(58, 62, 72),
+            green: Color32::from_rgb(88, 184, 92),
+            orange: Color32::from_rgb(245, 114, 40),
+            red: Color32::from_rgb(246, 134, 146),
+            purple: Color32::from_rgb(178, 156, 250),
+            teal: Color32::from_rgb(78, 194, 232),
+            amber: Color32::from_rgb(245, 198, 62),
         }
     }
 
@@ -191,7 +190,7 @@ pub fn render_list_panel(
             egui::Frame::none()
                 .fill(pal.bg_card)
                 .stroke(Stroke::new(1.0_f32, pal.border))
-                .rounding(Rounding::same(8.0))
+                .rounding(Rounding::same(10.0))
                 .inner_margin(Margin::same(1.0))
                 .show(ui, |ui| {
                     ui.set_min_width(ui.available_width());
@@ -205,12 +204,12 @@ pub fn modal_frame(ctx: &egui::Context, pal: Palette) -> egui::Frame {
     egui::Frame::window(&ctx.style())
         .fill(pal.bg_card)
         .stroke(Stroke::new(1.0_f32, pal.border))
-        .rounding(Rounding::same(8.0))
+        .rounding(Rounding::same(10.0))
         .shadow(egui::epaint::Shadow {
-            offset: Vec2::new(0.0, 8.0),
-            blur: 24.0,
+            offset: Vec2::new(0.0, 10.0),
+            blur: 28.0,
             spread: 0.0,
-            color: Color32::from_black_alpha(if pal.dark { 110 } else { 42 }),
+            color: Color32::from_black_alpha(if pal.dark { 120 } else { 46 }),
         })
         .inner_margin(Margin::same(20.0))
 }
@@ -1088,16 +1087,24 @@ fn draw_vector_checkbox_in_rect(p: &egui::Painter, rect: Rect, pal: Palette, che
     }
 }
 
-/// Draws a rounded colored square badge (`WIN`, `CN`, `AI`, `DUP`).
+/// Draws a clean soft-tinted rounded category badge (`WIN`, `WEB`, `APP`, `AI`).
 pub fn draw_square_tag(ui: &mut egui::Ui, text: &str, color: Color32) {
-    let (rect, _) = ui.allocate_exact_size(Vec2::new(32.0, 22.0), Sense::hover());
-    ui.painter().rect_filled(rect, Rounding::same(5.0), color);
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(34.0, 22.0), Sense::hover());
+    ui.painter().rect(
+        rect,
+        Rounding::same(5.0),
+        Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 30),
+        Stroke::new(
+            1.0_f32,
+            Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 72),
+        ),
+    );
     ui.painter().text(
         rect.center(),
         egui::Align2::CENTER_CENTER,
         text,
-        egui::FontId::proportional(11.0),
-        Color32::WHITE,
+        egui::FontId::proportional(10.6),
+        color,
     );
 }
 

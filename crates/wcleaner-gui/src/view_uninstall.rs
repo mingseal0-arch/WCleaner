@@ -28,7 +28,7 @@ impl WCleanerApp {
                 egui::Frame::none()
                     .fill(pal.bg_card)
                     .stroke(Stroke::new(1.0_f32, pal.border))
-                    .rounding(Rounding::same(8.0))
+                    .rounding(Rounding::same(10.0))
                     .inner_margin(Margin::symmetric(12.0, 8.0))
                     .show(ui, |ui| {
                         ui.set_min_width(ui.available_width());
@@ -148,65 +148,66 @@ impl WCleanerApp {
 
                         // Right metadata area: scope badge + size
                         let right_w = 148.0_f32.min(row_w * 0.35);
-                        let left_rect = Rect::from_min_max(
-                            Pos2::new(rect.left() + 14.0, rect.top() + 4.0),
-                            Pos2::new(
-                                (rect.right() - right_w - 10.0).max(rect.left() + 120.0),
-                                rect.bottom() - 4.0,
-                            ),
-                        );
                         let right_rect = Rect::from_min_max(
                             Pos2::new(rect.right() - right_w, rect.top()),
                             Pos2::new(rect.right() - 14.0, rect.bottom()),
                         );
 
-                        // Left: checkbox + APP badge + unified 2-line title / publisher+version
-                        let mut left_ui = ui.new_child(
+                        // Left: checkbox + APP badge + centered 2-line title / publisher+version
+                        let badge_rect = Rect::from_min_max(
+                            Pos2::new(rect.left() + 14.0, rect.top()),
+                            Pos2::new(rect.left() + 86.0, rect.bottom()),
+                        );
+                        let mut badge_ui = ui.new_child(
                             egui::UiBuilder::new()
-                                .max_rect(left_rect)
+                                .max_rect(badge_rect)
                                 .layout(egui::Layout::left_to_right(egui::Align::Center)),
                         );
-                        left_ui.spacing_mut().item_spacing.x = 10.0;
-                        draw_vector_checkbox(&mut left_ui, pal, selected);
-                        draw_square_tag(&mut left_ui, "APP", pal.accent);
+                        badge_ui.spacing_mut().item_spacing.x = 10.0;
+                        draw_vector_checkbox(&mut badge_ui, pal, selected);
+                        draw_square_tag(&mut badge_ui, "APP", pal.accent);
 
-                        left_ui.vertical(|ui| {
-                            ui.spacing_mut().item_spacing.y = 1.5;
-                            // Avoid duplicating version when name already contains it
-                            let title = if app.version.is_empty()
-                                || app.name.contains(app.version.as_str())
-                            {
-                                app.name.clone()
-                            } else {
-                                format!("{}  {}", app.name, app.version)
-                            };
-                            ui.add(
-                                egui::Label::new(
-                                    egui::RichText::new(title)
-                                        .size(13.2)
-                                        .strong()
-                                        .color(pal.text_primary),
-                                )
-                                .truncate(),
+                        let title = if app.version.is_empty()
+                            || app.name.contains(app.version.as_str())
+                        {
+                            app.name.clone()
+                        } else {
+                            format!("{}  {}", app.name, app.version)
+                        };
+                        let mut sub_parts = Vec::new();
+                        if !app.publisher.is_empty() {
+                            sub_parts.push(app.publisher.as_str());
+                        }
+                        if !app.has_uninstall_command() {
+                            sub_parts.push(s.uninstall_no_command);
+                        }
+                        let text_x = rect.left() + 92.0;
+                        let max_chars =
+                            ((rect.width() - right_w - 112.0) / 7.2).max(20.0) as usize;
+                        if sub_parts.is_empty() {
+                            ui.painter().text(
+                                Pos2::new(text_x, rect.center().y),
+                                egui::Align2::LEFT_CENTER,
+                                truncate_middle(&title, max_chars),
+                                egui::FontId::proportional(13.2),
+                                pal.text_primary,
                             );
-                            let mut sub_parts = Vec::new();
-                            if !app.publisher.is_empty() {
-                                sub_parts.push(app.publisher.as_str());
-                            }
-                            if !app.has_uninstall_command() {
-                                sub_parts.push(s.uninstall_no_command);
-                            }
-                            if !sub_parts.is_empty() {
-                                ui.add(
-                                    egui::Label::new(
-                                        egui::RichText::new(sub_parts.join(" · "))
-                                            .size(11.4)
-                                            .color(pal.text_muted),
-                                    )
-                                    .truncate(),
-                                );
-                            }
-                        });
+                        } else {
+                            ui.painter().text(
+                                Pos2::new(text_x, rect.center().y - 8.5),
+                                egui::Align2::LEFT_CENTER,
+                                truncate_middle(&title, max_chars),
+                                egui::FontId::proportional(13.2),
+                                pal.text_primary,
+                            );
+                            ui.painter().text(
+                                Pos2::new(text_x, rect.center().y + 8.5),
+                                egui::Align2::LEFT_CENTER,
+                                truncate_middle(&sub_parts.join(" · "), max_chars + 16),
+                                egui::FontId::proportional(11.4),
+                                pal.text_muted,
+                            );
+                        }
 
                         // Right: size + scope badge
                         let mut right_ui = ui.new_child(

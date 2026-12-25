@@ -148,19 +148,9 @@ impl WCleanerApp {
 
         let (headline, sub_left, sub_right, cta_icon, cta_label, cta_action) = match self.tab {
             ActiveTab::Overview => {
-                let en = matches!(self.settings.language, Lang::EnUs);
-                (
-                    if en {
-                        "System Overview".to_string()
-                    } else {
-                        "状态总览".to_string()
-                    },
-                    String::new(),
-                    String::new(),
-                    None,
-                    String::new(),
-                    255u8,
-                )
+                // Overview title is already shown in the merged titlebar; skip
+                // the redundant empty hero card so the dashboard fills nicely.
+                return;
             }
             ActiveTab::LargeFiles => {
                 let en = matches!(self.settings.language, Lang::EnUs);
@@ -560,7 +550,7 @@ impl WCleanerApp {
                 egui::Frame::none()
                     .fill(pal.bg_card)
                     .stroke(Stroke::new(1.0_f32, pal.border))
-                    .rounding(Rounding::same(8.0))
+                    .rounding(Rounding::same(10.0))
                     .inner_margin(Margin::symmetric(18.0, 14.0))
                     .show(ui, |ui| {
                         ui.horizontal(|ui| {
@@ -775,22 +765,31 @@ impl WCleanerApp {
 
         let bg = if active {
             if pal.dark {
-                Color32::from_rgb(45, 45, 45)
+                Color32::from_rgb(46, 50, 58)
             } else {
-                Color32::from_rgb(229, 229, 229)
+                Color32::WHITE
             }
         } else if resp.hovered() {
             if pal.dark {
-                Color32::from_rgb(38, 38, 38)
+                Color32::from_rgb(38, 41, 48)
             } else {
-                Color32::from_rgb(233, 233, 233)
+                Color32::from_rgb(227, 232, 240)
             }
         } else {
             Color32::TRANSPARENT
         };
 
         if bg != Color32::TRANSPARENT {
-            ui.painter().rect_filled(rect, Rounding::same(4.0), bg);
+            if active {
+                ui.painter().rect(
+                    rect,
+                    Rounding::same(6.0),
+                    bg,
+                    Stroke::new(1.0_f32, pal.border_light),
+                );
+            } else {
+                ui.painter().rect_filled(rect, Rounding::same(6.0), bg);
+            }
         }
 
         // Signature Windows 11 NavigationView left accent pill (3px × 16px)

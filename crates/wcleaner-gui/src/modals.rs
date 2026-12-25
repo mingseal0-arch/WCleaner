@@ -124,17 +124,13 @@ impl WCleanerApp {
                                         Stroke::new(1.0_f32, pal.border_light),
                                     );
                                     let right_w = if open_dir.is_some() { 82.0 } else { 12.0 };
-                                    let left_rect = Rect::from_min_max(
-                                        Pos2::new(rect.left() + 12.0, rect.top() + 3.0),
-                                        Pos2::new(
-                                            (rect.right() - right_w - 6.0)
-                                                .max(rect.left() + 120.0),
-                                            rect.bottom() - 3.0,
-                                        ),
+                                    let badge_rect = Rect::from_min_max(
+                                        Pos2::new(rect.left() + 12.0, rect.top()),
+                                        Pos2::new(rect.left() + 100.0, rect.bottom()),
                                     );
                                     let mut left_ui = ui.new_child(
                                         egui::UiBuilder::new()
-                                            .max_rect(left_rect)
+                                            .max_rect(badge_rect)
                                             .layout(egui::Layout::left_to_right(
                                                 egui::Align::Center,
                                             )),
@@ -142,25 +138,36 @@ impl WCleanerApp {
                                     left_ui.spacing_mut().item_spacing.x = 8.0;
                                     draw_vector_checkbox(&mut left_ui, pal, checked);
                                     status_badge(&mut left_ui, badge, badge_col);
-                                    left_ui.vertical(|ui| {
-                                        ui.spacing_mut().item_spacing.y = 1.0;
-                                        ui.add(
-                                            egui::Label::new(
-                                                egui::RichText::new(truncate_middle(&full_path, 62))
-                                                    .size(12.2)
-                                                    .color(pal.text_primary),
-                                            )
-                                            .truncate(),
-                                        )
-                                        .on_hover_text(&full_path);
-                                        if !reason.is_empty() {
-                                            ui.label(
-                                                egui::RichText::new(reason)
-                                                    .size(11.0)
-                                                    .color(pal.text_muted),
-                                            );
-                                        }
-                                    });
+                                    let text_x = rect.left() + 104.0;
+                                    let max_chars =
+                                        ((rect.width() - right_w - 116.0) / 7.0).max(20.0) as usize;
+                                    if reason.is_empty() {
+                                        ui.painter().text(
+                                            Pos2::new(text_x, rect.center().y),
+                                            egui::Align2::LEFT_CENTER,
+                                            truncate_middle(&full_path, max_chars),
+                                            egui::FontId::proportional(12.2),
+                                            pal.text_primary,
+                                        );
+                                    } else {
+                                        ui.painter().text(
+                                            Pos2::new(text_x, rect.center().y - 8.0),
+                                            egui::Align2::LEFT_CENTER,
+                                            truncate_middle(&full_path, max_chars),
+                                            egui::FontId::proportional(12.2),
+                                            pal.text_primary,
+                                        );
+                                        ui.painter().text(
+                                            Pos2::new(text_x, rect.center().y + 8.5),
+                                            egui::Align2::LEFT_CENTER,
+                                            reason,
+                                            egui::FontId::proportional(11.0),
+                                            pal.text_muted,
+                                        );
+                                    }
+                                    if resp.hovered() {
+                                        resp.clone().on_hover_text(&full_path);
+                                    }
                                     if let Some(p) = open_dir {
                                         let right_rect = Rect::from_min_max(
                                             Pos2::new(rect.right() - right_w, rect.top()),
@@ -355,17 +362,13 @@ impl WCleanerApp {
                                         Stroke::new(1.0_f32, pal.border_light),
                                     );
                                     let right_w = if open_dir.is_some() { 82.0 } else { 12.0 };
-                                    let left_rect = Rect::from_min_max(
-                                        Pos2::new(rect.left() + 12.0, rect.top() + 3.0),
-                                        Pos2::new(
-                                            (rect.right() - right_w - 6.0)
-                                                .max(rect.left() + 120.0),
-                                            rect.bottom() - 3.0,
-                                        ),
+                                    let badge_rect = Rect::from_min_max(
+                                        Pos2::new(rect.left() + 12.0, rect.top()),
+                                        Pos2::new(rect.left() + 92.0, rect.bottom()),
                                     );
                                     let mut left_ui = ui.new_child(
                                         egui::UiBuilder::new()
-                                            .max_rect(left_rect)
+                                            .max_rect(badge_rect)
                                             .layout(egui::Layout::left_to_right(
                                                 egui::Align::Center,
                                             )),
@@ -373,27 +376,26 @@ impl WCleanerApp {
                                     left_ui.spacing_mut().item_spacing.x = 8.0;
                                     draw_vector_checkbox(&mut left_ui, pal, checked);
                                     status_badge(&mut left_ui, badge, badge_col);
-                                    left_ui.vertical(|ui| {
-                                        ui.spacing_mut().item_spacing.y = 1.0;
-                                        ui.add(
-                                            egui::Label::new(
-                                                egui::RichText::new(title)
-                                                    .size(12.6)
-                                                    .strong()
-                                                    .color(pal.text_primary),
-                                            )
-                                            .truncate(),
-                                        );
-                                        ui.add(
-                                            egui::Label::new(
-                                                egui::RichText::new(truncate_middle(&subtitle, 68))
-                                                    .size(11.2)
-                                                    .color(pal.text_muted),
-                                            )
-                                            .truncate(),
-                                        )
-                                        .on_hover_text(&subtitle);
-                                    });
+                                    let text_x = rect.left() + 96.0;
+                                    let max_chars =
+                                        ((rect.width() - right_w - 108.0) / 7.0).max(20.0) as usize;
+                                    ui.painter().text(
+                                        Pos2::new(text_x, rect.center().y - 8.0),
+                                        egui::Align2::LEFT_CENTER,
+                                        truncate_middle(&title, max_chars),
+                                        egui::FontId::proportional(12.6),
+                                        pal.text_primary,
+                                    );
+                                    ui.painter().text(
+                                        Pos2::new(text_x, rect.center().y + 8.5),
+                                        egui::Align2::LEFT_CENTER,
+                                        truncate_middle(&subtitle, max_chars + 12),
+                                        egui::FontId::proportional(11.2),
+                                        pal.text_muted,
+                                    );
+                                    if resp.hovered() {
+                                        resp.clone().on_hover_text(&subtitle);
+                                    }
                                     if let Some(p) = open_dir {
                                         let right_rect = Rect::from_min_max(
                                             Pos2::new(rect.right() - right_w, rect.top()),
