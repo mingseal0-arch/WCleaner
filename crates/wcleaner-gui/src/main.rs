@@ -28,7 +28,7 @@ use std::sync::Arc;
 use theme::{
     action_pill_button, apply_theme, build_app_icon, compact_pill_button, draw_brand_badge,
     draw_square_tag, draw_subtle_tag, draw_vec_icon, draw_vector_checkbox, icon_button,
-    modal_frame, primary_cta_button, render_list_panel, segmented_pills_inline,
+    primary_cta_button, render_list_panel, segmented_pills_inline,
     status_badge, vector_checkbox_row, Palette, VecIcon,
 };
 use wcleaner_core::ai_cache::{
@@ -202,6 +202,7 @@ pub(crate) struct WCleanerApp {
     progress_complete_tab: Option<ActiveTab>,
     progress_complete_hint: Option<String>,
     hero_status: Option<(ActiveTab, String, ToastKind)>,
+    hero_status_hint: Option<String>,
     pending_elevated_task: Option<PendingElevatedTask>,
     toast: Option<(String, ToastKind)>,
     cancel_flag: Arc<AtomicBool>,
@@ -332,6 +333,7 @@ impl WCleanerApp {
             progress_complete_tab: None,
             progress_complete_hint: None,
             hero_status: None,
+            hero_status_hint: None,
             pending_elevated_task: None,
             toast: None,
             cancel_flag: Arc::new(AtomicBool::new(false)),
@@ -485,60 +487,8 @@ impl eframe::App for WCleanerApp {
             .show(ctx, |ui| {
                 self.render_summary_header(ui, pal);
 
-                if let Some((msg, kind)) = self.toast.clone() {
-                    let accent = match kind {
-                        ToastKind::Info => pal.accent,
-                        ToastKind::Success => pal.green,
-                        ToastKind::Warning => pal.orange,
-                    };
-                    let bg =
-                        Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 20);
-                    egui::Frame::none()
-                        .fill(pal.bg_canvas)
-                        .inner_margin(Margin::symmetric(16.0, 2.0))
-                        .show(ui, |ui| {
-                            egui::Frame::none()
-                                .fill(bg)
-                                .stroke(Stroke::new(
-                                    1.0_f32,
-                                    Color32::from_rgba_unmultiplied(
-                                        accent.r(),
-                                        accent.g(),
-                                        accent.b(),
-                                        75,
-                                    ),
-                                ))
-                                .rounding(Rounding::same(8.0))
-                                .inner_margin(Margin::symmetric(14.0, 8.0))
-                                .show(ui, |ui| {
-                                    ui.horizontal(|ui| {
-                                        let text_w = (ui.available_width() - 36.0).max(160.0);
-                                        ui.allocate_ui(Vec2::new(text_w, 0.0), |ui| {
-                                            ui.add(
-                                                egui::Label::new(
-                                                    egui::RichText::new(msg)
-                                                        .size(12.2)
-                                                        .color(accent)
-                                                        .strong(),
-                                                )
-                                                .wrap(),
-                                            );
-                                        });
-                                        ui.with_layout(
-                                            egui::Layout::right_to_left(egui::Align::Center),
-                                            |ui| {
-                                                if compact_pill_button(ui, pal, "×", false)
-                                                    .clicked()
-                                                {
-                                                    self.toast = None;
-                                                }
-                                            },
-                                        );
-                                    });
-                                });
-                        });
-                }
-
+                // All status/result notices render inline next to the page title in
+                // `render_summary_header` (never as a separate full-width banner row).
                 match self.tab {
                     ActiveTab::Overview => self.render_overview_body(ui, pal),
                     ActiveTab::Cleaner => self.render_cleaner_body(ui, pal),
@@ -559,36 +509,25 @@ impl eframe::App for WCleanerApp {
         self.render_quarantine_modal(ctx, pal);
 
         if let Some((title, src)) = self.source_modal.clone() {
-            let mut open = true;
             let s = strings(self.settings.language);
-            egui::Window::new(title)
-                .open(&mut open)
-                .collapsible(false)
-                .resizable(false)
-                .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
-                .frame(modal_frame(ctx, pal))
-                .default_width(460.0)
-                .show(ctx, |ui| {
-                    let mut text = src;
-                    egui::ScrollArea::vertical()
-                        .max_height(340.0)
-                        .show(ui, |ui| {
-                            ui.add(
-                                egui::TextEdit::multiline(&mut text)
-                                    .code_editor()
-                                    .desired_width(f32::INFINITY),
-                            );
-                        });
-                    ui.add_space(10.0);
-                    ui.horizontal(|ui| {
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if compact_pill_button(ui, pal, s.btn_close, false).clicked() {
-                                self.source_modal = None;
-                            }
-                        });
+            let keep = theme::show_content_dialog(ctx, pal, "source_modal", &title, 520.0, |ui| {
+                let mut text = src;
+                egui::ScrollArea::vertical()
+                    .max_height(340.0)
+                    .show(ui, |ui| {
+                        ui.add(
+                            egui::TextEdit::multiline(&mut text)
+                                .code_editor()
+                                .desired_width(f32::INFINITY),
+                        );
                     });
+                theme::dialog_footer(ui, pal, |ui| {
+                    if compact_pill_button(ui, pal, s.btn_close, false).clicked() {
+                        self.source_modal = None;
+                    }
                 });
-            if !open {
+            });
+            if !keep {
                 self.source_modal = None;
             }
         }

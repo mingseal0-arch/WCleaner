@@ -104,6 +104,16 @@ impl DirectCleanItem {
     }
 }
 
+#[derive(Debug, Clone)]
+pub struct DirectCleanFailItem {
+    pub id: String,
+    pub name_zh: String,
+    pub name_en: String,
+    pub locked: usize,
+    pub denied: usize,
+    pub other: usize,
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct DirectCleanSummary {
     pub deleted_files: usize,
@@ -111,8 +121,15 @@ pub struct DirectCleanSummary {
     pub quarantined_files: usize,
     pub quarantined_bytes: u64,
     pub failed_files: usize,
+    /// Files actively locked by running apps or Windows services (os error 32/33).
+    pub locked_files: usize,
+    /// Files denied by ACL / TrustedInstaller / Tamper Protection (os error 5/740).
+    pub denied_files: usize,
+    /// Files skipped safely (critical paths or reparse points) — not counted as failures.
+    pub skipped_files: usize,
     pub needs_elevation: bool,
     pub cleaned_ids: Vec<String>,
+    pub failed_items: Vec<DirectCleanFailItem>,
 }
 
 struct TargetSpec {
@@ -1495,25 +1512,84 @@ fn collect_files_to_clean(root: &Path, cancel: &AtomicBool, out: &mut Vec<(PathB
     }
 }
 
-fn remove_file_best_effort(path: &Path) -> (bool, bool) {
-    match std::fs::remove_file(path) {
-        Ok(()) => return (true, false),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return (true, false),
+enum RemoveStatus {
+    Ok,
+    Locked,
+    Denied,
+    Other,
+}
+
+fn extended_path_for_fs(path: &Path) -> PathBuf {
+    #[cfg(windows)]
+    {
+        let s = path.to_string_lossy();
+        if s.len() >= 240 && !s.starts_with(r"\\?\") {
+            if let Some(unc) = s.strip_prefix(r"\\") {
+                return PathBuf::from(format!(r"\\?\UNC\{}", unc));
+            }
+            return PathBuf::from(format!(r"\\?\{}", s));
+        }
+    }
+    path.to_path_buf()
+}
+
+fn classify_io_error(e: &std::io::Error) -> RemoveStatus {
+    if e.kind() == std::io::ErrorKind::NotFound || matches!(e.raw_os_error(), Some(2) | Some(3)) {
+        return RemoveStatus::Ok;
+    }
+    match e.raw_os_error() {
+        Some(32) | Some(33) => RemoveStatus::Locked,
+        Some(5) | Some(740) => RemoveStatus::Denied,
+        _ if e.kind() == std::io::ErrorKind::PermissionDenied => RemoveStatus::Denied,
+        _ => RemoveStatus::Other,
+    }
+}
+
+fn classify_error_text(err: &str) -> RemoveStatus {
+    let el = err.to_ascii_lowercase();
+    if el.contains("os error 32")
+        || el.contains("os error 33")
+        || el.contains("being used by another process")
+        || el.contains("另一个程序正在使用")
+        || el.contains("共享")
+    {
+        return RemoveStatus::Locked;
+    }
+    if el.contains("os error 5")
+        || el.contains("os error 740")
+        || el.contains("denied")
+        || el.contains("拒绝")
+        || el.contains("permission")
+    {
+        return RemoveStatus::Denied;
+    }
+    RemoveStatus::Other
+}
+
+fn remove_file_best_effort(path: &Path) -> RemoveStatus {
+    let target = extended_path_for_fs(path);
+    match std::fs::remove_file(&target) {
+        Ok(()) => return RemoveStatus::Ok,
+        Err(e)
+            if e.kind() == std::io::ErrorKind::NotFound
+                || matches!(e.raw_os_error(), Some(2) | Some(3)) =>
+        {
+            return RemoveStatus::Ok;
+        }
+        Err(e) if matches!(e.raw_os_error(), Some(32) | Some(33)) => {
+            return RemoveStatus::Locked;
+        }
         Err(_) => {}
     }
-    if let Ok(meta) = std::fs::metadata(path) {
+    if let Ok(meta) = std::fs::metadata(&target) {
         let mut perms = meta.permissions();
         #[allow(clippy::permissions_set_readonly_false)]
         perms.set_readonly(false);
-        let _ = std::fs::set_permissions(path, perms);
+        let _ = std::fs::set_permissions(&target, perms);
     }
-    match std::fs::remove_file(path) {
-        Ok(()) => (true, false),
-        Err(e) => {
-            let elev = e.kind() == std::io::ErrorKind::PermissionDenied
-                || matches!(e.raw_os_error(), Some(5) | Some(740));
-            (false, elev)
-        }
+    match std::fs::remove_file(&target) {
+        Ok(()) => RemoveStatus::Ok,
+        Err(e) => classify_io_error(&e),
     }
 }
 
@@ -1527,7 +1603,7 @@ pub fn clean_items(
 ) -> DirectCleanSummary {
     let mut summary = DirectCleanSummary::default();
     let mut all_paths: Vec<PathBuf> = Vec::new();
-    let mut item_sizes: Vec<(String, Vec<(PathBuf, u64)>)> = Vec::new();
+    let mut item_sizes: Vec<(DirectCleanItem, Vec<(PathBuf, u64)>)> = Vec::new();
 
     for item in items {
         if cancel.load(Ordering::Relaxed) {
@@ -1540,7 +1616,7 @@ pub fn clean_items(
         for (p, _) in &files {
             all_paths.push(p.clone());
         }
-        item_sizes.push((item.id.clone(), files));
+        item_sizes.push((item.clone(), files));
     }
 
     match mode {
@@ -1548,57 +1624,121 @@ pub fn clean_items(
             let outcome = quarantine::quarantine_paths(&all_paths, cancel, done);
             summary.quarantined_files = outcome.moved;
             summary.quarantined_bytes = outcome.moved_bytes;
-            summary.failed_files = outcome.failed.len();
-            let mut failed_set = HashSet::new();
+            let mut failed_map: std::collections::HashMap<String, &str> =
+                std::collections::HashMap::new();
             for (fp, err) in &outcome.failed {
-                failed_set.insert(fp.to_ascii_lowercase());
-                let el = err.to_ascii_lowercase();
-                if el.contains("denied") || el.contains("拒绝") || el.contains("permission") || el.contains("os error 5") {
+                let key = fp.to_ascii_lowercase();
+                if err == "reparse point skipped" {
+                    summary.skipped_files += 1;
+                    failed_map.insert(key, err.as_str());
+                    continue;
+                }
+                failed_map.insert(key, err.as_str());
+            }
+            for (item, files) in item_sizes {
+                let mut any_ok = false;
+                let mut locked = 0usize;
+                let mut denied = 0usize;
+                let mut other = 0usize;
+                for (p, _) in &files {
+                    let key = p.to_string_lossy().to_ascii_lowercase();
+                    if let Some(err) = failed_map.get(&key) {
+                        if *err == "reparse point skipped" {
+                            continue;
+                        }
+                        match classify_error_text(err) {
+                            RemoveStatus::Ok => any_ok = true,
+                            RemoveStatus::Locked => locked += 1,
+                            RemoveStatus::Denied => denied += 1,
+                            RemoveStatus::Other => other += 1,
+                        }
+                    } else {
+                        any_ok = true;
+                    }
+                }
+                let item_failed = locked + denied + other;
+                summary.locked_files += locked;
+                summary.denied_files += denied;
+                summary.failed_files += item_failed;
+                if denied > 0 {
                     summary.needs_elevation = true;
                 }
-            }
-            for (id, files) in item_sizes {
-                let any_ok = files
-                    .iter()
-                    .any(|(p, _)| !failed_set.contains(&p.to_string_lossy().to_ascii_lowercase()));
+                if item_failed > 0 {
+                    summary.failed_items.push(DirectCleanFailItem {
+                        id: item.id.clone(),
+                        name_zh: item.name_zh.clone(),
+                        name_en: item.name_en.clone(),
+                        locked,
+                        denied,
+                        other,
+                    });
+                }
                 if any_ok {
-                    summary.cleaned_ids.push(id);
+                    summary.cleaned_ids.push(item.id);
                 }
             }
         }
         CleanMode::Delete => {
-            for (id, files) in item_sizes {
+            for (item, files) in item_sizes {
                 if cancel.load(Ordering::Relaxed) {
                     break;
                 }
                 let mut item_any_ok = false;
+                let mut locked = 0usize;
+                let mut denied = 0usize;
+                let mut other = 0usize;
                 for (path, size) in files {
                     if cancel.load(Ordering::Relaxed) {
                         break;
                     }
                     if is_system_critical_path(&path) {
-                        summary.failed_files += 1;
+                        summary.skipped_files += 1;
                     } else {
-                        let (ok, elev) = remove_file_best_effort(&path);
-                        if ok {
-                            summary.deleted_files += 1;
-                            summary.freed_bytes = summary.freed_bytes.saturating_add(size);
-                            item_any_ok = true;
-                        } else {
-                            summary.failed_files += 1;
-                            if elev {
-                                summary.needs_elevation = true;
+                        match remove_file_best_effort(&path) {
+                            RemoveStatus::Ok => {
+                                summary.deleted_files += 1;
+                                summary.freed_bytes = summary.freed_bytes.saturating_add(size);
+                                item_any_ok = true;
+                            }
+                            RemoveStatus::Locked => {
+                                locked += 1;
+                            }
+                            RemoveStatus::Denied => {
+                                denied += 1;
+                            }
+                            RemoveStatus::Other => {
+                                other += 1;
                             }
                         }
                     }
                     done.fetch_add(1, Ordering::Relaxed);
                 }
+                let item_failed = locked + denied + other;
+                summary.locked_files += locked;
+                summary.denied_files += denied;
+                summary.failed_files += item_failed;
+                if denied > 0 {
+                    summary.needs_elevation = true;
+                }
+                if item_failed > 0 {
+                    summary.failed_items.push(DirectCleanFailItem {
+                        id: item.id.clone(),
+                        name_zh: item.name_zh.clone(),
+                        name_en: item.name_en.clone(),
+                        locked,
+                        denied,
+                        other,
+                    });
+                }
                 if item_any_ok {
-                    summary.cleaned_ids.push(id);
+                    summary.cleaned_ids.push(item.id);
                 }
             }
         }
     }
+    summary
+        .failed_items
+        .sort_by_key(|f| std::cmp::Reverse(f.locked + f.denied + f.other));
     summary
 }
 
@@ -1618,5 +1758,37 @@ mod tests {
     fn expands_windows_temp_var() {
         let p = expand_env("%SYSTEMROOT%\\Temp");
         assert!(p.is_some());
+    }
+
+    #[test]
+    fn classifies_locked_denied_and_not_found_separately() {
+        assert!(matches!(
+            classify_io_error(&std::io::Error::from_raw_os_error(32)),
+            RemoveStatus::Locked
+        ));
+        assert!(matches!(
+            classify_io_error(&std::io::Error::from_raw_os_error(33)),
+            RemoveStatus::Locked
+        ));
+        assert!(matches!(
+            classify_io_error(&std::io::Error::from_raw_os_error(5)),
+            RemoveStatus::Denied
+        ));
+        assert!(matches!(
+            classify_io_error(&std::io::Error::from_raw_os_error(740)),
+            RemoveStatus::Denied
+        ));
+        assert!(matches!(
+            classify_io_error(&std::io::Error::from_raw_os_error(2)),
+            RemoveStatus::Ok
+        ));
+        assert!(matches!(
+            classify_error_text("The process cannot access the file (os error 32)"),
+            RemoveStatus::Locked
+        ));
+        assert!(matches!(
+            classify_error_text("Access is denied. (os error 5)"),
+            RemoveStatus::Denied
+        ));
     }
 }

@@ -576,8 +576,28 @@ impl WCleanerApp {
                                             self.progress_total.load(Ordering::Relaxed),
                                         )
                                     };
-                                    let show_done =
-                                        !self.busy && self.progress_complete_tab == Some(self.tab);
+                                    let active_notice: Option<(&str, ToastKind, Option<&str>)> =
+                                        if let Some((st_tab, st_msg, st_kind)) = &self.hero_status {
+                                            if *st_tab == self.tab {
+                                                Some((
+                                                    st_msg.as_str(),
+                                                    *st_kind,
+                                                    self.hero_status_hint.as_deref(),
+                                                ))
+                                            } else {
+                                                self.toast
+                                                    .as_ref()
+                                                    .map(|(m, k)| (m.as_str(), *k, None))
+                                            }
+                                        } else {
+                                            self.toast
+                                                .as_ref()
+                                                .map(|(m, k)| (m.as_str(), *k, None))
+                                        };
+                                    let show_hero_status = !self.busy && active_notice.is_some();
+                                    let show_done = !self.busy
+                                        && !show_hero_status
+                                        && self.progress_complete_tab == Some(self.tab);
                                     if self.busy || show_done {
                                         ui.add_space(12.0);
                                         let bar_w = 148.0_f32;
@@ -653,17 +673,18 @@ impl WCleanerApp {
                                             }
                                             ui.ctx().request_repaint();
                                         }
-                                    } else if let Some((st_tab, st_msg, st_kind)) =
-                                        &self.hero_status
-                                    {
-                                        if *st_tab == self.tab {
-                                            let st_col = match st_kind {
-                                                ToastKind::Success => pal.green,
-                                                ToastKind::Info => pal.accent,
-                                                ToastKind::Warning => pal.orange,
-                                            };
-                                            ui.add_space(10.0);
-                                            status_badge(ui, st_msg, st_col);
+                                    } else if let Some((st_msg, st_kind, st_hint)) = active_notice {
+                                        let st_col = match st_kind {
+                                            ToastKind::Success => pal.green,
+                                            ToastKind::Info => pal.accent,
+                                            ToastKind::Warning => pal.orange,
+                                        };
+                                        ui.add_space(10.0);
+                                        let max_w = (ui.available_width() - 8.0).max(80.0);
+                                        let badge_resp =
+                                            theme::status_badge_clipped(ui, st_msg, st_col, max_w);
+                                        if let Some(hint) = st_hint {
+                                            badge_resp.on_hover_text(format!("{st_msg}\n\n{hint}"));
                                         }
                                     }
                                 },
@@ -819,6 +840,8 @@ impl WCleanerApp {
                     if self.render_nav_item(ui, pal, t, icon, label) {
                         if self.tab != t {
                             self.toast = None;
+                            self.hero_status = None;
+                            self.hero_status_hint = None;
                             self.search_query.clear();
                             self.mig_confirm_open = false;
                         }

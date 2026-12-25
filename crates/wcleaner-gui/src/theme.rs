@@ -206,22 +206,131 @@ pub fn modal_frame(ctx: &egui::Context, pal: Palette) -> egui::Frame {
         .stroke(Stroke::new(1.0_f32, pal.border))
         .rounding(Rounding::same(10.0))
         .shadow(egui::epaint::Shadow {
-            offset: Vec2::new(0.0, 10.0),
-            blur: 28.0,
+            offset: Vec2::new(0.0, 12.0),
+            blur: 32.0,
             spread: 0.0,
-            color: Color32::from_black_alpha(if pal.dark { 120 } else { 46 }),
+            color: Color32::from_black_alpha(if pal.dark { 135 } else { 52 }),
         })
-        .inner_margin(Margin::same(20.0))
+        .inner_margin(Margin::same(22.0))
 }
 
-/// Shared Fluent 2 semantic status badge (fixed 22px height so it never
-/// stretches vertically inside `right_to_left(Align::Center)` child UIs).
-pub fn status_badge(ui: &mut egui::Ui, text: &str, color: Color32) {
-    let galley = ui
-        .painter()
-        .layout_no_wrap(text.to_string(), egui::FontId::proportional(11.0), color);
-    let desired = Vec2::new(galley.size().x + 16.0, 22.0);
-    let (rect, _) = ui.allocate_exact_size(desired, Sense::hover());
+/// Unified Fluent 2 ContentDialog with translucent backdrop, crisp left-aligned
+/// header (no default egui oversized title bar), subtle close button, and auto-sized height.
+/// Returns `false` if the user closed the dialog via × or Escape.
+pub fn show_content_dialog(
+    ctx: &egui::Context,
+    pal: Palette,
+    id: &str,
+    title: &str,
+    width: f32,
+    body: impl FnOnce(&mut egui::Ui),
+) -> bool {
+    let mut keep_open = true;
+    let screen = ctx.screen_rect();
+    egui::Area::new(egui::Id::new(id).with("backdrop"))
+        .order(egui::Order::Middle)
+        .fixed_pos(screen.min)
+        .show(ctx, |ui| {
+            let (rect, _) = ui.allocate_exact_size(screen.size(), Sense::click());
+            ui.painter().rect_filled(
+                rect,
+                Rounding::ZERO,
+                Color32::from_black_alpha(if pal.dark { 118 } else { 54 }),
+            );
+        });
+
+    egui::Window::new(title)
+        .id(egui::Id::new(id))
+        .title_bar(false)
+        .collapsible(false)
+        .resizable(false)
+        .auto_sized()
+        .order(egui::Order::Foreground)
+        .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+        .frame(modal_frame(ctx, pal))
+        .show(ctx, |ui| {
+            ui.set_width(width);
+            ui.spacing_mut().item_spacing.y = 0.0;
+            ui.allocate_ui_with_layout(
+                Vec2::new(width, 28.0),
+                egui::Layout::left_to_right(egui::Align::Center),
+                |ui| {
+                    ui.label(
+                        egui::RichText::new(title)
+                            .size(16.0)
+                            .strong()
+                            .color(pal.text_primary),
+                    );
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if icon_button(ui, pal, VecIcon::WinClose, false, true, "×").clicked() {
+                            keep_open = false;
+                        }
+                    });
+                },
+            );
+            ui.add_space(12.0);
+            ui.spacing_mut().item_spacing.y = 6.0;
+            body(ui);
+        });
+
+    if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+        keep_open = false;
+    }
+    keep_open
+}
+
+/// Consistent Fluent 2 ContentDialog footer: subtle hairline divider + right-aligned 32px row.
+pub fn dialog_footer(ui: &mut egui::Ui, pal: Palette, add_buttons: impl FnOnce(&mut egui::Ui)) {
+    ui.add_space(14.0);
+    let (line_rect, _) =
+        ui.allocate_exact_size(Vec2::new(ui.available_width(), 1.0), Sense::hover());
+    ui.painter().line_segment(
+        [line_rect.left_center(), line_rect.right_center()],
+        Stroke::new(1.0_f32, pal.border_light),
+    );
+    ui.add_space(12.0);
+    ui.allocate_ui_with_layout(
+        Vec2::new(ui.available_width(), 32.0),
+        egui::Layout::right_to_left(egui::Align::Center),
+        |ui| {
+            ui.spacing_mut().item_spacing.x = 8.0;
+            add_buttons(ui);
+        },
+    );
+}
+
+/// Clipped variant of `status_badge` for tight header rows: truncates with `…`
+/// when wider than `max_width` and shows full text on hover.
+pub fn status_badge_clipped(
+    ui: &mut egui::Ui,
+    text: &str,
+    color: Color32,
+    max_width: f32,
+) -> egui::Response {
+    let font = egui::FontId::proportional(11.0);
+    let full_galley = ui.painter().layout_no_wrap(text.to_string(), font.clone(), color);
+    let text_budget = (max_width - 16.0).max(24.0);
+    let (galley, was_clipped) = if full_galley.size().x <= text_budget {
+        (full_galley, false)
+    } else {
+        let chars: Vec<char> = text.chars().collect();
+        let mut lo = 0usize;
+        let mut hi = chars.len();
+        while lo < hi {
+            let mid = (lo + hi + 1) / 2;
+            let cand: String = chars[..mid].iter().collect::<String>() + "…";
+            let g = ui.painter().layout_no_wrap(cand, font.clone(), color);
+            if g.size().x <= text_budget {
+                lo = mid;
+            } else {
+                hi = mid - 1;
+            }
+        }
+        let clipped: String = chars[..lo].iter().collect::<String>() + "…";
+        (ui.painter().layout_no_wrap(clipped, font, color), true)
+    };
+    let desired = Vec2::new((galley.size().x + 16.0).min(max_width.max(40.0)), 22.0);
+    let (rect, resp) = ui.allocate_exact_size(desired, Sense::hover());
     ui.painter().rect(
         rect,
         Rounding::same(5.0),
@@ -239,6 +348,39 @@ pub fn status_badge(ui: &mut egui::Ui, text: &str, color: Color32) {
         galley,
         color,
     );
+    if was_clipped {
+        resp.on_hover_text(text)
+    } else {
+        resp
+    }
+}
+
+/// Shared Fluent 2 semantic status badge (fixed 22px height so it never
+/// stretches vertically inside `right_to_left(Align::Center)` child UIs).
+pub fn status_badge(ui: &mut egui::Ui, text: &str, color: Color32) -> egui::Response {
+    let galley = ui
+        .painter()
+        .layout_no_wrap(text.to_string(), egui::FontId::proportional(11.0), color);
+    let desired = Vec2::new(galley.size().x + 16.0, 22.0);
+    let (rect, resp) = ui.allocate_exact_size(desired, Sense::hover());
+    ui.painter().rect(
+        rect,
+        Rounding::same(5.0),
+        Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 26),
+        Stroke::new(
+            1.0_f32,
+            Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 72),
+        ),
+    );
+    ui.painter().galley(
+        Pos2::new(
+            rect.center().x - galley.size().x * 0.5,
+            rect.center().y - galley.size().y * 0.5,
+        ),
+        galley,
+        color,
+    );
+    resp
 }
 
 /// Generates a crisp 32x32 royal-blue circular app icon for the Windows taskbar.
@@ -857,8 +999,8 @@ pub fn action_pill_button(
         };
         ui.painter().line_segment(
             [
-                Pos2::new(rect.left() + 3.0, rect.bottom() - 0.5),
-                Pos2::new(rect.right() - 3.0, rect.bottom() - 0.5),
+                Pos2::new(rect.left() + 4.0, rect.bottom() - 1.0),
+                Pos2::new(rect.right() - 4.0, rect.bottom() - 1.0),
             ],
             Stroke::new(1.0_f32, bevel),
         );
@@ -936,8 +1078,8 @@ pub fn compact_pill_button(
         };
         ui.painter().line_segment(
             [
-                Pos2::new(rect.left() + 3.0, rect.bottom() - 0.5),
-                Pos2::new(rect.right() - 3.0, rect.bottom() - 0.5),
+                Pos2::new(rect.left() + 4.0, rect.bottom() - 1.0),
+                Pos2::new(rect.right() - 4.0, rect.bottom() - 1.0),
             ],
             Stroke::new(1.0_f32, bevel),
         );

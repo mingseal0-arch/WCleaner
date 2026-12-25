@@ -11,18 +11,16 @@ impl WCleanerApp {
         let s = strings(lang);
         let en = matches!(lang, Lang::EnUs);
 
-        let mut open = true;
         let mut close = false;
         let mut clean = false;
 
-        egui::Window::new(s.uninstall_residual_title)
-            .open(&mut open)
-            .collapsible(false)
-            .resizable(false)
-            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
-            .frame(modal_frame(ctx, pal))
-            .show(ctx, |ui| {
-                ui.set_min_width(640.0);
+        let keep = theme::show_content_dialog(
+            ctx,
+            pal,
+            "residual_modal",
+            s.uninstall_residual_title,
+            660.0,
+            |ui| {
                 ui.add(
                     egui::Label::new(
                         egui::RichText::new(s.uninstall_watch_note)
@@ -31,7 +29,7 @@ impl WCleanerApp {
                     )
                     .wrap(),
                 );
-                ui.add_space(10.0);
+                ui.add_space(6.0);
 
                 // Unified summary + select-all bar
                 let total = scan.items.len();
@@ -245,9 +243,7 @@ impl WCleanerApp {
                             });
                     });
 
-                ui.add_space(14.0);
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.spacing_mut().item_spacing.x = 8.0;
+                theme::dialog_footer(ui, pal, |ui| {
                     if primary_cta_button(
                         ui,
                         pal,
@@ -263,11 +259,12 @@ impl WCleanerApp {
                         close = true;
                     }
                 });
-            });
+            },
+        );
 
         if clean {
             self.start_clean_residuals();
-        } else if !open || close {
+        } else if !keep || close {
             self.residual_scan = None;
         }
     }
@@ -280,18 +277,16 @@ impl WCleanerApp {
         let s = strings(lang);
         let en = matches!(lang, Lang::EnUs);
 
-        let mut open = true;
         let mut close = false;
         let mut clean = false;
 
-        egui::Window::new(s.orphan_modal_title)
-            .open(&mut open)
-            .collapsible(false)
-            .resizable(false)
-            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
-            .frame(modal_frame(ctx, pal))
-            .show(ctx, |ui| {
-                ui.set_min_width(640.0);
+        let keep = theme::show_content_dialog(
+            ctx,
+            pal,
+            "orphan_modal",
+            s.orphan_modal_title,
+            660.0,
+            |ui| {
                 ui.add(
                     egui::Label::new(
                         egui::RichText::new(s.orphan_modal_note)
@@ -300,7 +295,7 @@ impl WCleanerApp {
                     )
                     .wrap(),
                 );
-                ui.add_space(10.0);
+                ui.add_space(6.0);
 
                 let total = scan.items.len();
                 let stale_count = scan
@@ -481,9 +476,7 @@ impl WCleanerApp {
                             });
                     });
 
-                ui.add_space(14.0);
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.spacing_mut().item_spacing.x = 8.0;
+                theme::dialog_footer(ui, pal, |ui| {
                     if primary_cta_button(
                         ui,
                         pal,
@@ -499,11 +492,12 @@ impl WCleanerApp {
                         close = true;
                     }
                 });
-            });
+            },
+        );
 
         if clean {
             self.start_clean_orphans();
-        } else if !open || close {
+        } else if !keep || close {
             self.orphan_scan = None;
         }
     }
@@ -516,97 +510,112 @@ impl WCleanerApp {
         let s = strings(lang);
 
         if let ConfirmAction::CloseLockingApps { apps, scans } = action {
-            let mut open = true;
             let title = s.modal_locking_title;
-            egui::Window::new(title)
-                .open(&mut open)
-                .collapsible(false)
-                .resizable(false)
-                .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
-                .frame(modal_frame(ctx, pal))
-                .show(ctx, |ui| {
-                    ui.set_min_width(360.0);
-                    ui.add(
-                        egui::Label::new(
-                            egui::RichText::new(s.modal_locking_body).color(pal.text_secondary),
-                        )
-                        .wrap(),
-                    );
-                    ui.add_space(8.0);
-                    egui::Frame::none()
-                        .fill(pal.bg_surface)
-                        .stroke(Stroke::new(1.0_f32, pal.border))
-                        .rounding(Rounding::same(8.0))
-                        .inner_margin(Margin::symmetric(10.0, 8.0))
-                        .show(ui, |ui| {
-                            ui.set_min_width(336.0);
-                            for app in &apps {
-                                ui.label(
-                                    egui::RichText::new(format!(
-                                        "• {} ({})",
-                                        app.display_name(lang),
-                                        app.process_name
-                                    ))
-                                    .strong()
-                                    .color(pal.text_primary),
-                                );
-                            }
-                        });
-                    ui.add_space(12.0);
-                    ui.horizontal(|ui| {
-                        if primary_cta_button(ui, pal, None, s.modal_close_apps, true).clicked() {
-                            self.confirm_modal = None;
-                            self.start_clean_with_scans(scans.clone(), Some(apps.clone()));
-                        }
-                        if action_pill_button(
-                            ui,
-                            pal,
-                            None,
-                            s.modal_clean_anyway,
-                            false,
-                            false,
-                            true,
-                        )
-                        .clicked()
-                        {
-                            self.confirm_modal = None;
-                            self.start_clean_with_scans(scans.clone(), None);
-                        }
-                        if compact_pill_button(ui, pal, s.btn_cancel, false).clicked() {
-                            self.confirm_modal = None;
+            let keep = theme::show_content_dialog(ctx, pal, "locking_apps_modal", title, 420.0, |ui| {
+                ui.add(
+                    egui::Label::new(
+                        egui::RichText::new(s.modal_locking_body)
+                            .size(12.6)
+                            .color(pal.text_secondary),
+                    )
+                    .wrap(),
+                );
+                ui.add_space(6.0);
+                egui::Frame::none()
+                    .fill(pal.bg_surface)
+                    .stroke(Stroke::new(1.0_f32, pal.border))
+                    .rounding(Rounding::same(8.0))
+                    .inner_margin(Margin::symmetric(12.0, 8.0))
+                    .show(ui, |ui| {
+                        ui.set_min_width(ui.available_width());
+                        for app in &apps {
+                            ui.label(
+                                egui::RichText::new(format!(
+                                    "• {} ({})",
+                                    app.display_name(lang),
+                                    app.process_name
+                                ))
+                                .strong()
+                                .color(pal.text_primary),
+                            );
                         }
                     });
+                theme::dialog_footer(ui, pal, |ui| {
+                    if primary_cta_button(ui, pal, None, s.modal_close_apps, true).clicked() {
+                        self.confirm_modal = None;
+                        self.start_clean_with_scans(scans.clone(), Some(apps.clone()));
+                    }
+                    if action_pill_button(
+                        ui,
+                        pal,
+                        None,
+                        s.modal_clean_anyway,
+                        false,
+                        false,
+                        true,
+                    )
+                    .clicked()
+                    {
+                        self.confirm_modal = None;
+                        self.start_clean_with_scans(scans.clone(), None);
+                    }
+                    if compact_pill_button(ui, pal, s.btn_cancel, false).clicked() {
+                        self.confirm_modal = None;
+                    }
                 });
-            if !open {
+            });
+            if !keep {
                 self.confirm_modal = None;
             }
             return;
         }
 
         if let ConfirmAction::CloseUninstallProcesses { apps, processes } = action {
-            let mut open = true;
-            egui::Window::new(s.modal_uninstall_proc_title)
-                .open(&mut open)
-                .collapsible(false)
-                .resizable(true)
-                .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
-                .frame(modal_frame(ctx, pal))
-                .show(ctx, |ui| {
-                    ui.set_min_width(500.0);
-                    ui.label(s.modal_uninstall_proc_body);
-                    ui.add_space(8.0);
-                    egui::ScrollArea::vertical()
-                        .max_height(220.0)
+            let keep = theme::show_content_dialog(
+                ctx,
+                pal,
+                "uninstall_procs_modal",
+                s.modal_uninstall_proc_title,
+                520.0,
+                |ui| {
+                    ui.add(
+                        egui::Label::new(
+                            egui::RichText::new(s.modal_uninstall_proc_body)
+                                .size(12.6)
+                                .color(pal.text_secondary),
+                        )
+                        .wrap(),
+                    );
+                    ui.add_space(6.0);
+                    egui::Frame::none()
+                        .fill(pal.bg_surface)
+                        .stroke(Stroke::new(1.0_f32, pal.border))
+                        .rounding(Rounding::same(8.0))
+                        .inner_margin(Margin::symmetric(12.0, 8.0))
                         .show(ui, |ui| {
-                            for p in &processes {
-                                ui.label(format!(
-                                    "{}  PID {}\n{}\n{}",
-                                    p.process_name, p.pid, p.app_name, p.executable_path
-                                ));
-                            }
+                            ui.set_min_width(ui.available_width());
+                            egui::ScrollArea::vertical()
+                                .max_height(220.0)
+                                .show(ui, |ui| {
+                                    for p in &processes {
+                                        ui.label(
+                                            egui::RichText::new(format!(
+                                                "{}  (PID {}) · {}",
+                                                p.process_name, p.pid, p.app_name
+                                            ))
+                                            .strong()
+                                            .color(pal.text_primary),
+                                        );
+                                        ui.label(
+                                            egui::RichText::new(&p.executable_path)
+                                                .size(11.0)
+                                                .color(pal.text_muted),
+                                        );
+                                        ui.add_space(4.0);
+                                    }
+                                });
                         });
-                    ui.add_space(10.0);
-                    ui.horizontal(|ui| {
+                    theme::dialog_footer(ui, pal, |ui| {
                         if primary_cta_button(ui, pal, None, s.modal_uninstall_proc_close, true)
                             .clicked()
                         {
@@ -660,60 +669,52 @@ impl WCleanerApp {
                             self.confirm_modal = None;
                         }
                     });
-                });
-            if !open {
+                },
+            );
+            if !keep {
                 self.confirm_modal = None;
             }
             return;
         }
 
         if let ConfirmAction::ElevateForClean(denied_count) = action {
-            let mut open = true;
             let title = s.modal_elevate_title;
-            egui::Window::new(title)
-                .open(&mut open)
-                .collapsible(false)
-                .resizable(false)
-                .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
-                .frame(modal_frame(ctx, pal))
-                .show(ctx, |ui| {
-                    ui.set_min_width(360.0);
-                    ui.add(
-                        egui::Label::new(
-                            egui::RichText::new(fill(
-                                s.modal_elevate_body,
-                                &[&denied_count.to_string()],
-                            ))
-                            .color(pal.text_secondary),
-                        )
-                        .wrap(),
-                    );
-                    ui.add_space(12.0);
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.spacing_mut().item_spacing.x = 8.0;
-                        if primary_cta_button(ui, pal, None, s.modal_elevate_cta, true).clicked() {
-                            self.confirm_modal = None;
-                            if let Some(task) = self.pending_elevated_task.take() {
-                                save_pending_elevated(&task);
-                            }
-                            if relaunch_as_admin() {
-                                ctx.send_viewport_cmd(ViewportCommand::Close);
-                            }
+            let keep = theme::show_content_dialog(ctx, pal, "elevate_modal", title, 400.0, |ui| {
+                ui.add(
+                    egui::Label::new(
+                        egui::RichText::new(fill(
+                            s.modal_elevate_body,
+                            &[&denied_count.to_string()],
+                        ))
+                        .size(12.8)
+                        .color(pal.text_secondary),
+                    )
+                    .wrap(),
+                );
+                theme::dialog_footer(ui, pal, |ui| {
+                    if primary_cta_button(ui, pal, None, s.modal_elevate_cta, true).clicked() {
+                        self.confirm_modal = None;
+                        if let Some(task) = self.pending_elevated_task.take() {
+                            save_pending_elevated(&task);
                         }
-                        if compact_pill_button(ui, pal, s.btn_later, false).clicked() {
-                            self.pending_elevated_task = None;
-                            self.confirm_modal = None;
+                        if relaunch_as_admin() {
+                            ctx.send_viewport_cmd(ViewportCommand::Close);
                         }
-                    });
+                    }
+                    if compact_pill_button(ui, pal, s.btn_later, false).clicked() {
+                        self.pending_elevated_task = None;
+                        self.confirm_modal = None;
+                    }
                 });
-            if !open {
+            });
+            if !keep {
+                self.pending_elevated_task = None;
                 self.confirm_modal = None;
             }
             return;
         }
 
         if let ConfirmAction::CleanRegistry(issues) = action {
-            let mut open = true;
             let title = s.modal_reg_title;
             let kinds = [
                 RegIssueKind::InvalidUninstall,
@@ -727,78 +728,60 @@ impl WCleanerApp {
                 RegIssueKind::InvalidContextMenu,
                 RegIssueKind::HistoryMru,
             ];
-            let mut breakdown: Vec<String> = Vec::new();
+            let mut breakdown: Vec<(String, usize)> = Vec::new();
             for k in kinds {
                 let n = issues.iter().filter(|i| i.kind == k).count();
                 if n > 0 {
-                    breakdown.push(format!("{} ×{}", k.badge(), n));
+                    breakdown.push((k.badge_for(lang).to_string(), n));
                 }
             }
-            egui::Window::new(title)
-                .open(&mut open)
-                .collapsible(false)
-                .resizable(false)
-                .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
-                .frame(modal_frame(ctx, pal))
-                .show(ctx, |ui| {
-                    ui.set_min_width(360.0);
-                    let msg = fill(s.modal_reg_body, &[&issues.len().to_string()]);
-                    ui.add(
-                        egui::Label::new(egui::RichText::new(msg).color(pal.text_secondary)).wrap(),
-                    );
-                    if !breakdown.is_empty() {
-                        ui.add_space(6.0);
-                        ui.label(
-                            egui::RichText::new(breakdown.join(" · "))
-                                .small()
-                                .color(pal.text_secondary),
-                        );
-                    }
-                    ui.add_space(12.0);
-                    ui.horizontal(|ui| {
-                        if action_pill_button(
-                            ui,
-                            pal,
-                            Some((VecIcon::Trash, pal.red)),
-                            s.btn_clean,
-                            false,
-                            true,
-                            true,
-                        )
-                        .clicked()
-                        {
-                            self.confirm_modal = None;
-                            self.start_clean_registry();
-                        }
-                        if compact_pill_button(ui, pal, s.btn_cancel, false).clicked() {
-                            self.confirm_modal = None;
+            let keep = theme::show_content_dialog(ctx, pal, "clean_reg_modal", title, 420.0, |ui| {
+                let msg = fill(s.modal_reg_body, &[&issues.len().to_string()]);
+                ui.add(
+                    egui::Label::new(
+                        egui::RichText::new(msg)
+                            .size(12.8)
+                            .color(pal.text_secondary),
+                    )
+                    .wrap(),
+                );
+                if !breakdown.is_empty() {
+                    ui.add_space(6.0);
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing = Vec2::new(6.0, 6.0);
+                        for (lbl, n) in &breakdown {
+                            status_badge(ui, &format!("{lbl} ×{n}"), pal.accent);
                         }
                     });
+                }
+                theme::dialog_footer(ui, pal, |ui| {
+                    if primary_cta_button(ui, pal, Some(VecIcon::Trash), s.btn_clean, true)
+                        .clicked()
+                    {
+                        self.confirm_modal = None;
+                        self.start_clean_registry();
+                    }
+                    if compact_pill_button(ui, pal, s.btn_cancel, false).clicked() {
+                        self.confirm_modal = None;
+                    }
                 });
-            if !open {
+            });
+            if !keep {
                 self.confirm_modal = None;
             }
             return;
         }
 
         if let ConfirmAction::Uninstall(apps) = action {
-            let mut open = true;
             let title = s.modal_uninstall_title;
             let en = matches!(lang, Lang::EnUs);
-            egui::Window::new(title)
-                .open(&mut open)
-                .collapsible(false)
-                .resizable(false)
-                .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
-                .frame(modal_frame(ctx, pal))
-                .show(ctx, |ui| {
-                    ui.set_min_width(520.0);
-                    ui.add(
-                        egui::Label::new(
-                            egui::RichText::new(if en {
-                                format!(
-                                    "The official uninstaller will be launched for {} app(s):",
-                                    apps.len()
+            let keep = theme::show_content_dialog(ctx, pal, "uninstall_confirm_modal", title, 520.0, |ui| {
+                ui.add(
+                    egui::Label::new(
+                        egui::RichText::new(if en {
+                            format!(
+                                "The official uninstaller will be launched for {} app(s):",
+                                apps.len()
                                 )
                             } else {
                                 format!("即将启动以下 {} 个软件的官方卸载向导：", apps.len())
@@ -901,27 +884,25 @@ impl WCleanerApp {
                         )
                         .wrap(),
                     );
-                    ui.add_space(14.0);
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.spacing_mut().item_spacing.x = 8.0;
-                        if primary_cta_button(
-                            ui,
-                            pal,
-                            Some(VecIcon::AppRemove),
-                            s.btn_uninstall_launch,
-                            true,
-                        )
-                        .clicked()
-                        {
-                            self.confirm_modal = None;
-                            self.launch_uninstallers(&apps);
-                        }
-                        if compact_pill_button(ui, pal, s.btn_cancel, false).clicked() {
-                            self.confirm_modal = None;
-                        }
-                    });
+                theme::dialog_footer(ui, pal, |ui| {
+                    if primary_cta_button(
+                        ui,
+                        pal,
+                        Some(VecIcon::AppRemove),
+                        s.btn_uninstall_launch,
+                        true,
+                    )
+                    .clicked()
+                    {
+                        self.confirm_modal = None;
+                        self.launch_uninstallers(&apps);
+                    }
+                    if compact_pill_button(ui, pal, s.btn_cancel, false).clicked() {
+                        self.confirm_modal = None;
+                    }
                 });
-            if !open {
+            });
+            if !keep {
                 self.confirm_modal = None;
             }
             return;
@@ -939,76 +920,65 @@ impl WCleanerApp {
 
         let title = s.modal_delete_title.to_string();
 
-        let mut open = true;
-        egui::Window::new(title)
-            .open(&mut open)
-            .collapsible(false)
-            .resizable(false)
-            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
-            .frame(modal_frame(ctx, pal))
-            .show(ctx, |ui| {
-                ui.set_min_width(360.0);
-                let msg = fill(
-                    s.modal_delete_body,
-                    &[&count.to_string(), &format_bytes(bytes)],
-                );
-                ui.add(egui::Label::new(egui::RichText::new(msg).color(pal.text_secondary)).wrap());
-                ui.add_space(12.0);
-                let (recycle_label, perm_label) = match &action {
-                    ConfirmAction::DeleteAiCache(..) => (s.ai_btn_recycle, s.ai_btn_permanent),
-                    _ => (s.dup_btn_recycle, s.dup_btn_permanent),
-                };
-                ui.horizontal(|ui| {
-                    if action_pill_button(
-                        ui,
-                        pal,
-                        Some((VecIcon::Trash, pal.accent)),
-                        recycle_label,
-                        false,
-                        false,
-                        true,
-                    )
-                    .clicked()
-                    {
-                        match action {
-                            ConfirmAction::DeleteDuplicates(ref paths, _) => {
-                                self.start_delete_duplicates(paths.clone(), DeleteMode::RecycleBin);
-                            }
-                            ConfirmAction::DeleteAiCache(ref items, _) => {
-                                self.start_clean_ai_cache(items.clone(), DeleteMode::RecycleBin);
-                            }
-                            _ => {}
+        let keep = theme::show_content_dialog(ctx, pal, "delete_confirm_modal", &title, 420.0, |ui| {
+            let msg = fill(
+                s.modal_delete_body,
+                &[&count.to_string(), &format_bytes(bytes)],
+            );
+            ui.add(
+                egui::Label::new(
+                    egui::RichText::new(msg)
+                        .size(12.8)
+                        .color(pal.text_secondary),
+                )
+                .wrap(),
+            );
+            let (recycle_label, perm_label) = match &action {
+                ConfirmAction::DeleteAiCache(..) => (s.ai_btn_recycle, s.ai_btn_permanent),
+                _ => (s.dup_btn_recycle, s.dup_btn_permanent),
+            };
+            theme::dialog_footer(ui, pal, |ui| {
+                if action_pill_button(
+                    ui,
+                    pal,
+                    Some((VecIcon::Trash, pal.red)),
+                    perm_label,
+                    false,
+                    true,
+                    true,
+                )
+                .clicked()
+                {
+                    match action {
+                        ConfirmAction::DeleteDuplicates(ref paths, _) => {
+                            self.start_delete_duplicates(paths.clone(), DeleteMode::Permanent);
                         }
-                        self.confirm_modal = None;
-                    }
-                    if action_pill_button(
-                        ui,
-                        pal,
-                        Some((VecIcon::Trash, pal.red)),
-                        perm_label,
-                        false,
-                        true,
-                        true,
-                    )
-                    .clicked()
-                    {
-                        match action {
-                            ConfirmAction::DeleteDuplicates(ref paths, _) => {
-                                self.start_delete_duplicates(paths.clone(), DeleteMode::Permanent);
-                            }
-                            ConfirmAction::DeleteAiCache(ref items, _) => {
-                                self.start_clean_ai_cache(items.clone(), DeleteMode::Permanent);
-                            }
-                            _ => {}
+                        ConfirmAction::DeleteAiCache(ref items, _) => {
+                            self.start_clean_ai_cache(items.clone(), DeleteMode::Permanent);
                         }
-                        self.confirm_modal = None;
+                        _ => {}
                     }
-                    if compact_pill_button(ui, pal, s.btn_cancel, false).clicked() {
-                        self.confirm_modal = None;
+                    self.confirm_modal = None;
+                }
+                if primary_cta_button(ui, pal, Some(VecIcon::Trash), recycle_label, true).clicked()
+                {
+                    match action {
+                        ConfirmAction::DeleteDuplicates(ref paths, _) => {
+                            self.start_delete_duplicates(paths.clone(), DeleteMode::RecycleBin);
+                        }
+                        ConfirmAction::DeleteAiCache(ref items, _) => {
+                            self.start_clean_ai_cache(items.clone(), DeleteMode::RecycleBin);
+                        }
+                        _ => {}
                     }
-                });
+                    self.confirm_modal = None;
+                }
+                if compact_pill_button(ui, pal, s.btn_cancel, false).clicked() {
+                    self.confirm_modal = None;
+                }
             });
-        if !open {
+        });
+        if !keep {
             self.confirm_modal = None;
         }
     }
@@ -1023,7 +993,6 @@ impl WCleanerApp {
         use chrono::TimeZone;
         let s = strings(self.settings.language);
 
-        let mut open = true;
         let mut close = false;
         let mut restore_req: Option<String> = None;
         let mut purge_req: Option<String> = None;
@@ -1035,23 +1004,22 @@ impl WCleanerApp {
         let batches = self.quarantine_batches.clone();
         let armed = self.quarantine_purge_armed.clone();
 
-        egui::Window::new(s.quarantine_title)
-            .open(&mut open)
-            .collapsible(false)
-            .resizable(false)
-            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
-            .frame(modal_frame(ctx, pal))
-            .show(ctx, |ui| {
-                ui.set_min_width(560.0);
+        let keep = theme::show_content_dialog(
+            ctx,
+            pal,
+            "quarantine_modal",
+            s.quarantine_title,
+            580.0,
+            |ui| {
                 ui.add(
                     egui::Label::new(
                         egui::RichText::new(s.quarantine_hint)
-                            .size(11.8)
+                            .size(12.0)
                             .color(pal.text_secondary),
                     )
                     .wrap(),
                 );
-                ui.add_space(8.0);
+                ui.add_space(6.0);
 
                 if batches.is_empty() {
                     render_empty_state(ui, pal, s.quarantine_empty);
@@ -1138,10 +1106,19 @@ impl WCleanerApp {
                         });
                 }
 
-                ui.add_space(6.0);
-                ui.horizontal(|ui| {
+                theme::dialog_footer(ui, pal, |ui| {
+                    if compact_pill_button(ui, pal, s.btn_close, false).clicked() {
+                        close = true;
+                    }
                     if !batches.is_empty() {
                         let all_armed = armed.as_deref() == Some(PURGE_ALL_ARMED);
+                        if all_armed {
+                            ui.label(
+                                egui::RichText::new(s.quarantine_purge_all_confirm)
+                                    .size(11.0)
+                                    .color(pal.red),
+                            );
+                        }
                         if compact_pill_button(ui, pal, s.quarantine_purge_all, all_armed).clicked()
                         {
                             if all_armed {
@@ -1150,23 +1127,12 @@ impl WCleanerApp {
                                 arm_all_req = true;
                             }
                         }
-                        if all_armed {
-                            ui.label(
-                                egui::RichText::new(s.quarantine_purge_all_confirm)
-                                    .size(11.0)
-                                    .color(pal.red),
-                            );
-                        }
                     }
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if compact_pill_button(ui, pal, s.btn_close, false).clicked() {
-                            close = true;
-                        }
-                    });
                 });
-            });
+            },
+        );
 
-        if !open || close {
+        if !keep || close {
             self.quarantine_modal_open = false;
             self.quarantine_purge_armed = None;
         }

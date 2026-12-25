@@ -281,6 +281,13 @@ pub fn quarantine_paths(
             let src_ext = extended_path(path);
             let meta = match std::fs::symlink_metadata(&src_ext) {
                 Ok(m) => m,
+                Err(e)
+                    if e.kind() == std::io::ErrorKind::NotFound
+                        || matches!(e.raw_os_error(), Some(2) | Some(3)) =>
+                {
+                    done.fetch_add(1, Ordering::Relaxed);
+                    continue;
+                }
                 Err(e) => {
                     outcome
                         .failed
@@ -301,7 +308,22 @@ pub fn quarantine_paths(
             }
             let stored_name = format!("{:06}", idx + 1);
             let dest = extended_path(&items_dir.join(&stored_name));
-            match std::fs::rename(&src_ext, &dest) {
+            let move_res = match std::fs::rename(&src_ext, &dest) {
+                Ok(()) => Ok(()),
+                Err(e)
+                    if e.kind() == std::io::ErrorKind::PermissionDenied
+                        || matches!(e.raw_os_error(), Some(5)) =>
+                {
+                    // Read-only files occasionally fail rename until the attribute is cleared.
+                    let mut perms = meta.permissions();
+                    #[allow(clippy::permissions_set_readonly_false)]
+                    perms.set_readonly(false);
+                    let _ = std::fs::set_permissions(&src_ext, perms);
+                    std::fs::rename(&src_ext, &dest)
+                }
+                Err(e) => Err(e),
+            };
+            match move_res {
                 Ok(()) => {
                     outcome.moved += 1;
                     outcome.moved_bytes = outcome.moved_bytes.saturating_add(meta.len());
@@ -312,6 +334,9 @@ pub fn quarantine_paths(
                         is_dir: meta.is_dir(),
                     });
                 }
+                Err(e)
+                    if e.kind() == std::io::ErrorKind::NotFound
+                        || matches!(e.raw_os_error(), Some(2) | Some(3)) => {}
                 Err(e) => {
                     outcome
                         .failed

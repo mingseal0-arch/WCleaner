@@ -12,6 +12,7 @@ impl WCleanerApp {
         self.progress_complete_tab = None;
         self.progress_complete_hint = None;
         self.hero_status = None;
+        self.hero_status_hint = None;
         self.rx = None;
         self.busy = false;
         let s = strings(self.settings.language);
@@ -367,6 +368,14 @@ impl WCleanerApp {
         }
         self.busy = true;
         self.toast = None;
+        if self
+            .hero_status
+            .as_ref()
+            .is_some_and(|(t, _, _)| *t == ActiveTab::Cleaner)
+        {
+            self.hero_status = None;
+            self.hero_status_hint = None;
+        }
         self.progress_done.store(0, Ordering::Relaxed);
         self.progress_total.store(0, Ordering::Relaxed);
         self.progress_complete_tab = None;
@@ -866,6 +875,14 @@ impl WCleanerApp {
         }
         self.busy = true;
         self.toast = None;
+        if self
+            .hero_status
+            .as_ref()
+            .is_some_and(|(t, _, _)| *t == ActiveTab::Cleaner)
+        {
+            self.hero_status = None;
+            self.hero_status_hint = None;
+        }
         self.progress_done.store(0, Ordering::Relaxed);
         self.progress_total.store(0, Ordering::Relaxed);
         self.progress_complete_tab = None;
@@ -904,6 +921,14 @@ impl WCleanerApp {
         }
         self.busy = true;
         self.toast = None;
+        if self
+            .hero_status
+            .as_ref()
+            .is_some_and(|(t, _, _)| *t == ActiveTab::Cleaner)
+        {
+            self.hero_status = None;
+            self.hero_status_hint = None;
+        }
         self.cancel_flag.store(true, Ordering::Relaxed);
         self.cancel_flag = Arc::new(AtomicBool::new(false));
         let total_files: u64 = selected.iter().map(|i| i.file_count).sum();
@@ -1807,6 +1832,14 @@ impl WCleanerApp {
                     self.direct_results = items;
                     self.direct_showing_results = true;
                     self.toast = None;
+                    if self
+                        .hero_status
+                        .as_ref()
+                        .is_some_and(|(t, _, _)| *t == ActiveTab::Cleaner)
+                    {
+                        self.hero_status = None;
+                        self.hero_status_hint = None;
+                    }
                     self.progress_total.store(100, Ordering::Relaxed);
                     self.progress_done.store(100, Ordering::Relaxed);
                     self.progress_complete_tab = Some(ActiveTab::Cleaner);
@@ -1816,6 +1849,9 @@ impl WCleanerApp {
                     self.busy = false;
                     self.progress_total.store(0, Ordering::Relaxed);
                     self.progress_done.store(0, Ordering::Relaxed);
+                    self.progress_complete_tab = None;
+                    self.progress_complete_hint = None;
+                    self.toast = None;
                     let cleaned: HashSet<String> = summary.cleaned_ids.iter().cloned().collect();
                     self.direct_results.retain(|i| !cleaned.contains(&i.id));
                     self.direct_selected_results.retain(|id| !cleaned.contains(id));
@@ -1837,58 +1873,138 @@ impl WCleanerApp {
                         stats.1 = 0;
                     }
                     let en = matches!(self.settings.language, Lang::EnUs);
-                    let mut msg = if summary.quarantined_files > 0 {
+                    let is_admin = is_running_as_admin();
+                    let other_files = summary
+                        .failed_files
+                        .saturating_sub(summary.locked_files + summary.denied_files);
+                    let mut badge = if summary.quarantined_files > 0 {
                         if en {
                             format!(
-                                "Moved {} files ({}) to recoverable quarantine",
+                                "Quarantined {} ({})",
                                 summary.quarantined_files,
                                 format_bytes(summary.quarantined_bytes)
                             )
                         } else {
                             format!(
-                                "已移入可恢复隔离区：{} 个文件（{}）",
+                                "已隔离 {} 项（{}）",
                                 summary.quarantined_files,
                                 format_bytes(summary.quarantined_bytes)
                             )
                         }
                     } else if en {
                         format!(
-                            "Cleaned {} files, freed {}",
+                            "Cleaned {} ({})",
                             summary.deleted_files,
                             format_bytes(summary.freed_bytes)
                         )
                     } else {
                         format!(
-                            "已清理 {} 个文件，释放 {}",
+                            "已清理 {} 项（{}）",
                             summary.deleted_files,
                             format_bytes(summary.freed_bytes)
                         )
                     };
-                    if summary.failed_files > 0 {
-                        msg.push_str(&if en {
-                            format!(", {} failed/locked", summary.failed_files)
+                    if summary.locked_files > 0 {
+                        badge.push_str(&if en {
+                            format!(" · In use {}", summary.locked_files)
                         } else {
-                            format!("，失败/占用 {} 个", summary.failed_files)
+                            format!(" · 占用 {}", summary.locked_files)
                         });
                     }
-                    if summary.needs_elevation && !is_running_as_admin() {
-                        msg.push_str(if en {
-                            " — run as Administrator for system caches"
+                    if summary.denied_files > 0 {
+                        badge.push_str(&if en {
+                            if is_admin {
+                                format!(" · Protected {}", summary.denied_files)
+                            } else {
+                                format!(" · Denied {}", summary.denied_files)
+                            }
+                        } else if is_admin {
+                            format!(" · 受保护 {}", summary.denied_files)
                         } else {
-                            " — 系统目录需管理员权限"
+                            format!(" · 权限受限 {}", summary.denied_files)
                         });
+                    }
+                    if other_files > 0 {
+                        badge.push_str(&if en {
+                            format!(" · Failed {other_files}")
+                        } else {
+                            format!(" · 失败 {other_files}")
+                        });
+                    }
+
+                    // Detailed tooltip explains *why* files remained (locked vs TrustedInstaller/Defender).
+                    let hint = if summary.failed_files > 0 {
+                        let mut lines: Vec<String> = Vec::new();
+                        if summary.locked_files > 0 {
+                            lines.push(if en {
+                                format!(
+                                    "In use ({}): close running browsers, apps, or Windows services before retrying.",
+                                    summary.locked_files
+                                )
+                            } else {
+                                format!(
+                                    "占用中（{} 个）：正在运行的程序或系统服务正在使用，关闭对应程序后可清理。",
+                                    summary.locked_files
+                                )
+                            });
+                        }
+                        if summary.denied_files > 0 {
+                            lines.push(if en {
+                                if is_admin {
+                                    format!(
+                                        "System-protected ({}): protected by TrustedInstaller / Defender Tamper Protection — cannot be deleted even as Administrator.",
+                                        summary.denied_files
+                                    )
+                                } else {
+                                    format!(
+                                        "Permission denied ({}): Administrator rights required.",
+                                        summary.denied_files
+                                    )
+                                }
+                            } else if is_admin {
+                                format!(
+                                    "系统受保护（{} 个）：受 TrustedInstaller 或 Defender 防篡改保护，管理员身份也无法直接删除。",
+                                    summary.denied_files
+                                )
+                            } else {
+                                format!(
+                                    "权限受限（{} 个）：需要管理员权限。",
+                                    summary.denied_files
+                                )
+                            });
+                        }
+                        if !summary.failed_items.is_empty() {
+                            lines.push(String::new());
+                            for f in summary.failed_items.iter().take(6) {
+                                let name = if en { &f.name_en } else { &f.name_zh };
+                                let total_f = f.locked + f.denied + f.other;
+                                lines.push(if en {
+                                    format!("• {name}: {total_f} (in use {}, protected {}, other {})", f.locked, f.denied, f.other)
+                                } else {
+                                    format!("• {name}：{total_f} 个（占用 {} / 受限 {} / 其他 {}）", f.locked, f.denied, f.other)
+                                });
+                            }
+                        }
+                        Some(lines.join("\n"))
+                    } else {
+                        None
+                    };
+
+                    if summary.denied_files > 0 && !is_admin {
                         self.pending_elevated_task = Some(PendingElevatedTask::RescanCleaner);
                         self.confirm_modal =
-                            Some(ConfirmAction::ElevateForClean(summary.failed_files));
+                            Some(ConfirmAction::ElevateForClean(summary.denied_files));
                     }
-                    self.toast = Some((
-                        msg,
+                    self.hero_status = Some((
+                        ActiveTab::Cleaner,
+                        badge,
                         if summary.failed_files > 0 {
                             ToastKind::Warning
                         } else {
                             ToastKind::Success
                         },
                     ));
+                    self.hero_status_hint = hint;
                 }
                 WorkerEvent::MigrationRestored { id, result } => {
                     self.busy = false;

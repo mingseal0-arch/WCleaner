@@ -627,7 +627,7 @@ impl WCleanerApp {
                             ui.painter().text(
                                 Pos2::new(left_rect.left() + pad, left_rect.top() + 24.0),
                                 egui::Align2::LEFT_CENTER,
-                                if en { "Module Records" } else { "各模块检测分布" },
+                                if en { "Detection Records" } else { "检测记录" },
                                 egui::FontId::proportional(14.0),
                                 pal.text_primary,
                             );
@@ -923,7 +923,7 @@ impl WCleanerApp {
                             ui.painter().text(
                                 Pos2::new(right_rect.left() + pad, right_rect.top() + 24.0),
                                 egui::Align2::LEFT_CENTER,
-                                if en { "Clean History Trend" } else { "清理历史趋势" },
+                                if en { "Cleanup Records" } else { "清理记录" },
                                 egui::FontId::proportional(14.0),
                                 pal.text_primary,
                             );
@@ -979,7 +979,7 @@ impl WCleanerApp {
                                 Sense::hover(),
                             );
                             let base_y = crect.bottom() - 22.0;
-                            let plot_top = crect.top() + 24.0;
+                            let plot_top = crect.top() + 28.0;
                             let plot_h = (base_y - plot_top).max(60.0);
 
                             // Clean dashed horizontal gridlines (no zebra vertical stripes!)
@@ -1123,11 +1123,19 @@ impl WCleanerApp {
                                         );
                                     }
 
-                                    // Show first bar, latest bar, or date change (avoids repeated "12-14  12-14")
+                                    // Deduplicate adjacent identical dates (and avoid repeating latest date right before the last bar).
                                     let d_str = &dates[i];
-                                    let show_lbl =
-                                        i == 0 || is_latest || *d_str != last_shown_date;
-                                    if show_lbl && (slot_w >= 32.0 || i == 0 || is_latest || i % 2 == 0) {
+                                    let latest_date = &dates[slice.len() - 1];
+                                    let show_lbl = if is_latest {
+                                        slice.len() == 1 || d_str != &last_shown_date
+                                    } else if i == 0 {
+                                        true
+                                    } else {
+                                        d_str != &last_shown_date && d_str != latest_date
+                                    };
+                                    if show_lbl
+                                        && (slot_w >= 34.0 || i == 0 || is_latest || i % 2 == 0)
+                                    {
                                         ui.painter().text(
                                             Pos2::new(cx, crect.bottom() - 8.0),
                                             egui::Align2::CENTER_CENTER,

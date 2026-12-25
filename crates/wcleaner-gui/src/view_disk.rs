@@ -121,9 +121,26 @@ impl WCleanerApp {
                             );
         });
 
-        // 2-4. Single unified vertical ScrollArea so the file browser list is NEVER
-        // trapped beneath a tall fixed chart card.
+        // 2-4. When no analysis result exists yet, use the standard full-height
+        // search bar + `render_list_panel` empty state (matching every other tab).
         let query = self.search_query.to_lowercase();
+        if self.disk_tree.is_none() {
+            self.render_search_bar(ui, pal, s.search_placeholder);
+            let msg = if self.busy {
+                s.disk_empty_busy
+            } else if en {
+                "Select a drive above and click Analyze to build the space pie chart."
+            } else {
+                "选择上方盘符并点击「开始分析」，将自动生成空间占用饼图与目录结构。"
+            };
+            render_list_panel(ui, pal, |ui| {
+                render_empty_state(ui, pal, msg);
+            });
+            return;
+        }
+
+        // Single unified vertical ScrollArea so the file browser list is NEVER
+        // trapped beneath a tall fixed chart card.
         egui::ScrollArea::vertical()
             .id_salt("disk_analyzer_scroll")
             .auto_shrink([false, false])

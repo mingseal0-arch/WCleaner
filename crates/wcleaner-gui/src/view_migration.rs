@@ -416,26 +416,35 @@ impl WCleanerApp {
 
         // Execute migration confirmation modal
         if self.mig_confirm_open {
-            egui::Window::new("确认执行目录迁移")
-                .collapsible(false)
-                .resizable(false)
-                .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
-                .frame(modal_frame(ui.ctx(), pal))
-                .show(ui.ctx(), |ui| {
-                    ui.set_min_width(440.0);
-                    ui.label(format!("源目录：{}", self.mig_source_input.trim()));
-                    ui.label(format!("目标位置：{}", self.mig_target_input.trim()));
-                    ui.add_space(6.0);
+            let keep = theme::show_content_dialog(
+                ui.ctx(),
+                pal,
+                "mig_confirm_dialog",
+                "确认执行目录迁移",
+                460.0,
+                |ui| {
                     ui.label(
-                        egui::RichText::new(
-                            "流程：复制并校验数据 → 保留备份 → 关联原路径 → 确认可用。任一步失败将自动恢复。",
-                        )
-                        .size(12.0)
-                        .color(pal.text_secondary),
+                        egui::RichText::new(format!("源目录：{}", self.mig_source_input.trim()))
+                            .size(12.6)
+                            .color(pal.text_primary),
                     );
-                    ui.add_space(14.0);
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.spacing_mut().item_spacing.x = 8.0;
+                    ui.label(
+                        egui::RichText::new(format!("目标位置：{}", self.mig_target_input.trim()))
+                            .size(12.6)
+                            .color(pal.text_primary),
+                    );
+                    ui.add_space(6.0);
+                    ui.add(
+                        egui::Label::new(
+                            egui::RichText::new(
+                                "流程：复制并校验数据 → 保留备份 → 关联原路径 → 确认可用。任一步失败将自动恢复。",
+                            )
+                            .size(12.0)
+                            .color(pal.text_secondary),
+                        )
+                        .wrap(),
+                    );
+                    theme::dialog_footer(ui, pal, |ui| {
                         if primary_cta_button(ui, pal, None, "确认迁移", true).clicked() {
                             self.start_execute_migration();
                         }
@@ -443,21 +452,33 @@ impl WCleanerApp {
                             self.mig_confirm_open = false;
                         }
                     });
-                });
+                },
+            );
+            if !keep {
+                self.mig_confirm_open = false;
+            }
         }
 
         // Restore confirmation modal
         if let Some(id) = self.migration_restore_id.clone() {
-            egui::Window::new("确认还原迁移目录")
-                .collapsible(false)
-                .resizable(false)
-                .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
-                .frame(modal_frame(ui.ctx(), pal))
-                .show(ui.ctx(), |ui| {
-                    ui.label("将解除原路径关联，并将目标位置数据复制回原路径。失败时会保留目标副本。");
-                    ui.add_space(14.0);
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.spacing_mut().item_spacing.x = 8.0;
+            let keep = theme::show_content_dialog(
+                ui.ctx(),
+                pal,
+                "mig_restore_dialog",
+                "确认还原迁移目录",
+                440.0,
+                |ui| {
+                    ui.add(
+                        egui::Label::new(
+                            egui::RichText::new(
+                                "将解除原路径关联，并将目标位置数据复制回原路径。失败时会保留目标副本。",
+                            )
+                            .size(12.6)
+                            .color(pal.text_secondary),
+                        )
+                        .wrap(),
+                    );
+                    theme::dialog_footer(ui, pal, |ui| {
                         if primary_cta_button(ui, pal, None, "确认还原", true).clicked() {
                             self.start_restore_migration(id.clone());
                         }
@@ -465,7 +486,11 @@ impl WCleanerApp {
                             self.migration_restore_id = None;
                         }
                     });
-                });
+                },
+            );
+            if !keep {
+                self.migration_restore_id = None;
+            }
         }
     }
 }

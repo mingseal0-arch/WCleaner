@@ -236,18 +236,12 @@ impl WCleanerApp {
             .iter()
             .any(|c| c.id == "proxy" && c.status != NetworkCheckStatus::Ok);
 
-        egui::Window::new(if en {
+        let net_title = if en {
             "Network Diagnostics & Repair"
         } else {
             "网络诊断与修复"
-        })
-        .open(&mut open)
-        .collapsible(false)
-        .resizable(false)
-        .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
-        .frame(modal_frame(ctx, pal))
-        .show(ctx, |ui| {
-            ui.set_min_width(520.0);
+        };
+        let keep = theme::show_content_dialog(ctx, pal, "net_repair_dialog", net_title, 540.0, |ui| {
             ui.spacing_mut().item_spacing.y = 8.0;
 
             if self.net_busy && self.net_checks.is_empty() {
@@ -347,9 +341,7 @@ impl WCleanerApp {
                 ui.label(egui::RichText::new(msg).size(12.0).color(col).strong());
             }
 
-            ui.add_space(4.0);
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.spacing_mut().item_spacing.x = 8.0;
+            theme::dialog_footer(ui, pal, |ui| {
                 if primary_cta_button(
                     ui,
                     pal,
@@ -385,6 +377,10 @@ impl WCleanerApp {
                 }
             });
         });
+
+        if !keep {
+            open = false;
+        }
 
         if run_diagnose {
             self.start_network_diagnose();
