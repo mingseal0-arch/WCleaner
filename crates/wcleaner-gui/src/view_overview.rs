@@ -5,40 +5,6 @@
 
 use super::*;
 use std::f32::consts::TAU;
-use std::path::Path;
-
-#[cfg(windows)]
-fn drive_free_total(root: &Path) -> Option<(u64, u64)> {
-    use std::os::windows::ffi::OsStrExt;
-    #[link(name = "kernel32")]
-    extern "system" {
-        fn GetDiskFreeSpaceExW(
-            lp_directory_name: *const u16,
-            lp_free_bytes_available_to_caller: *mut u64,
-            lp_total_number_of_bytes: *mut u64,
-            lp_total_number_of_free_bytes: *mut u64,
-        ) -> i32;
-    }
-    let wide: Vec<u16> = root
-        .as_os_str()
-        .encode_wide()
-        .chain(std::iter::once(0))
-        .collect();
-    let mut avail = 0u64;
-    let mut total = 0u64;
-    let mut free = 0u64;
-    let ok = unsafe { GetDiskFreeSpaceExW(wide.as_ptr(), &mut avail, &mut total, &mut free) };
-    if ok != 0 && total > 0 {
-        Some((avail, total))
-    } else {
-        None
-    }
-}
-
-#[cfg(not(windows))]
-fn drive_free_total(_root: &Path) -> Option<(u64, u64)> {
-    None
-}
 
 fn draw_aa_arc(
     painter: &egui::Painter,

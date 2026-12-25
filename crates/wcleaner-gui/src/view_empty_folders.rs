@@ -10,6 +10,10 @@ impl WCleanerApp {
         let target = self.empty_target.clone();
         self.busy = true;
         self.toast = None;
+        self.progress_done.store(0, Ordering::Relaxed);
+        self.progress_total.store(0, Ordering::Relaxed);
+        self.progress_complete_tab = None;
+        self.progress_complete_hint = None;
         self.empty_results.clear();
         self.empty_selected.clear();
         self.cancel_flag.store(true, Ordering::Relaxed);

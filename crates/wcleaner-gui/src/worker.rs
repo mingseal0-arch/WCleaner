@@ -7,7 +7,10 @@ impl WCleanerApp {
         self.cancel_flag.store(true, Ordering::Relaxed);
         self.cancel_flag = Arc::new(AtomicBool::new(false));
         self.clean_stage.store(0, Ordering::Relaxed);
+        self.progress_done.store(0, Ordering::Relaxed);
         self.progress_total.store(0, Ordering::Relaxed);
+        self.progress_complete_tab = None;
+        self.progress_complete_hint = None;
         self.rx = None;
         self.busy = false;
         let s = strings(self.settings.language);
@@ -363,6 +366,10 @@ impl WCleanerApp {
         }
         self.busy = true;
         self.toast = None;
+        self.progress_done.store(0, Ordering::Relaxed);
+        self.progress_total.store(0, Ordering::Relaxed);
+        self.progress_complete_tab = None;
+        self.progress_complete_hint = None;
         self.dup_groups.clear();
         self.dup_selected.clear();
         self.expanded_dup_group = None;
@@ -767,6 +774,10 @@ impl WCleanerApp {
         self.busy = true;
         self.reg_scanned_once = true;
         self.toast = None;
+        self.progress_done.store(0, Ordering::Relaxed);
+        self.progress_total.store(0, Ordering::Relaxed);
+        self.progress_complete_tab = None;
+        self.progress_complete_hint = None;
         self.cancel_flag.store(true, Ordering::Relaxed);
         self.cancel_flag = Arc::new(AtomicBool::new(false));
         let cancel = self.cancel_flag.clone();
@@ -836,6 +847,10 @@ impl WCleanerApp {
         }
         self.busy = true;
         self.toast = None;
+        self.progress_done.store(0, Ordering::Relaxed);
+        self.progress_total.store(0, Ordering::Relaxed);
+        self.progress_complete_tab = None;
+        self.progress_complete_hint = None;
         self.cancel_flag.store(true, Ordering::Relaxed);
         self.cancel_flag = Arc::new(AtomicBool::new(false));
         let cancel = self.cancel_flag.clone();
@@ -979,6 +994,13 @@ impl WCleanerApp {
         self.disk_nav_path.clear();
         self.disk_progress_files.store(0, Ordering::Relaxed);
         self.disk_progress_bytes.store(0, Ordering::Relaxed);
+        let expected_used = drive_free_total(&self.disk_target)
+            .map(|(avail, total)| total.saturating_sub(avail))
+            .unwrap_or(0);
+        self.progress_done.store(0, Ordering::Relaxed);
+        self.progress_total.store(expected_used, Ordering::Relaxed);
+        self.progress_complete_tab = None;
+        self.progress_complete_hint = None;
         self.cancel_flag.store(true, Ordering::Relaxed);
         self.cancel_flag = Arc::new(AtomicBool::new(false));
 
@@ -1353,31 +1375,13 @@ impl WCleanerApp {
                     self.quarantine_batches = wcleaner_core::quarantine::list_batches();
                 }
                 WorkerEvent::DuplicatesScanned(groups) => {
-                    let total_reclaim: u64 = groups.iter().map(|g| g.reclaimable_bytes).sum();
-                    let count = groups.len();
                     self.dup_groups = groups;
                     self.dup_selected = smart_select_duplicates(&self.dup_groups);
-                    let s = strings(self.settings.language);
-                    let msg = if count == 0 {
-                        s.dup_scan_none.to_string()
-                    } else {
-                        fill(
-                            s.dup_scan_found,
-                            &[
-                                &count.to_string(),
-                                &format_bytes(total_reclaim),
-                                &self.dup_selected.len().to_string(),
-                            ],
-                        )
-                    };
-                    self.toast = Some((
-                        msg,
-                        if count == 0 {
-                            ToastKind::Success
-                        } else {
-                            ToastKind::Info
-                        },
-                    ));
+                    self.toast = None;
+                    self.progress_total.store(100, Ordering::Relaxed);
+                    self.progress_done.store(100, Ordering::Relaxed);
+                    self.progress_complete_tab = Some(ActiveTab::Duplicates);
+                    self.progress_complete_hint = None;
                 }
                 WorkerEvent::DuplicatesDeleted {
                     summary,
@@ -1636,26 +1640,11 @@ impl WCleanerApp {
                         .map(|i| i.id.clone())
                         .collect();
                     self.reg_issues = issues;
-                    let s = strings(self.settings.language);
-                    let msg = if self.reg_issues.is_empty() {
-                        s.reg_scan_none.to_string()
-                    } else {
-                        fill(
-                            s.reg_scan_found,
-                            &[
-                                &self.reg_issues.len().to_string(),
-                                &self.reg_selected.len().to_string(),
-                            ],
-                        )
-                    };
-                    self.toast = Some((
-                        msg,
-                        if self.reg_issues.is_empty() {
-                            ToastKind::Success
-                        } else {
-                            ToastKind::Info
-                        },
-                    ));
+                    self.toast = None;
+                    self.progress_total.store(100, Ordering::Relaxed);
+                    self.progress_done.store(100, Ordering::Relaxed);
+                    self.progress_complete_tab = Some(ActiveTab::Registry);
+                    self.progress_complete_hint = None;
                 }
                 WorkerEvent::RegistryCleaned {
                     summary,
@@ -1708,31 +1697,13 @@ impl WCleanerApp {
                         .filter(|i| i.default_selected)
                         .map(|i| i.id.clone())
                         .collect();
-                    let total_bytes: u64 = items.iter().map(|i| i.size).sum();
-                    let count = items.len();
                     self.direct_results = items;
                     self.direct_showing_results = true;
-                    let en = matches!(self.settings.language, Lang::EnUs);
-                    self.toast = Some((
-                        if en {
-                            format!(
-                                "Scan complete: {} categories, {} reclaimable",
-                                count,
-                                format_bytes(total_bytes)
-                            )
-                        } else {
-                            format!(
-                                "扫描完成：发现 {} 项缓存，共 {} 可清理",
-                                count,
-                                format_bytes(total_bytes)
-                            )
-                        },
-                        if count > 0 {
-                            ToastKind::Success
-                        } else {
-                            ToastKind::Info
-                        },
-                    ));
+                    self.toast = None;
+                    self.progress_total.store(100, Ordering::Relaxed);
+                    self.progress_done.store(100, Ordering::Relaxed);
+                    self.progress_complete_tab = Some(ActiveTab::Cleaner);
+                    self.progress_complete_hint = None;
                 }
                 WorkerEvent::DirectCleanDone(summary) => {
                     self.busy = false;
@@ -1852,7 +1823,7 @@ impl WCleanerApp {
                         Ok(rec) => {
                             self.mig_precheck = None;
                             self.toast = Some((
-                                format!("迁移完成：{} → {}（已建立 Junction）", rec.source, rec.target),
+                                format!("迁移完成：{} → {}", rec.source, rec.target),
                                 ToastKind::Success,
                             ));
                         }
@@ -1865,59 +1836,43 @@ impl WCleanerApp {
                     }
                 }
                 WorkerEvent::LargeFilesScanned(items) => {
-                    let count = items.len();
-                    let total: u64 = items.iter().map(|i| i.size).sum();
                     self.large_results = items;
                     self.large_selected.clear();
-                    self.toast = Some((
-                        format!("发现 {count} 个大文件，共 {}", format_bytes(total)),
-                        if count == 0 {
-                            ToastKind::Success
-                        } else {
-                            ToastKind::Info
-                        },
-                    ));
+                    self.toast = None;
+                    self.progress_total.store(100, Ordering::Relaxed);
+                    self.progress_done.store(100, Ordering::Relaxed);
+                    self.progress_complete_tab = Some(ActiveTab::LargeFiles);
+                    self.progress_complete_hint = None;
                 }
                 WorkerEvent::EmptyFoldersScanned(dirs) => {
-                    let count = dirs.len();
                     self.empty_results = dirs;
                     self.empty_selected.clear();
-                    self.toast = Some((
-                        format!("发现 {count} 个空文件夹"),
-                        if count == 0 {
-                            ToastKind::Success
-                        } else {
-                            ToastKind::Info
-                        },
-                    ));
+                    self.toast = None;
+                    self.progress_total.store(100, Ordering::Relaxed);
+                    self.progress_done.store(100, Ordering::Relaxed);
+                    self.progress_complete_tab = Some(ActiveTab::EmptyFolders);
+                    self.progress_complete_hint = None;
                 }
                 WorkerEvent::DiskAnalyzed(node) => {
                     self.disk_nav_path.clear();
                     if let Some(root) = node {
                         let s = strings(self.settings.language);
-                        let mut msg = fill(
-                            s.disk_done,
-                            &[
-                                &root.path.display().to_string(),
-                                &format_bytes(root.size),
-                                &root.file_count.to_string(),
-                                &root.dir_count.to_string(),
-                            ],
-                        );
                         self.disk_tree = Some(root);
                         let skipped = take_skipped_dir_count();
-                        if skipped > 0 {
-                            msg.push_str(&fill(s.disk_skipped, &[&skipped.to_string()]));
-                        }
-                        self.toast = Some((
-                            msg,
-                            if skipped > 0 {
-                                ToastKind::Warning
-                            } else {
-                                ToastKind::Success
-                            },
-                        ));
+                        self.toast = None;
+                        self.progress_total.store(100, Ordering::Relaxed);
+                        self.progress_done.store(100, Ordering::Relaxed);
+                        self.progress_complete_tab = Some(ActiveTab::Disk);
+                        self.progress_complete_hint = if skipped > 0 {
+                            Some(fill(s.disk_skipped, &[&skipped.to_string()]))
+                        } else {
+                            None
+                        };
                     } else {
+                        self.progress_total.store(0, Ordering::Relaxed);
+                        self.progress_done.store(0, Ordering::Relaxed);
+                        self.progress_complete_tab = None;
+                        self.progress_complete_hint = None;
                         let s = strings(self.settings.language);
                         self.toast = Some((s.disk_cancelled.to_string(), ToastKind::Warning));
                     }

@@ -513,7 +513,7 @@ impl WCleanerApp {
             ActiveTab::Migration => {
                 if self.busy {
                     (
-                        "正在执行目录迁移事务…".to_string(),
+                        "正在迁移目录…".to_string(),
                         self.mig_source_input.clone(),
                         String::new(),
                         Some(VecIcon::Ban),
@@ -526,7 +526,7 @@ impl WCleanerApp {
                         String::new(),
                         String::new(),
                         Some(VecIcon::Export),
-                        "执行无感迁移…".to_string(),
+                        "开始迁移…".to_string(),
                         14u8,
                     )
                 } else {
@@ -565,21 +565,94 @@ impl WCleanerApp {
                                             .strong()
                                             .color(pal.text_primary),
                                     );
-                                    let total = self.progress_total.load(Ordering::Relaxed);
-                                    if self.busy && total > 0 {
-                                        let done =
-                                            self.progress_done.load(Ordering::Relaxed).min(total);
+                                    let (done, total) = if self.busy && self.tab == ActiveTab::Disk {
+                                        (
+                                            self.disk_progress_bytes.load(Ordering::Relaxed),
+                                            self.progress_total.load(Ordering::Relaxed),
+                                        )
+                                    } else {
+                                        (
+                                            self.progress_done.load(Ordering::Relaxed),
+                                            self.progress_total.load(Ordering::Relaxed),
+                                        )
+                                    };
+                                    let show_done =
+                                        !self.busy && self.progress_complete_tab == Some(self.tab);
+                                    if self.busy || show_done {
                                         ui.add_space(12.0);
-                                        ui.add(
-                                            egui::ProgressBar::new(done as f32 / total as f32)
-                                                .desired_width(180.0)
-                                                .desired_height(8.0)
-                                                .rounding(Rounding::same(4.0))
-                                                .text(
-                                                    egui::RichText::new(format!("{done} / {total}"))
-                                                        .size(10.5),
-                                                ),
+                                        let bar_w = 148.0_f32;
+                                        let bar_h = 7.0_f32;
+                                        let (bar_rect, bar_resp) = ui.allocate_exact_size(
+                                            Vec2::new(bar_w, bar_h),
+                                            Sense::hover(),
                                         );
+                                        ui.painter().rect_filled(
+                                            bar_rect,
+                                            Rounding::same(3.5),
+                                            pal.border_light,
+                                        );
+                                        if show_done {
+                                            ui.painter().rect_filled(
+                                                bar_rect,
+                                                Rounding::same(3.5),
+                                                pal.green,
+                                            );
+                                            if let Some(hint) = &self.progress_complete_hint {
+                                                bar_resp.on_hover_text(hint);
+                                            }
+                                            ui.add_space(8.0);
+                                            let pct_resp = ui.label(
+                                                egui::RichText::new("100%")
+                                                    .size(12.0)
+                                                    .strong()
+                                                    .color(pal.green),
+                                            );
+                                            if let Some(hint) = &self.progress_complete_hint {
+                                                pct_resp.on_hover_text(hint);
+                                            }
+                                        } else if total > 0 {
+                                            let ratio =
+                                                (done as f64 / total as f64).clamp(0.0, 0.99) as f32;
+                                            let fill_w = (bar_w * ratio).max(6.0);
+                                            ui.painter().rect_filled(
+                                                Rect::from_min_size(
+                                                    bar_rect.left_top(),
+                                                    Vec2::new(fill_w, bar_h),
+                                                ),
+                                                Rounding::same(3.5),
+                                                pal.accent,
+                                            );
+                                            ui.add_space(8.0);
+                                            ui.label(
+                                                egui::RichText::new(format!(
+                                                    "{}%",
+                                                    (ratio * 100.0).round() as u32
+                                                ))
+                                                .size(12.0)
+                                                .strong()
+                                                .color(pal.accent),
+                                            );
+                                        } else {
+                                            let t = ui.ctx().input(|i| i.time) as f32;
+                                            let phase = (t * 0.9) % 1.0;
+                                            let seg_w = bar_w * 0.34;
+                                            let start_x = bar_rect.left()
+                                                + (bar_w + seg_w) * phase
+                                                - seg_w;
+                                            let clamped_l = start_x.max(bar_rect.left());
+                                            let clamped_r = (start_x + seg_w).min(bar_rect.right());
+                                            if clamped_r > clamped_l {
+                                                ui.painter().rect_filled(
+                                                    Rect::from_min_max(
+                                                        Pos2::new(clamped_l, bar_rect.top()),
+                                                        Pos2::new(clamped_r, bar_rect.bottom()),
+                                                    ),
+                                                    Rounding::same(3.5),
+                                                    pal.accent,
+                                                );
+                                            }
+                                            ui.ctx().request_repaint();
+                                        }
                                     }
                                 },
                             );

@@ -214,16 +214,31 @@ pub fn modal_frame(ctx: &egui::Context, pal: Palette) -> egui::Frame {
         .inner_margin(Margin::same(20.0))
 }
 
-/// Shared Fluent 2 semantic status badge.
+/// Shared Fluent 2 semantic status badge (fixed 22px height so it never
+/// stretches vertically inside `right_to_left(Align::Center)` child UIs).
 pub fn status_badge(ui: &mut egui::Ui, text: &str, color: Color32) {
-    egui::Frame::none()
-        .fill(color.gamma_multiply(0.10))
-        .stroke(Stroke::new(1.0_f32, color.gamma_multiply(0.28)))
-        .rounding(Rounding::same(4.0))
-        .inner_margin(Margin::symmetric(8.0, 2.0))
-        .show(ui, |ui| {
-            ui.label(egui::RichText::new(text).size(11.0).strong().color(color));
-        });
+    let galley = ui
+        .painter()
+        .layout_no_wrap(text.to_string(), egui::FontId::proportional(11.0), color);
+    let desired = Vec2::new(galley.size().x + 16.0, 22.0);
+    let (rect, _) = ui.allocate_exact_size(desired, Sense::hover());
+    ui.painter().rect(
+        rect,
+        Rounding::same(5.0),
+        Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 26),
+        Stroke::new(
+            1.0_f32,
+            Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 72),
+        ),
+    );
+    ui.painter().galley(
+        Pos2::new(
+            rect.center().x - galley.size().x * 0.5,
+            rect.center().y - galley.size().y * 0.5,
+        ),
+        galley,
+        color,
+    );
 }
 
 /// Generates a crisp 32x32 royal-blue circular app icon for the Windows taskbar.

@@ -92,6 +92,29 @@ impl WCleanerApp {
                                         &filter_opts,
                                     );
 
+                                    let chart_lbl = if en {
+                                        if self.disk_chart_expanded {
+                                            "Hide Chart"
+                                        } else {
+                                            "Show Chart"
+                                        }
+                                    } else if self.disk_chart_expanded {
+                                        "收起图表"
+                                    } else {
+                                        "展开图表"
+                                    };
+                                    if self.disk_tree.is_some()
+                                        && compact_pill_button(
+                                            ui,
+                                            pal,
+                                            chart_lbl,
+                                            !self.disk_chart_expanded,
+                                        )
+                                        .clicked()
+                                    {
+                                        self.disk_chart_expanded = !self.disk_chart_expanded;
+                                    }
+
                                     if !self.disk_nav_path.is_empty()
                                         && action_pill_button(
                                             ui,
@@ -112,299 +135,356 @@ impl WCleanerApp {
                     });
             });
 
-        // 2. Interactive Donut / Pie Chart Card + Legend (click any slice to drill in!)
-        if let Some(tree) = self.disk_tree.clone() {
-            let cur = tree.resolve_by_indices(&self.disk_nav_path);
-            let total_size = cur.size.max(1);
-            let mut chart_items: Vec<(Option<usize>, String, u64, bool, Color32)> = Vec::new();
-            let mut top_sum = 0u64;
-            for (idx, child) in cur.children.iter().enumerate().take(7) {
-                if child.size == 0 {
-                    continue;
-                }
-                let col = SLICE_COLORS[chart_items.len() % 7];
-                chart_items.push((Some(idx), child.name.clone(), child.size, child.is_dir, col));
-                top_sum = top_sum.saturating_add(child.size);
-            }
-            if cur.size > top_sum {
-                chart_items.push((
-                    None,
-                    if en { "Others".into() } else { "其他".into() },
-                    cur.size - top_sum,
-                    false,
-                    SLICE_COLORS[7],
-                ));
-            }
-
-            egui::Frame::none()
-                .fill(pal.bg_canvas)
-                .inner_margin(Margin::symmetric(16.0, 6.0))
-                .show(ui, |ui| {
-                    egui::Frame::none()
-                        .fill(pal.bg_card)
-                        .stroke(Stroke::new(1.0_f32, pal.border))
-                        .rounding(Rounding::same(10.0))
-                        .inner_margin(Margin::same(16.0))
-                        .show(ui, |ui| {
-                            ui.set_min_width(ui.available_width());
-                            ui.horizontal(|ui| {
-                                ui.spacing_mut().item_spacing.x = 24.0;
-
-                                // Left: Donut Chart
-                                let chart_size = 188.0;
-                                let (chart_rect, chart_resp) = ui.allocate_exact_size(
-                                    Vec2::splat(chart_size),
-                                    Sense::click(),
-                                );
-                                let center = chart_rect.center();
-                                let outer_r = chart_size * 0.44;
-                                let inner_r = chart_size * 0.25;
-
-                                // Determine hovered slice from mouse polar angle
-                                let mut hovered_idx: Option<usize> = None;
-                                if let Some(mouse) = chart_resp.hover_pos() {
-                                    let dx = mouse.x - center.x;
-                                    let dy = mouse.y - center.y;
-                                    let dist = (dx * dx + dy * dy).sqrt();
-                                    if dist >= inner_r && dist <= outer_r + 6.0 {
-                                        let mut angle = dy.atan2(dx) + std::f32::consts::FRAC_PI_2;
-                                        if angle < 0.0 {
-                                            angle += TAU;
-                                        }
-                                        let mut acc = 0.0_f32;
-                                        for (i, (_, _, sz, _, _)) in chart_items.iter().enumerate()
-                                        {
-                                            let span = (*sz as f64 / total_size as f64) as f32 * TAU;
-                                            if angle >= acc && angle <= acc + span {
-                                                hovered_idx = Some(i);
-                                                break;
-                                            }
-                                            acc += span;
-                                        }
-                                    }
-                                }
-
-                                let mut start = -std::f32::consts::FRAC_PI_2;
-                                let sum_chart: u64 =
-                                    chart_items.iter().map(|(_, _, sz, _, _)| *sz).sum::<u64>().max(1);
-                                for (i, (orig_opt, _name, sz, is_dir, col)) in
-                                    chart_items.iter().enumerate()
-                                {
-                                    let span = (*sz as f64 / sum_chart as f64) as f32 * TAU;
-                                    let is_hov = hovered_idx == Some(i);
-                                    let r_out = if is_hov { outer_r + 5.0 } else { outer_r };
-                                    draw_donut_slice(
-                                        ui.painter(),
-                                        center,
-                                        inner_r,
-                                        r_out,
-                                        start,
-                                        start + span - 0.015,
-                                        *col,
-                                    );
-                                    if is_hov && chart_resp.clicked() && *is_dir {
-                                        if let Some(orig) = orig_opt {
-                                            drill_into = Some(*orig);
-                                        }
-                                    }
-                                    start += span;
-                                }
-
-                                // Center metric label
-                                ui.painter().text(
-                                    Pos2::new(center.x, center.y - 8.0),
-                                    egui::Align2::CENTER_CENTER,
-                                    format_bytes(cur.size),
-                                    egui::FontId::proportional(14.5),
-                                    pal.text_primary,
-                                );
-                                ui.painter().text(
-                                    Pos2::new(center.x, center.y + 11.0),
-                                    egui::Align2::CENTER_CENTER,
-                                    truncate_middle(&cur.name, 14),
-                                    egui::FontId::proportional(11.0),
-                                    pal.text_muted,
-                                );
-
-                                // Hover tooltip
-                                if let Some(hi) = hovered_idx {
-                                    let (_, name, sz, is_dir, _) = &chart_items[hi];
-                                    let pct = (*sz as f64 / total_size as f64) * 100.0;
-                                    let tip = if *is_dir {
-                                        format!("{name}\n{} ({pct:.1}%)\n点击展开此目录", format_bytes(*sz))
-                                    } else {
-                                        format!("{name}\n{} ({pct:.1}%)", format_bytes(*sz))
-                                    };
-                                    chart_resp.on_hover_text(tip);
-                                }
-
-                                // Right: Interactive legend (click any directory to drill in!)
-                                ui.vertical(|ui| {
-                                    ui.spacing_mut().item_spacing.y = 4.0;
-                                    ui.label(
-                                        egui::RichText::new(if en {
-                                            "Space Breakdown (click slice or item to open)"
-                                        } else {
-                                            "空间占用分布（点击饼图扇区或图例展开）"
-                                        })
-                                        .size(12.2)
-                                        .strong()
-                                        .color(pal.text_secondary),
-                                    );
-                                    ui.add_space(2.0);
-                                    for (orig_opt, name, sz, is_dir, col) in &chart_items {
-                                        let pct = (*sz as f64 / total_size as f64) * 100.0;
-                                        let row_w = ui.available_width().max(220.0);
-                                        let (rr, rresp) = ui.allocate_exact_size(
-                                            Vec2::new(row_w, 22.0),
-                                            if *is_dir {
-                                                Sense::click()
-                                            } else {
-                                                Sense::hover()
-                                            },
-                                        );
-                                        if rresp.hovered() && *is_dir {
-                                            ui.painter().rect_filled(
-                                                rr,
-                                                Rounding::same(4.0),
-                                                pal.bg_row_hover,
-                                            );
-                                        }
-                                        let dot = Rect::from_center_size(
-                                            Pos2::new(rr.left() + 7.0, rr.center().y),
-                                            Vec2::splat(9.0),
-                                        );
-                                        ui.painter().rect_filled(dot, Rounding::same(2.0), *col);
-                                        let name_lbl = truncate_middle(name, 30);
-                                        ui.painter().text(
-                                            Pos2::new(rr.left() + 18.0, rr.center().y),
-                                            egui::Align2::LEFT_CENTER,
-                                            name_lbl,
-                                            egui::FontId::proportional(12.2),
-                                            if *is_dir {
-                                                pal.text_primary
-                                            } else {
-                                                pal.text_secondary
-                                            },
-                                        );
-                                        ui.painter().text(
-                                            Pos2::new(rr.right() - 6.0, rr.center().y),
-                                            egui::Align2::RIGHT_CENTER,
-                                            format!("{}  ({pct:.1}%)", format_bytes(*sz)),
-                                            egui::FontId::proportional(11.8),
-                                            pal.text_muted,
-                                        );
-                                        if *is_dir && rresp.clicked() {
-                                            if let Some(orig) = orig_opt {
-                                                drill_into = Some(*orig);
-                                            }
-                                        }
-                                    }
-                                });
-                            });
-                        });
-                });
-
-            // 3. Full Directory Path Bar (always visible below the pie chart!)
-            let current_path = cur.path.clone();
-            let full_path_str = current_path.to_string_lossy().to_string();
-            let mut crumbs: Vec<(String, usize)> = vec![(tree.name.clone(), 0)];
-            let mut cur_walk = &tree;
-            for (depth, &idx) in self.disk_nav_path.iter().enumerate() {
-                if let Some(next) = cur_walk.children.get(idx) {
-                    crumbs.push((next.name.clone(), depth + 1));
-                    cur_walk = next;
-                } else {
-                    break;
-                }
-            }
-            egui::Frame::none()
-                .fill(pal.bg_canvas)
-                .inner_margin(Margin::symmetric(16.0, 2.0))
-                .show(ui, |ui| {
-                    egui::Frame::none()
-                        .fill(pal.bg_card)
-                        .stroke(Stroke::new(1.0_f32, pal.border))
-                        .rounding(Rounding::same(10.0))
-                        .inner_margin(Margin::symmetric(12.0, 7.0))
-                        .show(ui, |ui| {
-                            ui.set_min_width(ui.available_width());
-                            ui.horizontal_wrapped(|ui| {
-                                ui.spacing_mut().item_spacing.x = 4.0;
-                                for (i, (label, target_len)) in crumbs.iter().enumerate() {
-                                    if i > 0 {
-                                        ui.label(egui::RichText::new("›").color(pal.text_muted));
-                                    }
-                                    let is_last = i + 1 == crumbs.len();
-                                    if compact_pill_button(ui, pal, label, is_last).clicked()
-                                        && !is_last
-                                    {
-                                        self.disk_nav_path.truncate(*target_len);
-                                    }
-                                }
-                                ui.add_space(8.0);
-                                ui.label(
-                                    egui::RichText::new(&full_path_str)
-                                        .size(11.4)
-                                        .color(pal.text_muted),
-                                );
-                            });
-                        });
-                });
-        }
-
-        self.render_search_bar(ui, pal, s.search_placeholder);
-
-        // 4. Sortable Directory/File List Card
+        // 2-4. Single unified vertical ScrollArea so the file browser list is NEVER
+        // trapped beneath a tall fixed chart card.
         let query = self.search_query.to_lowercase();
-        render_list_panel(ui, pal, |ui| {
-            egui::ScrollArea::vertical()
-                .id_salt("disk_analyzer_scroll")
-                .auto_shrink([false, false])
-                .show(ui, |ui| {
-                    let Some(tree) = &self.disk_tree else {
-                        let msg = if self.busy {
-                            s.disk_empty_busy
-                        } else {
-                            if en {
-                                "Select a drive above and click Analyze to build the space pie chart."
-                            } else {
-                                "选择上方盘符并点击「开始分析」，将自动生成空间占用饼图与目录结构。"
+        egui::ScrollArea::vertical()
+            .id_salt("disk_analyzer_scroll")
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                // 2. Interactive Donut / Pie Chart Card + Legend (collapsible, scrolls with page)
+                if self.disk_chart_expanded {
+                    if let Some(tree) = self.disk_tree.clone() {
+                        let cur = tree.resolve_by_indices(&self.disk_nav_path);
+                        let total_size = cur.size.max(1);
+                        let mut chart_items: Vec<(Option<usize>, String, u64, bool, Color32)> =
+                            Vec::new();
+                        let mut top_sum = 0u64;
+                        for (idx, child) in cur.children.iter().enumerate().take(7) {
+                            if child.size == 0 {
+                                continue;
                             }
-                        };
-                        render_empty_state(ui, pal, msg);
-                        return;
-                    };
+                            let col = SLICE_COLORS[chart_items.len() % 7];
+                            chart_items.push((
+                                Some(idx),
+                                child.name.clone(),
+                                child.size,
+                                child.is_dir,
+                                col,
+                            ));
+                            top_sum = top_sum.saturating_add(child.size);
+                        }
+                        if cur.size > top_sum {
+                            chart_items.push((
+                                None,
+                                if en { "Others".into() } else { "其他".into() },
+                                cur.size - top_sum,
+                                false,
+                                SLICE_COLORS[7],
+                            ));
+                        }
 
-                    let cur = tree.resolve_by_indices(&self.disk_nav_path);
-                    let parent_size = cur.size.max(1);
+                        egui::Frame::none()
+                            .fill(pal.bg_canvas)
+                            .inner_margin(Margin::symmetric(16.0, 4.0))
+                            .show(ui, |ui| {
+                                egui::Frame::none()
+                                    .fill(pal.bg_card)
+                                    .stroke(Stroke::new(1.0_f32, pal.border))
+                                    .rounding(Rounding::same(10.0))
+                                    .inner_margin(Margin::symmetric(14.0, 10.0))
+                                    .show(ui, |ui| {
+                                        ui.set_min_width(ui.available_width());
+                                        ui.horizontal(|ui| {
+                                            ui.spacing_mut().item_spacing.x = 20.0;
 
-                    let visible: Vec<(usize, &DiskNode)> = cur
-                        .children
-                        .iter()
-                        .enumerate()
-                        .filter(|(_, c)| {
-                            let dir_ok = !self.disk_only_dirs || c.is_dir;
-                            let q_ok = query.is_empty()
-                                || c.name.to_lowercase().contains(&query)
-                                || c.path.to_string_lossy().to_lowercase().contains(&query);
-                            dir_ok && q_ok
-                        })
-                        .collect();
+                                            // Left: compact anti-aliased Donut Chart
+                                            let chart_size = 148.0;
+                                            let (chart_rect, chart_resp) = ui.allocate_exact_size(
+                                                Vec2::splat(chart_size),
+                                                Sense::click(),
+                                            );
+                                            let center = chart_rect.center();
+                                            let outer_r = chart_size * 0.44;
+                                            let inner_r = chart_size * 0.26;
 
-                    if visible.is_empty() {
-                        render_empty_state(ui, pal, s.disk_empty_dir);
-                        return;
+                                            let mut hovered_idx: Option<usize> = None;
+                                            if let Some(mouse) = chart_resp.hover_pos() {
+                                                let dx = mouse.x - center.x;
+                                                let dy = mouse.y - center.y;
+                                                let dist = (dx * dx + dy * dy).sqrt();
+                                                if dist >= inner_r && dist <= outer_r + 6.0 {
+                                                    let mut angle =
+                                                        dy.atan2(dx) + std::f32::consts::FRAC_PI_2;
+                                                    if angle < 0.0 {
+                                                        angle += TAU;
+                                                    }
+                                                    let mut acc = 0.0_f32;
+                                                    for (i, (_, _, sz, _, _)) in
+                                                        chart_items.iter().enumerate()
+                                                    {
+                                                        let span =
+                                                            (*sz as f64 / total_size as f64) as f32
+                                                                * TAU;
+                                                        if angle >= acc && angle <= acc + span {
+                                                            hovered_idx = Some(i);
+                                                            break;
+                                                        }
+                                                        acc += span;
+                                                    }
+                                                }
+                                            }
+
+                                            let mut start = -std::f32::consts::FRAC_PI_2;
+                                            let sum_chart: u64 = chart_items
+                                                .iter()
+                                                .map(|(_, _, sz, _, _)| *sz)
+                                                .sum::<u64>()
+                                                .max(1);
+                                            for (i, (orig_opt, _name, sz, is_dir, col)) in
+                                                chart_items.iter().enumerate()
+                                            {
+                                                let span =
+                                                    (*sz as f64 / sum_chart as f64) as f32 * TAU;
+                                                let is_hov = hovered_idx == Some(i);
+                                                let r_out = if is_hov {
+                                                    outer_r + 4.0
+                                                } else {
+                                                    outer_r
+                                                };
+                                                draw_donut_slice(
+                                                    ui.painter(),
+                                                    center,
+                                                    inner_r,
+                                                    r_out,
+                                                    start,
+                                                    start + span - 0.015,
+                                                    *col,
+                                                );
+                                                if is_hov && chart_resp.clicked() && *is_dir {
+                                                    if let Some(orig) = orig_opt {
+                                                        drill_into = Some(*orig);
+                                                    }
+                                                }
+                                                start += span;
+                                            }
+
+                                            ui.painter().text(
+                                                Pos2::new(center.x, center.y - 7.0),
+                                                egui::Align2::CENTER_CENTER,
+                                                format_bytes(cur.size),
+                                                egui::FontId::proportional(13.0),
+                                                pal.text_primary,
+                                            );
+                                            ui.painter().text(
+                                                Pos2::new(center.x, center.y + 10.0),
+                                                egui::Align2::CENTER_CENTER,
+                                                truncate_middle(&cur.name, 12),
+                                                egui::FontId::proportional(10.5),
+                                                pal.text_muted,
+                                            );
+
+                                            if let Some(hi) = hovered_idx {
+                                                let (_, name, sz, is_dir, _) = &chart_items[hi];
+                                                let pct = (*sz as f64 / total_size as f64) * 100.0;
+                                                let tip = if *is_dir {
+                                                    format!(
+                                                        "{name}\n{} ({pct:.1}%)\n点击展开此目录",
+                                                        format_bytes(*sz)
+                                                    )
+                                                } else {
+                                                    format!(
+                                                        "{name}\n{} ({pct:.1}%)",
+                                                        format_bytes(*sz)
+                                                    )
+                                                };
+                                                chart_resp.on_hover_text(tip);
+                                            }
+
+                                            // Right: compact interactive legend
+                                            ui.vertical(|ui| {
+                                                ui.spacing_mut().item_spacing.y = 2.0;
+                                                ui.label(
+                                                    egui::RichText::new(if en {
+                                                        "Space Breakdown (click slice or item to open)"
+                                                    } else {
+                                                        "空间占用分布（点击饼图扇区或图例展开）"
+                                                    })
+                                                    .size(12.0)
+                                                    .strong()
+                                                    .color(pal.text_secondary),
+                                                );
+                                                for (orig_opt, name, sz, is_dir, col) in
+                                                    &chart_items
+                                                {
+                                                    let pct =
+                                                        (*sz as f64 / total_size as f64) * 100.0;
+                                                    let row_w = ui.available_width().max(220.0);
+                                                    let (rr, rresp) = ui.allocate_exact_size(
+                                                        Vec2::new(row_w, 19.0),
+                                                        if *is_dir {
+                                                            Sense::click()
+                                                        } else {
+                                                            Sense::hover()
+                                                        },
+                                                    );
+                                                    if rresp.hovered() && *is_dir {
+                                                        ui.painter().rect_filled(
+                                                            rr,
+                                                            Rounding::same(4.0),
+                                                            pal.bg_row_hover,
+                                                        );
+                                                    }
+                                                    let dot = Rect::from_center_size(
+                                                        Pos2::new(rr.left() + 7.0, rr.center().y),
+                                                        Vec2::splat(8.5),
+                                                    );
+                                                    ui.painter().rect_filled(
+                                                        dot,
+                                                        Rounding::same(2.0),
+                                                        *col,
+                                                    );
+                                                    let name_lbl = truncate_middle(name, 30);
+                                                    ui.painter().text(
+                                                        Pos2::new(rr.left() + 18.0, rr.center().y),
+                                                        egui::Align2::LEFT_CENTER,
+                                                        name_lbl,
+                                                        egui::FontId::proportional(11.9),
+                                                        if *is_dir {
+                                                            pal.text_primary
+                                                        } else {
+                                                            pal.text_secondary
+                                                        },
+                                                    );
+                                                    ui.painter().text(
+                                                        Pos2::new(rr.right() - 6.0, rr.center().y),
+                                                        egui::Align2::RIGHT_CENTER,
+                                                        format!(
+                                                            "{}  ({pct:.1}%)",
+                                                            format_bytes(*sz)
+                                                        ),
+                                                        egui::FontId::proportional(11.4),
+                                                        pal.text_muted,
+                                                    );
+                                                    if *is_dir && rresp.clicked() {
+                                                        if let Some(orig) = orig_opt {
+                                                            drill_into = Some(*orig);
+                                                        }
+                                                    }
+                                                }
+                                            });
+                                        });
+                                    });
+                            });
                     }
+                }
 
-                    for (orig_idx, child) in visible {
-                        let ratio =
-                            (child.size as f64 / parent_size as f64).clamp(0.0, 1.0) as f32;
-                        let pct_text = format!("{:.1}%", ratio * 100.0);
-                        let row_w = ui.available_width();
-                        let row_h = 46.0;
-                        let (rect, resp) =
-                            ui.allocate_exact_size(Vec2::new(row_w, row_h), Sense::click());
+                // 3. Full Directory Path Bar (always visible above search & list)
+                if let Some(tree) = self.disk_tree.clone() {
+                    let cur = tree.resolve_by_indices(&self.disk_nav_path);
+                    let current_path = cur.path.clone();
+                    let full_path_str = current_path.to_string_lossy().to_string();
+                    let mut crumbs: Vec<(String, usize)> = vec![(tree.name.clone(), 0)];
+                    let mut cur_walk = &tree;
+                    for (depth, &idx) in self.disk_nav_path.iter().enumerate() {
+                        if let Some(next) = cur_walk.children.get(idx) {
+                            crumbs.push((next.name.clone(), depth + 1));
+                            cur_walk = next;
+                        } else {
+                            break;
+                        }
+                    }
+                    egui::Frame::none()
+                        .fill(pal.bg_canvas)
+                        .inner_margin(Margin::symmetric(16.0, 2.0))
+                        .show(ui, |ui| {
+                            egui::Frame::none()
+                                .fill(pal.bg_card)
+                                .stroke(Stroke::new(1.0_f32, pal.border))
+                                .rounding(Rounding::same(10.0))
+                                .inner_margin(Margin::symmetric(12.0, 5.0))
+                                .show(ui, |ui| {
+                                    ui.set_min_width(ui.available_width());
+                                    ui.horizontal_wrapped(|ui| {
+                                        ui.spacing_mut().item_spacing.x = 4.0;
+                                        for (i, (label, target_len)) in crumbs.iter().enumerate() {
+                                            if i > 0 {
+                                                ui.label(
+                                                    egui::RichText::new("›").color(pal.text_muted),
+                                                );
+                                            }
+                                            let is_last = i + 1 == crumbs.len();
+                                            if compact_pill_button(ui, pal, label, is_last)
+                                                .clicked()
+                                                && !is_last
+                                            {
+                                                self.disk_nav_path.truncate(*target_len);
+                                            }
+                                        }
+                                        ui.add_space(8.0);
+                                        ui.label(
+                                            egui::RichText::new(&full_path_str)
+                                                .size(11.4)
+                                                .color(pal.text_muted),
+                                        );
+                                    });
+                                });
+                        });
+                }
+
+                self.render_search_bar(ui, pal, s.search_placeholder);
+
+                // 4. Sortable Directory/File List Card (expands freely inside page ScrollArea)
+                egui::Frame::none()
+                    .fill(pal.bg_canvas)
+                    .inner_margin(Margin {
+                        left: 16.0,
+                        right: 16.0,
+                        top: 2.0,
+                        bottom: 14.0,
+                    })
+                    .show(ui, |ui| {
+                        egui::Frame::none()
+                            .fill(pal.bg_card)
+                            .stroke(Stroke::new(1.0_f32, pal.border))
+                            .rounding(Rounding::same(10.0))
+                            .inner_margin(Margin::same(1.0))
+                            .show(ui, |ui| {
+                                ui.set_min_width(ui.available_width());
+                                let Some(tree) = &self.disk_tree else {
+                                    let msg = if self.busy {
+                                        s.disk_empty_busy
+                                    } else if en {
+                                        "Select a drive above and click Analyze to build the space pie chart."
+                                    } else {
+                                        "选择上方盘符并点击「开始分析」，将自动生成空间占用饼图与目录结构。"
+                                    };
+                                    render_empty_state(ui, pal, msg);
+                                    return;
+                                };
+
+                                let cur = tree.resolve_by_indices(&self.disk_nav_path);
+                                let parent_size = cur.size.max(1);
+
+                                let visible: Vec<(usize, &DiskNode)> = cur
+                                    .children
+                                    .iter()
+                                    .enumerate()
+                                    .filter(|(_, c)| {
+                                        let dir_ok = !self.disk_only_dirs || c.is_dir;
+                                        let q_ok = query.is_empty()
+                                            || c.name.to_lowercase().contains(&query)
+                                            || c.path.to_string_lossy().to_lowercase().contains(&query);
+                                        dir_ok && q_ok
+                                    })
+                                    .collect();
+
+                                if visible.is_empty() {
+                                    render_empty_state(ui, pal, s.disk_empty_dir);
+                                    return;
+                                }
+
+                                for (orig_idx, child) in visible {
+                                    let ratio =
+                                        (child.size as f64 / parent_size as f64).clamp(0.0, 1.0)
+                                            as f32;
+                                    let pct_text = format!("{:.1}%", ratio * 100.0);
+                                    let row_w = ui.available_width();
+                                    let row_h = 42.0;
+                                    let (rect, resp) = ui.allocate_exact_size(
+                                        Vec2::new(row_w, row_h),
+                                        Sense::click(),
+                                    );
 
                         if resp.hovered() {
                             ui.painter()
@@ -474,11 +554,11 @@ impl WCleanerApp {
                         }
 
                         if child.is_hard_link_secondary {
-                            status_badge(&mut left_ui, "次级硬链接", pal.amber);
+                            status_badge(&mut left_ui, "共享引用", pal.amber);
                         } else if child.hard_link_count > 1 {
                             status_badge(
                                 &mut left_ui,
-                                &format!("硬链接 ×{}", child.hard_link_count),
+                                &format!("多处引用 ×{}", child.hard_link_count),
                                 pal.purple,
                             );
                         }
@@ -555,12 +635,16 @@ impl WCleanerApp {
                         right_ui.add_space(6.0);
                         draw_subtle_tag(&mut right_ui, pal, &pct_text);
 
-                        if resp.double_clicked() && child.is_dir && !child.children.is_empty() {
-                            drill_into = Some(orig_idx);
-                        }
-                    }
-                });
-        });
+                                    if resp.double_clicked()
+                                        && child.is_dir
+                                        && !child.children.is_empty()
+                                    {
+                                        drill_into = Some(orig_idx);
+                                    }
+                                }
+                            });
+                    });
+            });
 
         if let Some(idx) = drill_into {
             self.disk_nav_path.push(idx);

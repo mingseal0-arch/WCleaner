@@ -18,6 +18,10 @@ impl WCleanerApp {
         }
         self.busy = true;
         self.toast = None;
+        self.progress_done.store(0, Ordering::Relaxed);
+        self.progress_total.store(0, Ordering::Relaxed);
+        self.progress_complete_tab = None;
+        self.progress_complete_hint = None;
         self.large_results.clear();
         self.large_selected.clear();
         self.cancel_flag.store(true, Ordering::Relaxed);
