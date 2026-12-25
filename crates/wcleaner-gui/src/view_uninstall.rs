@@ -68,17 +68,6 @@ impl WCleanerApp {
                                         self.start_orphan_scan();
                                     }
 
-                                    let refresh_lbl = if self.uninstall_loaded {
-                                        s.btn_uninstall_refresh
-                                    } else {
-                                        s.btn_uninstall_scan
-                                    };
-                                    if compact_pill_button(ui, pal, refresh_lbl, false).clicked()
-                                        && !self.busy
-                                    {
-                                        self.load_installed_apps();
-                                    }
-
                                     if !visible_ids.is_empty() {
                                         let all_selected = visible_ids
                                             .iter()

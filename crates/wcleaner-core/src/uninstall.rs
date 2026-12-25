@@ -94,6 +94,8 @@ pub struct UninstallCommand {
 }
 
 const UNINSTALL_SUBKEY: &str = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall";
+const UNINSTALL_SUBKEY_32: &str =
+    r"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall";
 
 /// Lists installed applications from the registry uninstall keys.
 ///
@@ -544,14 +546,21 @@ pub fn launch_uninstaller(app: &InstalledApp) -> Result<std::process::Child, Str
 /// `Packages` -> `Family.Name` is two levels).
 const CANDIDATE_SCAN_DEPTH: usize = 2;
 
-/// One directory or registry key left behind after uninstalling, with the
-/// action that will remove it.
+/// One directory, stray file, registry key, or registry value left behind
+/// after uninstalling, with the action that will remove it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ResidualKind {
     /// A leftover directory (install location or a per-app cache folder).
     Directory(PathBuf),
+    /// A leftover shortcut (`.lnk`) or startup file pointing to the app.
+    File(PathBuf),
     /// A leftover registry key (shown as `HKLM\...` / `HKCU\...`).
     RegistryKey(String),
+    /// A leftover registry value (e.g. `Run` / `RunOnce` entry).
+    RegistryValue {
+        key_path: String,
+        value_name: String,
+    },
 }
 
 /// A scanned leftover plus the outcome of cleaning it.
@@ -688,7 +697,7 @@ pub fn scan_residuals(app: &InstalledApp) -> Vec<ResidualCleanupItem> {
         }
     }
 
-    // 2. Cache/config folders keyed by app or publisher name.
+    // 2. Cache/config/data folders keyed by app or publisher name (incl. LocalLow).
     let candidates = cache_candidate_names(app);
     for root in cache_root_dirs() {
         collect_matching_dirs(
@@ -700,15 +709,39 @@ pub fn scan_residuals(app: &InstalledApp) -> Vec<ResidualCleanupItem> {
         );
     }
 
-    // 3. Registry: the app's own uninstall key (plus its 32/64-bit twin).
+    // Also collect known install-dir roots so we can cross-check registry values,
+    // services, App Paths, and shortcuts accurately.
+    let mut install_roots: Vec<String> = Vec::new();
+    for item in &out {
+        if let ResidualKind::Directory(p) = &item.kind {
+            if item.reason == "install" {
+                install_roots.push(normalize_dir_key(p));
+            }
+        }
+    }
+    if !loc.is_empty() {
+        let loc_norm = normalize_dir_key(Path::new(&expander.expand_variables(loc)));
+        if !loc_norm.is_empty() && !install_roots.contains(&loc_norm) {
+            install_roots.push(loc_norm);
+        }
+    }
+
+    // 3. Registry: Uninstall keys (correct WOW6432Node path, checking both 64/32-bit
+    //    views + HKCU), app-specific Software keys, App Paths, Run/RunOnce values,
+    //    and leftover Services pointing into the uninstalled install directory.
+    let mut seen_reg_vals: std::collections::HashSet<String> = std::collections::HashSet::new();
     if !app.reg_subkey.is_empty() {
-        let reg_base = match app.scope {
+        let primary_base = match app.scope {
             AppScope::Machine64 => format!("HKLM\\{}", UNINSTALL_SUBKEY),
-            AppScope::Machine32 => format!("HKLM\\WOW6432Node\\{}", UNINSTALL_SUBKEY),
+            AppScope::Machine32 => format!("HKLM\\{}", UNINSTALL_SUBKEY_32),
             AppScope::User => format!("HKCU\\{}", UNINSTALL_SUBKEY),
         };
-        let reg_paths = [reg_base];
-        for base in reg_paths {
+        let alt_bases = [
+            format!("HKLM\\{}", UNINSTALL_SUBKEY),
+            format!("HKLM\\{}", UNINSTALL_SUBKEY_32),
+            format!("HKCU\\{}", UNINSTALL_SUBKEY),
+        ];
+        for base in std::iter::once(primary_base).chain(alt_bases) {
             let path = format!("{}\\{}", base, app.reg_subkey);
             if seen_regs.insert(path.to_ascii_lowercase()) && crate::registry::key_exists(&path) {
                 out.push(ResidualCleanupItem {
@@ -720,7 +753,264 @@ pub fn scan_residuals(app: &InstalledApp) -> Vec<ResidualCleanupItem> {
         }
     }
 
+    scan_app_registry_leftovers(app, &install_roots, &mut seen_regs, &mut seen_reg_vals, &mut out);
+
+    // 4. Stray Start Menu / Desktop / Startup shortcuts pointing to the app.
+    scan_shortcut_leftovers(app, &install_roots, &mut out);
+
     out
+}
+
+/// Scans app-owned `Software\<Vendor>\<App>` / `Software\<App>` keys,
+/// `App Paths`, `Run`/`RunOnce` startup values, and leftover Windows Services
+/// pointing inside the uninstalled app's install directory.
+#[cfg(windows)]
+fn scan_app_registry_leftovers(
+    app: &InstalledApp,
+    install_roots: &[String],
+    seen_regs: &mut std::collections::HashSet<String>,
+    seen_reg_vals: &mut std::collections::HashSet<String>,
+    out: &mut Vec<ResidualCleanupItem>,
+) {
+    use winreg::enums::{
+        HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, KEY_WOW64_32KEY, KEY_WOW64_64KEY,
+    };
+    use winreg::RegKey;
+
+    let mut pending_vals: Vec<ResidualCleanupItem> = Vec::new();
+    let mut push_reg_key = |path: String, reason: &str| {
+        if seen_regs.insert(path.to_ascii_lowercase()) && crate::registry::key_exists(&path) {
+            out.push(ResidualCleanupItem {
+                kind: ResidualKind::RegistryKey(path),
+                reason: reason.to_string(),
+                ok: false,
+            });
+        }
+    };
+
+    // (a) Software\<Publisher>\<App> and exact Software\<App> (never wiping shared vendor keys).
+    let app_clean = app
+        .name
+        .split(['(', '['])
+        .next()
+        .unwrap_or(&app.name)
+        .trim();
+    let app_safe = app_clean.len() >= 4
+        && !matches!(
+            app_clean.to_ascii_lowercase().as_str(),
+            "microsoft" | "windows" | "google" | "apple" | "adobe" | "tencent" | "system" | "software"
+        )
+        && !app_clean.contains('\\');
+    let pub_clean = app.publisher.split(',').next().unwrap_or(&app.publisher).trim();
+    let pub_safe = pub_clean.len() >= 3
+        && !matches!(pub_clean.to_ascii_lowercase().as_str(), "microsoft" | "microsoft corporation")
+        && !pub_clean.contains('\\');
+
+    if app_safe && !app.is_update {
+        for base in [
+            "HKCU\\Software",
+            "HKLM\\SOFTWARE",
+            "HKLM\\SOFTWARE\\WOW6432Node",
+        ] {
+            if pub_safe {
+                push_reg_key(format!("{}\\{}\\{}", base, pub_clean, app_clean), "registry");
+            }
+            push_reg_key(format!("{}\\{}", base, app_clean), "registry");
+        }
+    }
+
+    if install_roots.is_empty() {
+        return;
+    }
+
+    let expander = PathExpander::new();
+    let points_to_app = |raw: &str| -> bool {
+        let Some(p) = orphan::extract_reg_exe_path(raw, &expander) else {
+            return false;
+        };
+        install_roots.iter().any(|root| path_within(&p, root))
+    };
+
+    let kf64 = KEY_READ | KEY_WOW64_64KEY;
+    let kf32 = KEY_READ | KEY_WOW64_32KEY;
+
+    // (b) App Paths keys pointing into install directory.
+    const APP_PATHS: &str = r"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths";
+    for (root, flags, prefix) in [
+        (HKEY_CURRENT_USER, KEY_READ, format!("HKCU\\{}", APP_PATHS)),
+        (HKEY_LOCAL_MACHINE, kf64, format!("HKLM\\{}", APP_PATHS)),
+        (
+            HKEY_LOCAL_MACHINE,
+            kf32,
+            format!("HKLM\\SOFTWARE\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\App Paths"),
+        ),
+    ] {
+        let Ok(base) = RegKey::predef(root).open_subkey_with_flags(APP_PATHS, flags) else {
+            continue;
+        };
+        for sub_name in base.enum_keys().flatten() {
+            let Ok(k) = base.open_subkey_with_flags(&sub_name, flags) else {
+                continue;
+            };
+            let exe = read_reg_string(&k, "");
+            let pval = read_reg_string(&k, "Path");
+            if points_to_app(&exe) || points_to_app(&pval) {
+                push_reg_key(format!("{}\\{}", prefix, sub_name), "registry");
+            }
+        }
+    }
+
+    // (c) Run / RunOnce auto-start values pointing into install directory.
+    for sub in [
+        r"SOFTWARE\Microsoft\Windows\CurrentVersion\Run",
+        r"SOFTWARE\Microsoft\Windows\CurrentVersion\RunOnce",
+    ] {
+        for (root, flags, hive_lbl, reg_sub) in [
+            (HKEY_CURRENT_USER, KEY_READ, "HKCU", sub),
+            (HKEY_LOCAL_MACHINE, kf64, "HKLM", sub),
+            (
+                HKEY_LOCAL_MACHINE,
+                kf32,
+                "HKLM",
+                if sub.ends_with("Run") {
+                    r"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Run"
+                } else {
+                    r"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\RunOnce"
+                },
+            ),
+        ] {
+            let Ok(k) = RegKey::predef(root).open_subkey_with_flags(sub, flags) else {
+                continue;
+            };
+            let key_path = format!("{}\\{}", hive_lbl, reg_sub);
+            for (val_name, val) in k.enum_values().flatten() {
+                if val.vtype == winreg::enums::RegType::REG_SZ
+                    || val.vtype == winreg::enums::RegType::REG_EXPAND_SZ
+                {
+                    let cmd = decode_utf16(&val.bytes);
+                    if points_to_app(&cmd) {
+                        let dedup = format!("{}|{}", key_path, val_name).to_ascii_lowercase();
+                        if seen_reg_vals.insert(dedup) {
+                            pending_vals.push(ResidualCleanupItem {
+                                kind: ResidualKind::RegistryValue {
+                                    key_path: key_path.clone(),
+                                    value_name: val_name,
+                                },
+                                reason: "startup".to_string(),
+                                ok: false,
+                            });
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // (d) Leftover Windows Services whose ImagePath points into install directory.
+    if let Ok(services) = RegKey::predef(HKEY_LOCAL_MACHINE)
+        .open_subkey_with_flags(r"SYSTEM\CurrentControlSet\Services", KEY_READ)
+    {
+        for svc_name in services.enum_keys().flatten() {
+            let Ok(sk) = services.open_subkey_with_flags(&svc_name, KEY_READ) else {
+                continue;
+            };
+            let image = read_reg_string(&sk, "ImagePath");
+            if points_to_app(&image) {
+                push_reg_key(
+                    format!(r"HKLM\SYSTEM\CurrentControlSet\Services\{}", svc_name),
+                    "service",
+                );
+            }
+        }
+    }
+    out.extend(pending_vals);
+}
+
+/// Scans Desktop, Start Menu, and Startup folders for `.lnk` shortcuts whose
+/// name matches the uninstalled app (or target lives inside `install_roots`).
+#[cfg(windows)]
+fn scan_shortcut_leftovers(
+    app: &InstalledApp,
+    install_roots: &[String],
+    out: &mut Vec<ResidualCleanupItem>,
+) {
+    let mut dirs_to_check: Vec<PathBuf> = Vec::new();
+    if let Some(d) = dirs::desktop_dir() {
+        dirs_to_check.push(d);
+    }
+    if let Some(p) = std::env::var_os("PUBLIC") {
+        dirs_to_check.push(PathBuf::from(p).join("Desktop"));
+    }
+    if let Some(appdata) = dirs::config_dir() {
+        dirs_to_check.push(
+            appdata
+                .join("Microsoft")
+                .join("Windows")
+                .join("Start Menu")
+                .join("Programs"),
+        );
+    }
+    if let Some(pd) = std::env::var_os("ProgramData") {
+        dirs_to_check.push(
+            PathBuf::from(pd)
+                .join("Microsoft")
+                .join("Windows")
+                .join("Start Menu")
+                .join("Programs"),
+        );
+    }
+
+    let app_lower = app
+        .name
+        .split(['(', '['])
+        .next()
+        .unwrap_or(&app.name)
+        .trim()
+        .to_ascii_lowercase();
+    if app_lower.len() < 4 && install_roots.is_empty() {
+        return;
+    }
+
+    let mut seen_files: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut stack: Vec<(PathBuf, usize)> = dirs_to_check.into_iter().map(|d| (d, 0)).collect();
+    while let Some((cur, depth)) = stack.pop() {
+        if depth > 2 {
+            continue;
+        }
+        let Ok(rd) = std::fs::read_dir(&cur) else {
+            continue;
+        };
+        for entry in rd.flatten() {
+            let p = entry.path();
+            if p.is_dir() {
+                stack.push((p, depth + 1));
+                continue;
+            }
+            let is_lnk = p
+                .extension()
+                .and_then(|e| e.to_str())
+                .is_some_and(|e| e.eq_ignore_ascii_case("lnk"));
+            if !is_lnk {
+                continue;
+            }
+            let stem = p
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            let name_match = app_lower.len() >= 4 && stem == app_lower;
+            if name_match {
+                let key = normalize_dir_key(&p);
+                if seen_files.insert(key) {
+                    out.push(ResidualCleanupItem {
+                        kind: ResidualKind::File(p),
+                        reason: "shortcut".to_string(),
+                        ok: false,
+                    });
+                }
+            }
+        }
+    }
 }
 
 /// Non-Windows stub: no residuals detectable.
@@ -743,15 +1033,16 @@ pub fn clean_residuals(items: &mut [ResidualCleanupItem]) -> ResidualCleanSummar
     // rule as the registry cleaner: never delete what cannot be restored).
     #[cfg(windows)]
     let backup_path = {
-        let reg_items: Vec<&String> = items
+        let reg_items: Vec<String> = items
             .iter()
-            .filter(|i| matches!(i.kind, ResidualKind::RegistryKey(_)))
-            .map(|i| match &i.kind {
-                ResidualKind::RegistryKey(p) => p,
-                _ => unreachable!(),
+            .filter_map(|i| match &i.kind {
+                ResidualKind::RegistryKey(p) => Some(p.clone()),
+                ResidualKind::RegistryValue { key_path, .. } => Some(key_path.clone()),
+                _ => None,
             })
             .collect();
-        write_residual_reg_backup(&reg_items)
+        let refs: Vec<&String> = reg_items.iter().collect();
+        write_residual_reg_backup(&refs)
     };
 
     for item in items.iter_mut() {
@@ -778,6 +1069,37 @@ pub fn clean_residuals(items: &mut [ResidualCleanupItem]) -> ResidualCleanSummar
                 };
                 (path.to_string_lossy().to_string(), res)
             }
+            ResidualKind::File(path) => {
+                let protected = path.parent().is_none()
+                    || path.components().any(|c| match c {
+                        std::path::Component::Normal(n) => {
+                            n.to_string_lossy().eq_ignore_ascii_case("windows")
+                        }
+                        _ => false,
+                    });
+                let res = if protected {
+                    Err((false, "受保护的系统路径".to_string()))
+                } else {
+                    let remove_res = std::fs::remove_file(path).or_else(|e| {
+                        if e.kind() == std::io::ErrorKind::PermissionDenied {
+                            clear_readonly_recursive(path);
+                            std::fs::remove_file(path)
+                        } else {
+                            Err(e)
+                        }
+                    });
+                    match remove_res {
+                        Ok(()) => Ok(()),
+                        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+                        Err(e) => {
+                            let elev = e.kind() == std::io::ErrorKind::PermissionDenied
+                                || matches!(e.raw_os_error(), Some(5) | Some(740));
+                            Err((elev, e.to_string()))
+                        }
+                    }
+                };
+                (path.to_string_lossy().to_string(), res)
+            }
             ResidualKind::RegistryKey(path) => {
                 #[cfg(windows)]
                 let res = {
@@ -800,6 +1122,32 @@ pub fn clean_residuals(items: &mut [ResidualCleanupItem]) -> ResidualCleanSummar
                     Ok(())
                 };
                 (path.clone(), res)
+            }
+            ResidualKind::RegistryValue {
+                key_path,
+                value_name,
+            } => {
+                #[cfg(windows)]
+                let res = {
+                    if backup_path.is_none() {
+                        Err((false, "注册表备份失败，已跳过删除".to_string()))
+                    } else {
+                        crate::registry::delete_value(key_path, value_name)
+                            .map(|_| ())
+                            .map_err(|e| {
+                                let msg = e.to_string();
+                                let elev = msg.contains("5")
+                                    || msg.to_ascii_lowercase().contains("access");
+                                (elev, msg)
+                            })
+                    }
+                };
+                #[cfg(not(windows))]
+                let res: Result<(), (bool, String)> = {
+                    let _ = (key_path, value_name);
+                    Ok(())
+                };
+                (format!("{}\\{}", key_path, value_name), res)
             }
         };
         match result {
@@ -899,6 +1247,12 @@ fn hive_alias(path: &str) -> Option<&'static str> {
 fn cache_root_dirs() -> Vec<PathBuf> {
     let mut roots: Vec<PathBuf> = Vec::new();
     if let Some(d) = dirs::data_local_dir() {
+        if let Some(parent) = d.parent() {
+            let local_low = parent.join("LocalLow");
+            if local_low.is_dir() {
+                roots.push(local_low);
+            }
+        }
         roots.push(d);
     }
     if let Some(d) = dirs::config_dir() {
@@ -1114,6 +1468,8 @@ pub struct OrphanCleanSummary {
     pub dirs_failed: usize,
     pub reg_cleaned: usize,
     pub reg_failed: usize,
+    /// True when at least one failure was caused by missing admin rights.
+    pub needs_elevation: bool,
     /// Restorable `.reg` backup written before registry keys were removed.
     pub backup_path: Option<PathBuf>,
 }
@@ -1146,7 +1502,7 @@ mod orphan {
             return None;
         }
         let base = match app.scope {
-            AppScope::Machine32 => format!("HKLM\\WOW6432Node\\{}", UNINSTALL_SUBKEY),
+            AppScope::Machine32 => format!("HKLM\\{}", UNINSTALL_SUBKEY_32),
             AppScope::Machine64 => format!("HKLM\\{}", UNINSTALL_SUBKEY),
             AppScope::User => format!("HKCU\\{}", UNINSTALL_SUBKEY),
         };
@@ -1691,22 +2047,31 @@ pub fn clean_orphans(items: &[OrphanItem]) -> OrphanCleanSummary {
                         .iter()
                         .any(|r| path_within(&dir_norm, &r.to_string_lossy().to_ascii_lowercase()));
                 if protected {
-                    Err("protected path".to_string())
+                    Err((false, "protected path".to_string()))
                 } else {
                     remove_dir_all_clearing_readonly(dir)
                         .map(|_| ())
-                        .map_err(|e| e.to_string())
+                        .map_err(|e| {
+                            let elev = e.kind() == std::io::ErrorKind::PermissionDenied
+                                || matches!(e.raw_os_error(), Some(5) | Some(740));
+                            (elev, e.to_string())
+                        })
                 }
             }
             (None, Some(reg)) => {
                 #[cfg(windows)]
                 {
                     if backup_path.is_none() {
-                        Err("registry backup unavailable".to_string())
+                        Err((false, "registry backup unavailable".to_string()))
                     } else {
                         crate::registry::delete_key_tree(reg)
                             .map(|_| ())
-                            .map_err(|e| e.to_string())
+                            .map_err(|e| {
+                                let msg = e.to_string();
+                                let elev = msg.contains("5")
+                                    || msg.to_ascii_lowercase().contains("access");
+                                (elev, msg)
+                            })
                     }
                 }
                 #[cfg(not(windows))]
@@ -1715,7 +2080,7 @@ pub fn clean_orphans(items: &[OrphanItem]) -> OrphanCleanSummary {
                     Ok(())
                 }
             }
-            _ => Err("unsupported item".to_string()),
+            _ => Err((false, "unsupported item".to_string())),
         };
         match result {
             Ok(()) => {
@@ -1725,7 +2090,10 @@ pub fn clean_orphans(items: &[OrphanItem]) -> OrphanCleanSummary {
                     summary.reg_cleaned += 1;
                 }
             }
-            Err(_) => {
+            Err((elev, _)) => {
+                if elev {
+                    summary.needs_elevation = true;
+                }
                 if is_dir {
                     summary.dirs_failed += 1;
                 } else {
@@ -1966,7 +2334,7 @@ mod tests {
         app.scope = AppScope::Machine32;
         assert_eq!(
             orphan::reg_path(&app).unwrap(),
-            format!("HKLM\\WOW6432Node\\{}\\Foo", UNINSTALL_SUBKEY)
+            format!("HKLM\\{}\\Foo", UNINSTALL_SUBKEY_32)
         );
         app.scope = AppScope::User;
         assert_eq!(

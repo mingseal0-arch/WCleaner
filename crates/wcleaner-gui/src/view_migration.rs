@@ -46,97 +46,128 @@ impl WCleanerApp {
                         ui.set_min_width(ui.available_width());
                         ui.spacing_mut().item_spacing.y = 8.0;
 
-                        // Source row
-                        ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing.x = 8.0;
-                            let (lbl_r, _) =
-                                ui.allocate_exact_size(Vec2::new(60.0, 28.0), Sense::hover());
-                            ui.painter().text(
-                                Pos2::new(lbl_r.left(), lbl_r.center().y),
-                                egui::Align2::LEFT_CENTER,
-                                "源目录",
-                                egui::FontId::proportional(12.6),
-                                pal.text_secondary,
-                            );
-                            let w = (ui.available_width() - 78.0).max(160.0);
-                            let mut changed = false;
-                            egui::Frame::none()
-                                .fill(pal.bg_surface)
-                                .stroke(Stroke::new(1.0_f32, pal.border))
-                                .rounding(Rounding::same(4.0))
-                                .inner_margin(Margin::symmetric(10.0, 2.0))
-                                .show(ui, |ui| {
-                                    changed = ui
-                                        .add_enabled(
-                                            !self.busy,
-                                            egui::TextEdit::singleline(&mut self.mig_source_input)
-                                                .frame(false)
-                                                .desired_width((w - 20.0).max(120.0))
-                                                .margin(Vec2::new(2.0, 4.5))
-                                                .hint_text(
-                                                    "例如：C:\\Users\\Name\\AppData\\Local\\...",
-                                                ),
-                                        )
-                                        .changed();
-                                });
-                            if changed {
-                                self.mig_precheck = None;
-                            }
-                            if ui
-                                .add_enabled_ui(!self.busy, |ui| {
-                                    compact_pill_button(ui, pal, "浏览…", false)
-                                })
-                                .inner
-                                .clicked()
-                            {
-                                self.pick_folder_sync(FolderPickTarget::MigrationSource);
-                            }
-                        });
+                        let row_w = ui.available_width();
+                        let browse_gal = ui.painter().layout_no_wrap(
+                            "浏览…".to_string(),
+                            egui::FontId::proportional(12.0),
+                            pal.text_primary,
+                        );
+                        let browse_w = browse_gal.size().x + 18.0;
+                        let lbl_w = 56.0_f32;
+                        let gap = 8.0_f32;
+                        let input_w = (row_w - lbl_w - browse_w - gap * 2.0).max(140.0);
 
-                        // Target row
-                        ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing.x = 8.0;
-                            let (lbl_r, _) =
-                                ui.allocate_exact_size(Vec2::new(60.0, 28.0), Sense::hover());
-                            ui.painter().text(
-                                Pos2::new(lbl_r.left(), lbl_r.center().y),
-                                egui::Align2::LEFT_CENTER,
-                                "目标位置",
-                                egui::FontId::proportional(12.6),
-                                pal.text_secondary,
-                            );
-                            let w = (ui.available_width() - 78.0).max(160.0);
-                            let mut changed = false;
-                            egui::Frame::none()
-                                .fill(pal.bg_surface)
-                                .stroke(Stroke::new(1.0_f32, pal.border))
-                                .rounding(Rounding::same(4.0))
-                                .inner_margin(Margin::symmetric(10.0, 2.0))
-                                .show(ui, |ui| {
-                                    changed = ui
-                                        .add_enabled(
-                                            !self.busy,
-                                            egui::TextEdit::singleline(&mut self.mig_target_input)
-                                                .frame(false)
-                                                .desired_width((w - 20.0).max(120.0))
-                                                .margin(Vec2::new(2.0, 4.5))
-                                                .hint_text("例如：D:\\Migrated"),
-                                        )
-                                        .changed();
-                                });
-                            if changed {
-                                self.mig_precheck = None;
-                            }
-                            if ui
-                                .add_enabled_ui(!self.busy, |ui| {
-                                    compact_pill_button(ui, pal, "浏览…", false)
-                                })
-                                .inner
-                                .clicked()
-                            {
-                                self.pick_folder_sync(FolderPickTarget::MigrationTarget);
-                            }
-                        });
+                        // Source row — locked to 28px height, flush right with card padding
+                        ui.allocate_ui_with_layout(
+                            Vec2::new(row_w, 28.0),
+                            egui::Layout::left_to_right(egui::Align::Center),
+                            |ui| {
+                                ui.spacing_mut().item_spacing.x = gap;
+                                let (lbl_r, _) =
+                                    ui.allocate_exact_size(Vec2::new(lbl_w, 28.0), Sense::hover());
+                                ui.painter().text(
+                                    Pos2::new(lbl_r.left(), lbl_r.center().y),
+                                    egui::Align2::LEFT_CENTER,
+                                    "源目录",
+                                    egui::FontId::proportional(12.6),
+                                    pal.text_secondary,
+                                );
+                                let (box_rect, _) = ui.allocate_exact_size(
+                                    Vec2::new(input_w, 28.0),
+                                    Sense::hover(),
+                                );
+                                ui.painter().rect(
+                                    box_rect,
+                                    Rounding::same(4.0),
+                                    pal.bg_surface,
+                                    Stroke::new(1.0_f32, pal.border),
+                                );
+                                let inner_rect = box_rect.shrink2(Vec2::new(10.0, 2.0));
+                                let mut te_ui = ui.new_child(
+                                    egui::UiBuilder::new()
+                                        .max_rect(inner_rect)
+                                        .layout(egui::Layout::left_to_right(egui::Align::Center)),
+                                );
+                                let changed = te_ui
+                                    .add_enabled(
+                                        !self.busy,
+                                        egui::TextEdit::singleline(&mut self.mig_source_input)
+                                            .frame(false)
+                                            .desired_width(inner_rect.width())
+                                            .margin(Vec2::new(0.0, 3.0))
+                                            .hint_text("例如：C:\\Users\\Name\\AppData\\Local\\..."),
+                                    )
+                                    .changed();
+                                if changed {
+                                    self.mig_precheck = None;
+                                }
+                                if ui
+                                    .add_enabled_ui(!self.busy, |ui| {
+                                        compact_pill_button(ui, pal, "浏览…", false)
+                                    })
+                                    .inner
+                                    .clicked()
+                                {
+                                    self.pick_folder_sync(FolderPickTarget::MigrationSource);
+                                }
+                            },
+                        );
+
+                        // Target row — locked to 28px height, flush right with card padding
+                        ui.allocate_ui_with_layout(
+                            Vec2::new(row_w, 28.0),
+                            egui::Layout::left_to_right(egui::Align::Center),
+                            |ui| {
+                                ui.spacing_mut().item_spacing.x = gap;
+                                let (lbl_r, _) =
+                                    ui.allocate_exact_size(Vec2::new(lbl_w, 28.0), Sense::hover());
+                                ui.painter().text(
+                                    Pos2::new(lbl_r.left(), lbl_r.center().y),
+                                    egui::Align2::LEFT_CENTER,
+                                    "目标位置",
+                                    egui::FontId::proportional(12.6),
+                                    pal.text_secondary,
+                                );
+                                let (box_rect, _) = ui.allocate_exact_size(
+                                    Vec2::new(input_w, 28.0),
+                                    Sense::hover(),
+                                );
+                                ui.painter().rect(
+                                    box_rect,
+                                    Rounding::same(4.0),
+                                    pal.bg_surface,
+                                    Stroke::new(1.0_f32, pal.border),
+                                );
+                                let inner_rect = box_rect.shrink2(Vec2::new(10.0, 2.0));
+                                let mut te_ui = ui.new_child(
+                                    egui::UiBuilder::new()
+                                        .max_rect(inner_rect)
+                                        .layout(egui::Layout::left_to_right(egui::Align::Center)),
+                                );
+                                let changed = te_ui
+                                    .add_enabled(
+                                        !self.busy,
+                                        egui::TextEdit::singleline(&mut self.mig_target_input)
+                                            .frame(false)
+                                            .desired_width(inner_rect.width())
+                                            .margin(Vec2::new(0.0, 3.0))
+                                            .hint_text("例如：D:\\Migrated"),
+                                    )
+                                    .changed();
+                                if changed {
+                                    self.mig_precheck = None;
+                                }
+                                if ui
+                                    .add_enabled_ui(!self.busy, |ui| {
+                                        compact_pill_button(ui, pal, "浏览…", false)
+                                    })
+                                    .inner
+                                    .clicked()
+                                {
+                                    self.pick_folder_sync(FolderPickTarget::MigrationTarget);
+                                }
+                            },
+                        );
 
                         // Inline safety evaluation (only when source path is entered)
                         let src_trimmed = self.mig_source_input.trim().trim_matches('"');

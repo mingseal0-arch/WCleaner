@@ -576,7 +576,7 @@ pub fn strings(lang: Lang) -> Strings {
             dup_preset_documents: "文档",
             dup_btn_recycle: "删除到回收站",
             dup_btn_permanent: "永久删除",
-            dup_empty_hint: "选择扫描目录与匹配规则后，点击“查找重复文件”开始分析。",
+            dup_empty_hint: "选择扫描目录与匹配规则后，点击“开始查找”分析重复文件。",
 
             ai_btn_recycle: "移入回收站",
             ai_btn_permanent: "永久删除",
@@ -873,7 +873,7 @@ pub fn strings(lang: Lang) -> Strings {
             dup_preset_documents: "Documents",
             dup_btn_recycle: "Move to Recycle Bin",
             dup_btn_permanent: "Delete Permanently",
-            dup_empty_hint: "Pick folders and match modes above, then click Find Duplicates.",
+            dup_empty_hint: "Pick folders and match modes above, then click Start Search.",
 
             ai_btn_recycle: "Move to Recycle Bin",
             ai_btn_permanent: "Delete Permanently",

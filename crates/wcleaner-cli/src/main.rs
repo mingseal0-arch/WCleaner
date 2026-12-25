@@ -707,8 +707,17 @@ fn main() -> Result<()> {
                         wcleaner_core::uninstall::ResidualKind::Directory(p) => {
                             println!("  [dir ] {} ({})", p.display(), item.reason);
                         }
+                        wcleaner_core::uninstall::ResidualKind::File(p) => {
+                            println!("  [file] {} ({})", p.display(), item.reason);
+                        }
                         wcleaner_core::uninstall::ResidualKind::RegistryKey(k) => {
                             println!("  [reg ] {} ({})", k, item.reason);
+                        }
+                        wcleaner_core::uninstall::ResidualKind::RegistryValue {
+                            key_path,
+                            value_name,
+                        } => {
+                            println!("  [rval] {}\\{} ({})", key_path, value_name, item.reason);
                         }
                     }
                 }

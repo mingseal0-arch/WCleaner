@@ -370,7 +370,7 @@ impl WCleanerApp {
                         s.hdr_uninstall_scope.to_string(),
                         None,
                         s.btn_uninstall_refresh.to_string(),
-                        4u8,
+                        15u8,
                     )
                 } else {
                     (
@@ -379,7 +379,7 @@ impl WCleanerApp {
                         String::new(),
                         None,
                         s.btn_uninstall_scan.to_string(),
-                        4u8,
+                        15u8,
                     )
                 }
             }
@@ -653,6 +653,18 @@ impl WCleanerApp {
                                             }
                                             ui.ctx().request_repaint();
                                         }
+                                    } else if let Some((st_tab, st_msg, st_kind)) =
+                                        &self.hero_status
+                                    {
+                                        if *st_tab == self.tab {
+                                            let st_col = match st_kind {
+                                                ToastKind::Success => pal.green,
+                                                ToastKind::Info => pal.accent,
+                                                ToastKind::Warning => pal.orange,
+                                            };
+                                            ui.add_space(10.0);
+                                            status_badge(ui, st_msg, st_col);
+                                        }
                                     }
                                 },
                             );
@@ -743,6 +755,7 @@ impl WCleanerApp {
                                             }
                                             13 => self.start_migration_precheck(),
                                             14 => self.mig_confirm_open = true,
+                                            15 => self.load_installed_apps(),
                                             16 => self.start_scan_large_files(),
                                             17 => self.start_scan_empty_folders(),
                                             _ => {}

@@ -7,30 +7,6 @@ impl WCleanerApp {
         let lang = self.settings.language;
         let s = strings(lang);
 
-        egui::Frame::none()
-            .fill(pal.bg_canvas)
-            .inner_margin(Margin::symmetric(16.0, 4.0))
-            .show(ui, |ui| {
-                egui::Frame::none()
-                    .fill(pal.bg_card)
-                    .stroke(Stroke::new(1.0_f32, pal.border))
-                    .rounding(Rounding::same(10.0))
-                    .inner_margin(Margin::symmetric(12.0, 8.0))
-                    .show(ui, |ui| {
-                        ui.set_min_width(ui.available_width());
-                        ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing.x = 4.0;
-                            let opts: &[(RegFilter, &str)] = &[
-                                (RegFilter::All, s.reg_filter_all),
-                                (RegFilter::Orphaned, s.reg_filter_orphaned),
-                                (RegFilter::StartupUninstall, s.reg_filter_startup),
-                                (RegFilter::History, s.reg_filter_history),
-                            ];
-                            segmented_pills_inline(ui, pal, &mut self.reg_filter, opts);
-                        });
-                    });
-            });
-
         let q = self.search_query.trim().to_ascii_lowercase();
         let filtered: Vec<RegIssue> = self
             .reg_issues
@@ -64,50 +40,75 @@ impl WCleanerApp {
             .cloned()
             .collect();
 
-        // Action toolbar
+        // Unified single Fluent 2 toolbar card (tabs left, count + Select All right)
         egui::Frame::none()
             .fill(pal.bg_canvas)
-            .inner_margin(Margin::symmetric(16.0, 8.0))
+            .inner_margin(Margin::symmetric(16.0, 4.0))
             .show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.label(
-                        egui::RichText::new(format!(
-                            "{} ({})",
-                            s.reg_items_heading,
-                            filtered.len()
-                        ))
-                        .size(13.5)
-                        .strong()
-                        .color(pal.text_primary),
-                    );
+                egui::Frame::none()
+                    .fill(pal.bg_card)
+                    .stroke(Stroke::new(1.0_f32, pal.border))
+                    .rounding(Rounding::same(10.0))
+                    .inner_margin(Margin::symmetric(12.0, 8.0))
+                    .show(ui, |ui| {
+                        ui.set_min_width(ui.available_width());
+                        ui.allocate_ui_with_layout(
+                            Vec2::new(ui.available_width(), 28.0),
+                            egui::Layout::left_to_right(egui::Align::Center),
+                            |ui| {
+                                ui.spacing_mut().item_spacing.x = 2.0;
+                                let opts: &[(RegFilter, &str)] = &[
+                                    (RegFilter::All, s.reg_filter_all),
+                                    (RegFilter::Orphaned, s.reg_filter_orphaned),
+                                    (RegFilter::StartupUninstall, s.reg_filter_startup),
+                                    (RegFilter::History, s.reg_filter_history),
+                                ];
+                                segmented_pills_inline(ui, pal, &mut self.reg_filter, opts);
 
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let all_selected = !filtered.is_empty()
-                            && filtered.iter().all(|i| self.reg_selected.contains(&i.id));
-                        if compact_pill_button(
-                            ui,
-                            pal,
-                            if all_selected {
-                                s.select_none
-                            } else {
-                                s.select_all
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        ui.spacing_mut().item_spacing.x = 8.0;
+                                        let all_selected = !filtered.is_empty()
+                                            && filtered
+                                                .iter()
+                                                .all(|i| self.reg_selected.contains(&i.id));
+                                        if compact_pill_button(
+                                            ui,
+                                            pal,
+                                            if all_selected {
+                                                s.select_none
+                                            } else {
+                                                s.select_all
+                                            },
+                                            false,
+                                        )
+                                        .clicked()
+                                        {
+                                            if all_selected {
+                                                for i in &filtered {
+                                                    self.reg_selected.remove(&i.id);
+                                                }
+                                            } else {
+                                                for i in &filtered {
+                                                    self.reg_selected.insert(i.id.clone());
+                                                }
+                                            }
+                                        }
+                                        ui.label(
+                                            egui::RichText::new(format!(
+                                                "{} ({})",
+                                                s.reg_items_heading,
+                                                filtered.len()
+                                            ))
+                                            .size(12.2)
+                                            .color(pal.text_muted),
+                                        );
+                                    },
+                                );
                             },
-                            false,
-                        )
-                        .clicked()
-                        {
-                            if all_selected {
-                                for i in &filtered {
-                                    self.reg_selected.remove(&i.id);
-                                }
-                            } else {
-                                for i in &filtered {
-                                    self.reg_selected.insert(i.id.clone());
-                                }
-                            }
-                        }
+                        );
                     });
-                });
             });
 
         self.render_search_bar(ui, pal, s.reg_search_placeholder);

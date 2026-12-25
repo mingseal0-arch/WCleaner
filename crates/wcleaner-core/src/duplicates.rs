@@ -250,11 +250,12 @@ pub fn scan_duplicates(options: &DuplicateScanOptions, cancel: &AtomicBool) -> V
 
 /// Smart selection: in every *content-verified* group whose files share the
 /// same normalized name and do NOT all live inside a program/runtime directory,
-/// keeps the first item (original / newest) and selects all others.
+/// keeps the newest version (`modified_secs` descending, tie-breaking by
+/// non-numbered name then shorter path) and selects all others.
 pub fn smart_select_duplicates(groups: &[DuplicateGroup]) -> HashSet<PathBuf> {
     let mut selected = HashSet::new();
     for g in groups {
-        if !g.content_verified {
+        if !g.content_verified || g.files.len() <= 1 {
             continue;
         }
         // Never auto-select files with different normalized names.
@@ -271,11 +272,35 @@ pub fn smart_select_duplicates(groups: &[DuplicateGroup]) -> HashSet<PathBuf> {
         if is_inside_same_app_dir(&g.files) {
             continue;
         }
-        for item in g.files.iter().skip(1) {
-            selected.insert(item.path.clone());
+        let keep_idx = g
+            .files
+            .iter()
+            .enumerate()
+            .min_by(|(_, a), (_, b)| compare_keep_priority(a, b))
+            .map(|(i, _)| i)
+            .unwrap_or(0);
+        for (i, item) in g.files.iter().enumerate() {
+            if i != keep_idx {
+                selected.insert(item.path.clone());
+            }
         }
     }
     selected
+}
+
+fn compare_keep_priority(a: &DuplicateFileItem, b: &DuplicateFileItem) -> std::cmp::Ordering {
+    // Always keep the latest modification timestamp first, then prefer
+    // non-numbered original name, then shorter path, then lexicographical order.
+    b.modified_secs
+        .cmp(&a.modified_secs)
+        .then_with(|| a.is_numbered_copy.cmp(&b.is_numbered_copy))
+        .then_with(|| {
+            a.path
+                .to_string_lossy()
+                .len()
+                .cmp(&b.path.to_string_lossy().len())
+        })
+        .then_with(|| a.path.cmp(&b.path))
 }
 
 fn is_runtime_library_file(file_name: &str) -> bool {
@@ -286,11 +311,177 @@ fn is_runtime_library_file(file_name: &str) -> bool {
         .unwrap_or_default();
     matches!(
         ext.as_str(),
-        "dll" | "sys" | "ocx" | "drv" | "so" | "dylib" | "pyd" | "node" | "mui" | "cat" | "nls" | "manifest"
+        "dll"
+            | "sys"
+            | "ocx"
+            | "drv"
+            | "so"
+            | "dylib"
+            | "pyd"
+            | "node"
+            | "mui"
+            | "cat"
+            | "nls"
+            | "manifest"
+            | "pak"
+            | "asar"
+            | "ldb"
+            | "sst"
+            | "wal"
+            | "shm"
+            | "journal"
     )
 }
 
+fn is_excluded_dir_name(lower: &str) -> bool {
+    matches!(
+        lower,
+        "$recycle.bin"
+            | "system volume information"
+            | ".git"
+            | "windows"
+            | "program files"
+            | "program files (x86)"
+            | "programdata"
+            | "appdata"
+            | "node_modules"
+            | ".venv"
+            | "venv"
+            | "site-packages"
+            | "winsxs"
+            | "system32"
+            | "syswow64"
+            | "runtimes"
+            | "__pycache__"
+            | ".cargo"
+            | ".rustup"
+            | ".gradle"
+            | ".m2"
+            | ".nuget"
+            // Browser / Electron / WebView2 / GPU caches & profiles
+            | "cache"
+            | "caches"
+            | ".cache"
+            | "cache_data"
+            | "code cache"
+            | "gpucache"
+            | "grshadercache"
+            | "shadercache"
+            | "dawnwebgpucache"
+            | "dawngraphitecache"
+            | "dawncache"
+            | "dawn_cache"
+            | "d3dscache"
+            | "dxccache"
+            | "glcache"
+            | "computecache"
+            | "scriptcache"
+            | "fontcache"
+            | "indexeddb"
+            | "local storage"
+            | "session storage"
+            | "service worker"
+            | "webstorage"
+            | "blob_storage"
+            | "shared dictionary"
+            | "crashpad"
+            | "crashdumps"
+            | "ebwebview"
+            | "webview2"
+            | "cacheddata"
+            | "cachedextensions"
+            | "extensions_crx_cache"
+            | "component_crx_cache"
+            // Framework / compiler build caches
+            | "target"
+            | ".next"
+            | ".nuxt"
+            | ".svelte-kit"
+            | ".pytest_cache"
+            | ".mypy_cache"
+            | ".ruff_cache"
+            | ".turbo"
+            | ".parcel-cache"
+    )
+}
+
+/// Detects Chromium/Electron block-file disk cache folders regardless of folder name
+/// (they contain `index` alongside `data_0` / `data_1`).
+fn is_chromium_block_cache_dir(dir: &Path) -> bool {
+    dir.join("index").is_file() && (dir.join("data_0").is_file() || dir.join("data_1").is_file())
+}
+
+/// Detects Chromium/Electron user-data roots (`Local State` + `Default`).
+fn is_browser_profile_root(dir: &Path) -> bool {
+    dir.join("Local State").is_file() && dir.join("Default").is_dir()
+}
+
+fn is_user_top_folder(dir: &Path) -> bool {
+    for candidate in [
+        dirs::download_dir(),
+        dirs::desktop_dir(),
+        dirs::document_dir(),
+        dirs::picture_dir(),
+        dirs::video_dir(),
+        dirs::audio_dir(),
+        dirs::home_dir(),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        if candidate == dir {
+            return true;
+        }
+    }
+    false
+}
+
+/// Returns true if a file appears to live inside a software/program directory
+/// (up to 3 ancestor levels below drive/user root folders contain a `.dll`/`.sys`/`.pak`,
+/// `app.asar`, `Local State`, or `unins*.exe`). Never inspects drive roots (`C:\`, `D:\`)
+/// or user top folders (`Downloads`, `Documents`, etc.).
+fn is_inside_program_dir(path: &Path) -> bool {
+    let mut cur = path.parent();
+    for _ in 0..3 {
+        let Some(dir) = cur else {
+            break;
+        };
+        if dir.parent().is_none() || is_user_top_folder(dir) {
+            break;
+        }
+        if dir.join("Local State").is_file() || dir.join("resources").join("app.asar").is_file() {
+            return true;
+        }
+        if let Ok(rd) = std::fs::read_dir(dir) {
+            let mut has_dll_or_sys = false;
+            let mut has_exe = false;
+            for e in rd.flatten().take(120) {
+                let name = e.file_name().to_string_lossy().to_ascii_lowercase();
+                if name.starts_with("unins") && name.ends_with(".exe") {
+                    return true;
+                }
+                if name.ends_with(".dll") || name.ends_with(".sys") || name.ends_with(".pak") {
+                    has_dll_or_sys = true;
+                } else if name.ends_with(".exe") {
+                    has_exe = true;
+                }
+                if has_dll_or_sys && has_exe {
+                    return true;
+                }
+            }
+            if has_dll_or_sys {
+                return true;
+            }
+        }
+        cur = dir.parent();
+    }
+    false
+}
+
 fn is_inside_same_app_dir(files: &[DuplicateFileItem]) -> bool {
+    if files.iter().any(|f| is_inside_program_dir(&f.path)) {
+        return true;
+    }
     let parents: HashSet<&Path> = files.iter().filter_map(|f| f.path.parent()).collect();
     if parents.len() != 1 {
         return false;
@@ -298,6 +489,9 @@ fn is_inside_same_app_dir(files: &[DuplicateFileItem]) -> bool {
     let Some(dir) = parents.into_iter().next() else {
         return false;
     };
+    if is_user_top_folder(dir) {
+        return false;
+    }
     let Ok(rd) = std::fs::read_dir(dir) else {
         return false;
     };
@@ -421,34 +615,23 @@ fn collect_files(
         return;
     }
 
-    // Skip system, runtime, dependency, and git metadata folders
+    // Skip system, runtime, dependency, browser profile/cache, and build metadata folders
     if let Some(name) = dir.file_name().and_then(|s| s.to_str()) {
         let lower = name.to_ascii_lowercase();
-        if matches!(
-            lower.as_str(),
-            "$recycle.bin"
-                | "system volume information"
-                | ".git"
-                | "windows"
-                | "program files"
-                | "program files (x86)"
-                | "node_modules"
-                | ".venv"
-                | "venv"
-                | "site-packages"
-                | "winsxs"
-                | "system32"
-                | "syswow64"
-                | "runtimes"
-                | "__pycache__"
-                | ".cargo"
-                | ".rustup"
-                | ".gradle"
-                | ".m2"
-                | ".nuget"
-        ) {
+        if is_excluded_dir_name(&lower) {
             return;
         }
+    }
+    if is_chromium_block_cache_dir(dir) || is_browser_profile_root(dir) {
+        return;
+    }
+    // Also skip self-contained app/portable install folders nested inside user directories
+    // (never skip drive roots or top-level user folders like Downloads/Documents).
+    if dir.parent().is_some()
+        && !is_user_top_folder(dir)
+        && dir.join("resources").join("app.asar").is_file()
+    {
+        return;
     }
 
     let Ok(rd) = std::fs::read_dir(dir) else {
@@ -512,18 +695,7 @@ fn hash_file(path: &Path) -> std::io::Result<String> {
 }
 
 fn sort_group_files(list: &mut [DuplicateFileItem]) {
-    // Prefer keeping non-numbered original first, then newest modified time, then shorter path
-    list.sort_by(|a, b| {
-        a.is_numbered_copy
-            .cmp(&b.is_numbered_copy)
-            .then_with(|| b.modified_secs.cmp(&a.modified_secs))
-            .then_with(|| {
-                a.path
-                    .to_string_lossy()
-                    .len()
-                    .cmp(&b.path.to_string_lossy().len())
-            })
-    });
+    list.sort_by(compare_keep_priority);
 }
 
 fn group_signature(files: &[DuplicateFileItem]) -> String {
@@ -763,6 +935,80 @@ mod tests {
 
         let selected = smart_select_duplicates(&groups);
         assert_eq!(selected.len(), 1, "verified copy should be auto-selected");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn smart_select_keeps_newest_modified_time() {
+        let older = DuplicateFileItem {
+            path: PathBuf::from(r"C:\tmp\report.pdf"),
+            file_name: "report.pdf".into(),
+            size: 1024,
+            modified_secs: 1_700_000_000,
+            is_numbered_copy: false,
+        };
+        let newer = DuplicateFileItem {
+            path: PathBuf::from(r"C:\tmp\report (1).pdf"),
+            file_name: "report (1).pdf".into(),
+            size: 1024,
+            modified_secs: 1_700_010_000,
+            is_numbered_copy: true,
+        };
+        let group = DuplicateGroup {
+            id: "g1".into(),
+            label: "report.pdf".into(),
+            reason: DuplicateReason::SameContent,
+            reclaimable_bytes: 1024,
+            content_verified: true,
+            files: vec![older.clone(), newer.clone()],
+        };
+        let selected = smart_select_duplicates(&[group]);
+        assert!(selected.contains(&older.path), "older file should be selected for removal");
+        assert!(!selected.contains(&newer.path), "newest file must be kept");
+    }
+
+    #[test]
+    fn browser_caches_and_chromium_profiles_are_excluded() {
+        let dir = std::env::temp_dir().join(format!("wcleaner_dup_bcache_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+
+        let gpu_a = dir.join("TestBrowser").join("Default").join("GPUCache");
+        let gpu_b = dir.join("ChromeTest").join("Default").join("DawnWebGPUCache");
+        let custom_cache = dir.join("MyApp").join("CustomBlockCache");
+        let profile_root = dir.join("EmbeddedProfile");
+        let prof_sub = profile_root.join("Default");
+        std::fs::create_dir_all(&gpu_a).unwrap();
+        std::fs::create_dir_all(&gpu_b).unwrap();
+        std::fs::create_dir_all(&custom_cache).unwrap();
+        std::fs::create_dir_all(&prof_sub).unwrap();
+
+        let blob = vec![0u8; 4096];
+        std::fs::write(gpu_a.join("data_1"), &blob).unwrap();
+        std::fs::write(gpu_b.join("data_1"), &blob).unwrap();
+        std::fs::write(custom_cache.join("index"), &blob).unwrap();
+        std::fs::write(custom_cache.join("data_1"), &blob).unwrap();
+        std::fs::write(profile_root.join("Local State"), b"{}").unwrap();
+        std::fs::write(prof_sub.join("data_1"), &blob).unwrap();
+
+        // Also place a real user duplicate right under root to make sure it IS still detected.
+        let docs_a = dir.join("FolderA");
+        let docs_b = dir.join("FolderB");
+        std::fs::create_dir_all(&docs_a).unwrap();
+        std::fs::create_dir_all(&docs_b).unwrap();
+        std::fs::write(docs_a.join("photo.jpg"), &blob).unwrap();
+        std::fs::write(docs_b.join("photo.jpg"), &blob).unwrap();
+
+        let opts = DuplicateScanOptions {
+            roots: vec![dir.clone()],
+            min_size_bytes: 1,
+            verify_content_hash: true,
+            ..Default::default()
+        };
+        let cancel = AtomicBool::new(false);
+        let groups = scan_duplicates(&opts, &cancel);
+        assert_eq!(groups.len(), 1, "only real user duplicate should be reported");
+        assert_eq!(groups[0].label, "photo.jpg");
 
         let _ = std::fs::remove_dir_all(&dir);
     }

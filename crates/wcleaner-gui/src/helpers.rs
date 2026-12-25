@@ -193,21 +193,21 @@ pub(crate) fn draw_hairline(ui: &mut egui::Ui, pal: Palette) {
     );
 }
 
-/// Centered empty-state hint with generous horizontal padding so text never hugs window edges.
+/// Centered empty-state hint cleanly floating inside the parent card (no nested box).
 pub(crate) fn render_empty_state(ui: &mut egui::Ui, pal: Palette, text: &str) {
-    egui::Frame::none()
-        .fill(pal.bg_surface)
-        .stroke(Stroke::new(1.0_f32, pal.border_light))
-        .rounding(Rounding::same(8.0))
-        .inner_margin(Margin::symmetric(24.0, 32.0))
-        .show(ui, |ui| {
-            ui.vertical_centered(|ui| {
-                ui.add(
-                    egui::Label::new(egui::RichText::new(text).color(pal.text_muted).size(13.2))
-                        .wrap(),
-                );
-            });
-        });
+    let min_h = ui.available_height().max(120.0);
+    let w = ui.available_width();
+    ui.allocate_ui_with_layout(
+        Vec2::new(w, min_h),
+        egui::Layout::top_down(egui::Align::Center),
+        |ui| {
+            ui.add_space((min_h * 0.42 - 10.0).max(20.0));
+            ui.add(
+                egui::Label::new(egui::RichText::new(text).color(pal.text_muted).size(13.0))
+                    .wrap(),
+            );
+        },
+    );
 }
 
 /// Opens a native Windows folder picker in an isolated STA PowerShell host so it is 100%
@@ -486,7 +486,18 @@ pub(crate) fn collect_residuals(
             ResidualKind::Directory(p) => {
                 format!("dir:{}", wcleaner_core::uninstall::normalize_dir_key(p))
             }
+            ResidualKind::File(p) => {
+                format!("file:{}", wcleaner_core::uninstall::normalize_dir_key(p))
+            }
             ResidualKind::RegistryKey(k) => format!("reg:{}", k.to_ascii_lowercase()),
+            ResidualKind::RegistryValue {
+                key_path,
+                value_name,
+            } => format!(
+                "regval:{}|{}",
+                key_path.to_ascii_lowercase(),
+                value_name.to_ascii_lowercase()
+            ),
         };
         if seen.insert(key) {
             out.push(item);

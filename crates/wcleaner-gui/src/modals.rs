@@ -95,11 +95,35 @@ impl WCleanerApp {
                                                     Some(p.clone()),
                                                 )
                                             }
+                                            ResidualKind::File(p) => (
+                                                "FILE",
+                                                pal.purple,
+                                                p.to_string_lossy().to_string(),
+                                                if item.reason == "shortcut" {
+                                                    "快捷方式"
+                                                } else {
+                                                    "残留文件"
+                                                },
+                                                p.parent().map(|d| d.to_path_buf()),
+                                            ),
                                             ResidualKind::RegistryKey(k) => (
                                                 "REG",
                                                 pal.orange,
                                                 k.clone(),
-                                                s.uninstall_reason_registry,
+                                                match item.reason.as_str() {
+                                                    "service" => "残留服务注册表",
+                                                    _ => s.uninstall_reason_registry,
+                                                },
+                                                None,
+                                            ),
+                                            ResidualKind::RegistryValue {
+                                                key_path,
+                                                value_name,
+                                            } => (
+                                                "REG",
+                                                pal.orange,
+                                                format!("{}\\{}", key_path, value_name),
+                                                "残留启动项",
                                                 None,
                                             ),
                                         };

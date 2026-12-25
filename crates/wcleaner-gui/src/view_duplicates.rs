@@ -21,87 +21,119 @@ impl WCleanerApp {
                         ui.set_min_width(ui.available_width());
                         ui.spacing_mut().item_spacing.y = 8.0;
 
-                        // Row 1: Filter TabList (left) + Action buttons (right)
-                        ui.horizontal(|ui| {
-                            let opts = [
-                                (DupFilter::All, s.dup_filter_all),
-                                (DupFilter::SameContent, s.dup_filter_same_content),
-                                (DupFilter::SameName, s.dup_filter_same_name),
-                                (DupFilter::Numbered, s.dup_filter_numbered),
-                            ];
-                            segmented_pills_inline(ui, pal, &mut self.dup_filter, &opts);
+                        // Row 1: Filter TabList (left) + Action buttons (right), locked to 28px height
+                        let row_w = ui.available_width();
+                        ui.allocate_ui_with_layout(
+                            Vec2::new(row_w, 28.0),
+                            egui::Layout::left_to_right(egui::Align::Center),
+                            |ui| {
+                                ui.spacing_mut().item_spacing.x = 2.0;
+                                let opts = [
+                                    (DupFilter::All, s.dup_filter_all),
+                                    (DupFilter::SameContent, s.dup_filter_same_content),
+                                    (DupFilter::SameName, s.dup_filter_same_name),
+                                    (DupFilter::Numbered, s.dup_filter_numbered),
+                                ];
+                                segmented_pills_inline(ui, pal, &mut self.dup_filter, &opts);
 
-                            ui.with_layout(
-                                egui::Layout::right_to_left(egui::Align::Center),
-                                |ui| {
-                                    ui.spacing_mut().item_spacing.x = 6.0;
-                                    if compact_pill_button(ui, pal, s.dup_smart_select, false)
-                                        .clicked()
-                                    {
-                                        self.dup_selected =
-                                            smart_select_duplicates(&self.dup_groups);
-                                    }
-                                    if !self.dup_groups.is_empty()
-                                        && compact_pill_button(ui, pal, s.dup_btn_rescan, false)
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        ui.spacing_mut().item_spacing.x = 6.0;
+                                        if compact_pill_button(ui, pal, s.dup_smart_select, false)
                                             .clicked()
-                                        && !self.busy
-                                    {
-                                        self.start_scan_duplicates();
-                                    }
-                                    if compact_pill_button(ui, pal, s.btn_add_folder, false)
-                                        .clicked()
-                                    {
-                                        self.pick_folder_sync(FolderPickTarget::Duplicates);
-                                    }
-                                },
-                            );
-                        });
-
-                        // Row 2: Fluent 2 path input + Add button
-                        ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing.x = 8.0;
-                            let input_w = (ui.available_width() - 78.0).max(160.0);
-                            let mut enter = false;
-                            egui::Frame::none()
-                                .fill(pal.bg_surface)
-                                .stroke(Stroke::new(1.0_f32, pal.border))
-                                .rounding(Rounding::same(4.0))
-                                .inner_margin(Margin::symmetric(10.0, 2.0))
-                                .show(ui, |ui| {
-                                    let resp = ui.add(
-                                        egui::TextEdit::singleline(&mut self.dup_path_input)
-                                            .frame(false)
-                                            .desired_width((input_w - 20.0).max(120.0))
-                                            .margin(Vec2::new(2.0, 5.0))
-                                            .hint_text(s.dup_path_hint),
-                                    );
-                                    enter = resp.lost_focus()
-                                        && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                                });
-
-                            if compact_pill_button(ui, pal, s.btn_add, false).clicked() || enter {
-                                let raw = self.dup_path_input.trim().trim_matches('"');
-                                if !raw.is_empty() {
-                                    let p = PathBuf::from(raw);
-                                    if p.is_dir() {
-                                        if !self.dup_options.roots.contains(&p) {
-                                            self.dup_options.roots.push(p);
+                                        {
+                                            self.dup_selected =
+                                                smart_select_duplicates(&self.dup_groups);
                                         }
-                                        self.dup_path_input.clear();
-                                    } else {
-                                        self.toast = Some((
-                                            fill(s.path_not_found, &[raw]),
-                                            ToastKind::Warning,
-                                        ));
+                                        if !self.dup_groups.is_empty()
+                                            && compact_pill_button(
+                                                ui,
+                                                pal,
+                                                s.dup_btn_rescan,
+                                                false,
+                                            )
+                                            .clicked()
+                                            && !self.busy
+                                        {
+                                            self.start_scan_duplicates();
+                                        }
+                                        if compact_pill_button(ui, pal, s.btn_add_folder, false)
+                                            .clicked()
+                                        {
+                                            self.pick_folder_sync(FolderPickTarget::Duplicates);
+                                        }
+                                    },
+                                );
+                            },
+                        );
+
+                        // Row 2: Fluent 2 path input + Add button, flush right-aligned at 28px height
+                        let add_galley = ui.painter().layout_no_wrap(
+                            s.btn_add.to_string(),
+                            egui::FontId::proportional(12.0),
+                            pal.text_primary,
+                        );
+                        let add_btn_w = add_galley.size().x + 18.0;
+                        let gap = 8.0_f32;
+                        let input_w = (row_w - add_btn_w - gap).max(160.0);
+                        let mut enter = false;
+                        ui.allocate_ui_with_layout(
+                            Vec2::new(row_w, 28.0),
+                            egui::Layout::left_to_right(egui::Align::Center),
+                            |ui| {
+                                ui.spacing_mut().item_spacing.x = gap;
+                                let (box_rect, _) = ui.allocate_exact_size(
+                                    Vec2::new(input_w, 28.0),
+                                    Sense::hover(),
+                                );
+                                ui.painter().rect(
+                                    box_rect,
+                                    Rounding::same(4.0),
+                                    pal.bg_surface,
+                                    Stroke::new(1.0_f32, pal.border),
+                                );
+                                let inner_rect = box_rect.shrink2(Vec2::new(10.0, 2.0));
+                                let mut te_ui = ui.new_child(
+                                    egui::UiBuilder::new()
+                                        .max_rect(inner_rect)
+                                        .layout(egui::Layout::left_to_right(egui::Align::Center)),
+                                );
+                                let resp = te_ui.add(
+                                    egui::TextEdit::singleline(&mut self.dup_path_input)
+                                        .frame(false)
+                                        .desired_width(inner_rect.width())
+                                        .margin(Vec2::new(0.0, 3.0))
+                                        .hint_text(s.dup_path_hint),
+                                );
+                                enter = resp.lost_focus()
+                                    && ui.input(|i| i.key_pressed(egui::Key::Enter));
+
+                                if compact_pill_button(ui, pal, s.btn_add, false).clicked() || enter
+                                {
+                                    let raw = self.dup_path_input.trim().trim_matches('"');
+                                    if !raw.is_empty() {
+                                        let p = PathBuf::from(raw);
+                                        if p.is_dir() {
+                                            if !self.dup_options.roots.contains(&p) {
+                                                self.dup_options.roots.push(p);
+                                            }
+                                            self.dup_path_input.clear();
+                                        } else {
+                                            self.toast = Some((
+                                                fill(s.path_not_found, &[raw]),
+                                                ToastKind::Warning,
+                                            ));
+                                        }
                                     }
                                 }
-                            }
-                        });
+                            },
+                        );
 
-                        // Row 3: Quick preset dirs + SHA-256 checkbox
+                        // Row 3: Quick preset dirs + vertically-centered SHA-256 checkbox
                         let en = matches!(lang, Lang::EnUs);
                         ui.horizontal_wrapped(|ui| {
-                            ui.spacing_mut().item_spacing.x = 6.0;
+                            ui.spacing_mut().item_spacing = Vec2::new(6.0, 6.0);
                             for (label, dir) in [
                                 (s.dup_preset_downloads, dirs::download_dir()),
                                 (s.dup_preset_desktop, dirs::desktop_dir()),
@@ -122,19 +154,44 @@ impl WCleanerApp {
                                 }
                             }
                             ui.add_space(6.0);
-                            vector_checkbox_row(
-                                ui,
-                                pal,
-                                &mut self.dup_options.verify_content_hash,
-                                "SHA-256",
+                            let cb_lbl = "SHA-256";
+                            let cb_gal = ui.painter().layout_no_wrap(
+                                cb_lbl.to_string(),
+                                egui::FontId::proportional(12.2),
+                                pal.text_primary,
                             );
+                            let cb_w = 16.0 + 6.0 + cb_gal.size().x + 4.0;
+                            let (cb_rect, cb_resp) =
+                                ui.allocate_exact_size(Vec2::new(cb_w, 28.0), Sense::click());
+                            let box_r = Rect::from_center_size(
+                                Pos2::new(cb_rect.left() + 8.0, cb_rect.center().y),
+                                Vec2::splat(16.0),
+                            );
+                            theme::draw_vector_checkbox_in_rect(
+                                ui.painter(),
+                                box_r,
+                                pal,
+                                self.dup_options.verify_content_hash,
+                            );
+                            ui.painter().galley(
+                                Pos2::new(
+                                    box_r.right() + 6.0,
+                                    cb_rect.center().y - cb_gal.size().y * 0.5,
+                                ),
+                                cb_gal,
+                                pal.text_primary,
+                            );
+                            if cb_resp.clicked() {
+                                self.dup_options.verify_content_hash =
+                                    !self.dup_options.verify_content_hash;
+                            }
                         });
 
                         // Row 4: Selected root chips
                         if !self.dup_options.roots.is_empty() {
                             let mut remove_idx = None;
                             ui.horizontal_wrapped(|ui| {
-                                ui.spacing_mut().item_spacing.x = 6.0;
+                                ui.spacing_mut().item_spacing = Vec2::new(6.0, 6.0);
                                 for (i, r) in self.dup_options.roots.iter().enumerate() {
                                     let lbl =
                                         format!("{}  ×", truncate_middle(&r.to_string_lossy(), 36));
@@ -231,15 +288,24 @@ impl WCleanerApp {
                                 .show(ui, |ui| {
                                     ui.set_min_width(ui.available_width());
                                     ui.spacing_mut().item_spacing.y = 4.0;
-                                    for item in &g.files {
+                                    let newest_ts = g
+                                        .files
+                                        .iter()
+                                        .map(|f| f.modified_secs)
+                                        .max()
+                                        .unwrap_or(0);
+                                    let en_row = matches!(lang, Lang::EnUs);
+                                    for (fi, item) in g.files.iter().enumerate() {
                                         let mut checked = self.dup_selected.contains(&item.path);
+                                        let is_newest =
+                                            newest_ts > 0 && item.modified_secs == newest_ts && fi == 0;
                                         let row_w = ui.available_width();
                                         let (row_rect, _) = ui.allocate_exact_size(
                                             Vec2::new(row_w, 32.0),
                                             Sense::hover(),
                                         );
 
-                                        let right_w = 160.0_f32.min(row_w * 0.40);
+                                        let right_w = 270.0_f32.min(row_w * 0.45);
                                         let left_rect = Rect::from_min_max(
                                             row_rect.left_top(),
                                             Pos2::new(
@@ -261,7 +327,7 @@ impl WCleanerApp {
                                                 )),
                                         );
                                         let path_str = item.path.to_string_lossy().to_string();
-                                        let short = truncate_middle(&path_str, 58);
+                                        let short = truncate_middle(&path_str, 52);
                                         if vector_checkbox_row(
                                             &mut left_ui,
                                             pal,
@@ -273,6 +339,14 @@ impl WCleanerApp {
                                             } else {
                                                 self.dup_selected.remove(&item.path);
                                             }
+                                        }
+                                        if is_newest {
+                                            left_ui.add_space(6.0);
+                                            status_badge(
+                                                &mut left_ui,
+                                                if en_row { "Newest" } else { "最新" },
+                                                pal.green,
+                                            );
                                         }
 
                                         let mut right_ui = ui.new_child(
@@ -299,6 +373,28 @@ impl WCleanerApp {
                                                 .size(12.0)
                                                 .color(pal.text_muted),
                                         );
+                                        if item.modified_secs > 0 {
+                                            if let Some(dt) =
+                                                chrono::DateTime::<chrono::Utc>::from_timestamp(
+                                                    item.modified_secs as i64,
+                                                    0,
+                                                )
+                                            {
+                                                let local_dt = dt.with_timezone(&chrono::Local);
+                                                right_ui.add_space(10.0);
+                                                right_ui.label(
+                                                    egui::RichText::new(
+                                                        local_dt.format("%Y-%m-%d %H:%M").to_string(),
+                                                    )
+                                                    .size(11.3)
+                                                    .color(if is_newest {
+                                                        pal.green
+                                                    } else {
+                                                        pal.text_muted
+                                                    }),
+                                                );
+                                            }
+                                        }
                                     }
                                 });
                         }

@@ -1080,7 +1080,7 @@ pub fn draw_vector_checkbox(ui: &mut egui::Ui, pal: Palette, checked: bool) {
     draw_vector_checkbox_in_rect(ui.painter(), rect, pal, checked);
 }
 
-fn draw_vector_checkbox_in_rect(p: &egui::Painter, rect: Rect, pal: Palette, checked: bool) {
+pub fn draw_vector_checkbox_in_rect(p: &egui::Painter, rect: Rect, pal: Palette, checked: bool) {
     if checked {
         p.rect_filled(rect, Rounding::same(4.0), pal.accent);
         let c = rect.center();

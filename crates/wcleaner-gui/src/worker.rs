@@ -11,6 +11,7 @@ impl WCleanerApp {
         self.progress_total.store(0, Ordering::Relaxed);
         self.progress_complete_tab = None;
         self.progress_complete_hint = None;
+        self.hero_status = None;
         self.rx = None;
         self.busy = false;
         let s = strings(self.settings.language);
@@ -1453,20 +1454,22 @@ impl WCleanerApp {
                             ],
                         )
                     };
-                    self.toast = Some((msg, ToastKind::Info));
+                    self.toast = None;
+                    self.hero_status = Some((
+                        ActiveTab::Cleaner,
+                        msg,
+                        if self.ai_items.is_empty() {
+                            ToastKind::Success
+                        } else {
+                            ToastKind::Info
+                        },
+                    ));
                 }
                 WorkerEvent::AppsLoaded(apps) => {
                     self.busy = false;
                     self.uninstall_apps = apps;
                     self.uninstall_loaded = true;
-                    let s = strings(self.settings.language);
-                    self.toast = Some((
-                        fill(
-                            s.uninstall_loaded,
-                            &[&self.uninstall_apps.len().to_string()],
-                        ),
-                        ToastKind::Info,
-                    ));
+                    self.toast = None;
                 }
                 WorkerEvent::ResidualsCleaned {
                     cleaned,
@@ -1502,15 +1505,21 @@ impl WCleanerApp {
                 WorkerEvent::OrphansScanned(items) => {
                     self.busy = false;
                     let s = strings(self.settings.language);
+                    self.toast = None;
                     if items.is_empty() {
-                        self.toast = Some((s.orphan_none.to_string(), ToastKind::Success));
+                        self.hero_status = Some((
+                            ActiveTab::Uninstall,
+                            s.orphan_none.trim_end_matches(['。', '.']).to_string(),
+                            ToastKind::Success,
+                        ));
                     } else {
                         let stale = items
                             .iter()
                             .filter(|i| i.kind == OrphanKind::StaleEntry)
                             .count();
                         let dirs = items.len() - stale;
-                        self.toast = Some((
+                        self.hero_status = Some((
+                            ActiveTab::Uninstall,
                             fill(s.orphan_loaded, &[&stale.to_string(), &dirs.to_string()]),
                             ToastKind::Info,
                         ));
@@ -1532,16 +1541,21 @@ impl WCleanerApp {
                     }
                     let s = strings(self.settings.language);
                     let bad = summary.dirs_failed + summary.reg_failed;
+                    let mut msg = fill(
+                        s.orphan_clean_done,
+                        &[
+                            &summary.dirs_cleaned.to_string(),
+                            &summary.dirs_failed.to_string(),
+                            &summary.reg_cleaned.to_string(),
+                            &summary.reg_failed.to_string(),
+                        ],
+                    );
+                    if summary.needs_elevation && !is_running_as_admin() {
+                        msg.push_str(" — 需要管理员权限删除 Program Files 或 HKLM 残留");
+                        self.confirm_modal = Some(ConfirmAction::ElevateForClean(bad));
+                    }
                     self.toast = Some((
-                        fill(
-                            s.orphan_clean_done,
-                            &[
-                                &summary.dirs_cleaned.to_string(),
-                                &summary.dirs_failed.to_string(),
-                                &summary.reg_cleaned.to_string(),
-                                &summary.reg_failed.to_string(),
-                            ],
-                        ),
+                        msg,
                         if bad > 0 {
                             ToastKind::Warning
                         } else {
@@ -1602,7 +1616,8 @@ impl WCleanerApp {
                     if !silent {
                         let s = strings(self.settings.language);
                         let msg = fill(s.tweaks_checked, &[&self.tweak_states.len().to_string()]);
-                        self.toast = Some((msg, ToastKind::Info));
+                        self.toast = None;
+                        self.hero_status = Some((ActiveTab::Tweaks, msg, ToastKind::Info));
                     }
                 }
                 WorkerEvent::TweaksActionDone {
