@@ -1782,30 +1782,12 @@ mod orphan {
         known
     }
 
-    /// Best-effort list of normalized executable paths of running processes.
+    /// Fast list of normalized executable paths of running processes (native Win32 Toolhelp32).
     fn running_process_paths() -> Vec<String> {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        let output = std::process::Command::new("powershell.exe")
-            .args([
-                "-NoProfile",
-                "-NonInteractive",
-                "-Command",
-                "Get-CimInstance Win32_Process | Where-Object { $_.ExecutablePath } | Select-Object -ExpandProperty ExecutablePath -Unique",
-            ])
-            .creation_flags(CREATE_NO_WINDOW)
-            .output();
-        let Ok(output) = output else {
-            return Vec::new();
-        };
-        if !output.status.success() {
-            return Vec::new();
-        }
-        String::from_utf8_lossy(&output.stdout)
-            .lines()
-            .map(str::trim)
-            .filter(|l| !l.is_empty())
-            .map(|l| normalize_dir_key(Path::new(l)))
+        crate::process_guard::enumerate_running_processes()
+            .into_iter()
+            .filter(|p| !p.exe_path.is_empty())
+            .map(|p| normalize_dir_key(Path::new(&p.exe_path)))
             .collect()
     }
 

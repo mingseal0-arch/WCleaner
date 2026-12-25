@@ -344,11 +344,13 @@ impl TweakDatabase {
     pub fn restart_explorer() -> Result<()> {
         #[cfg(windows)]
         {
-            use std::process::Command;
-            let _ = Command::new("taskkill")
-                .args(["/F", "/IM", "explorer.exe"])
-                .status();
-            Command::new("explorer.exe").spawn()?;
+            for proc in crate::process_guard::enumerate_running_processes() {
+                if proc.name.eq_ignore_ascii_case("explorer.exe") {
+                    let _ = crate::process_guard::terminate_pid(proc.pid);
+                }
+            }
+            std::thread::sleep(std::time::Duration::from_millis(250));
+            std::process::Command::new("explorer.exe").spawn()?;
         }
         Ok(())
     }

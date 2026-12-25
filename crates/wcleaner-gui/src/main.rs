@@ -5,7 +5,6 @@ mod modals;
 mod shell;
 mod theme;
 mod types;
-mod view_ai_cache;
 mod view_cleaner;
 mod view_disk;
 mod view_empty_folders;
@@ -33,7 +32,7 @@ use theme::{
     status_badge, vector_checkbox_row, Palette, VecIcon,
 };
 use wcleaner_core::ai_cache::{
-    clean_ai_cache_items, scan_ai_and_build_caches, AiCacheItem, AiCacheKind,
+    clean_ai_cache_items, scan_ai_and_build_caches, AiCacheItem,
 };
 use wcleaner_core::detector::DetectionService;
 use wcleaner_core::disk_analyzer::{

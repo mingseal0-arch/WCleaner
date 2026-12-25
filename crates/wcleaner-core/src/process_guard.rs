@@ -19,56 +19,212 @@ pub struct UninstallProcess {
     pub app_name: String,
 }
 
+/// Snapshot of a running process queried directly via Win32 Toolhelp32 API.
+#[derive(Debug, Clone)]
+pub struct RunningProcess {
+    pub pid: u32,
+    pub name: String,
+    pub exe_path: String,
+}
+
+/// Enumerates running processes via `CreateToolhelp32Snapshot` +
+/// `QueryFullProcessImageNameW` (fast, zero PowerShell/WMI dependency).
+#[cfg(windows)]
+pub fn enumerate_running_processes() -> Vec<RunningProcess> {
+    use std::ffi::c_void;
+
+    const TH32CS_SNAPPROCESS: u32 = 0x0000_0002;
+    const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
+    const INVALID_HANDLE_VALUE: isize = -1;
+
+    #[repr(C)]
+    struct ProcessEntry32W {
+        dw_size: u32,
+        cnt_usage: u32,
+        th32_process_id: u32,
+        th32_default_heap_id: usize,
+        th32_module_id: u32,
+        cnt_threads: u32,
+        th32_parent_process_id: u32,
+        pc_pri_class_base: i32,
+        dw_flags: u32,
+        sz_exe_file: [u16; 260],
+    }
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn CreateToolhelp32Snapshot(dw_flags: u32, th32_process_id: u32) -> isize;
+        fn Process32FirstW(h_snapshot: isize, lppe: *mut ProcessEntry32W) -> i32;
+        fn Process32NextW(h_snapshot: isize, lppe: *mut ProcessEntry32W) -> i32;
+        fn OpenProcess(dw_desired_access: u32, b_inherit_handle: i32, dw_process_id: u32) -> *mut c_void;
+        fn QueryFullProcessImageNameW(
+            h_process: *mut c_void,
+            dw_flags: u32,
+            lp_exe_name: *mut u16,
+            lpdw_size: *mut u32,
+        ) -> i32;
+        fn CloseHandle(h_object: *mut c_void) -> i32;
+    }
+
+    let snap = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
+    if snap == INVALID_HANDLE_VALUE || snap == 0 {
+        return Vec::new();
+    }
+
+    let mut out = Vec::new();
+    let mut entry = ProcessEntry32W {
+        dw_size: std::mem::size_of::<ProcessEntry32W>() as u32,
+        cnt_usage: 0,
+        th32_process_id: 0,
+        th32_default_heap_id: 0,
+        th32_module_id: 0,
+        cnt_threads: 0,
+        th32_parent_process_id: 0,
+        pc_pri_class_base: 0,
+        dw_flags: 0,
+        sz_exe_file: [0u16; 260],
+    };
+
+    let mut ok = unsafe { Process32FirstW(snap, &mut entry) };
+    while ok != 0 {
+        let end = entry
+            .sz_exe_file
+            .iter()
+            .position(|&c| c == 0)
+            .unwrap_or(entry.sz_exe_file.len());
+        let name = String::from_utf16_lossy(&entry.sz_exe_file[..end]);
+        let mut exe_path = String::new();
+        let pid = entry.th32_process_id;
+        if pid > 4 {
+            let h = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+            if !h.is_null() {
+                let mut buf = vec![0u16; 1024];
+                let mut size = buf.len() as u32;
+                let got = unsafe { QueryFullProcessImageNameW(h, 0, buf.as_mut_ptr(), &mut size) };
+                if got != 0 && size > 0 {
+                    exe_path = String::from_utf16_lossy(&buf[..size as usize]);
+                }
+                unsafe {
+                    CloseHandle(h);
+                }
+            }
+        }
+        out.push(RunningProcess {
+            pid,
+            name,
+            exe_path,
+        });
+        ok = unsafe { Process32NextW(snap, &mut entry) };
+    }
+    unsafe {
+        CloseHandle(snap as *mut c_void);
+    }
+    out
+}
+
+#[cfg(not(windows))]
+pub fn enumerate_running_processes() -> Vec<RunningProcess> {
+    Vec::new()
+}
+
+/// Sends `WM_CLOSE` to all top-level windows belonging to `pid`.
+/// Returns `true` if at least one window received the close request.
+#[cfg(windows)]
+pub fn request_close_pid(pid: u32) -> bool {
+    const WM_CLOSE: u32 = 0x0010;
+    struct Ctx {
+        pid: u32,
+        sent: bool,
+    }
+    #[link(name = "user32")]
+    extern "system" {
+        fn EnumWindows(lp_enum_func: extern "system" fn(isize, isize) -> i32, l_param: isize) -> i32;
+        fn GetWindowThreadProcessId(hwnd: isize, lpdw_process_id: *mut u32) -> u32;
+        fn PostMessageW(hwnd: isize, msg: u32, w_param: usize, l_param: isize) -> i32;
+    }
+    extern "system" fn callback(hwnd: isize, l_param: isize) -> i32 {
+        let ctx = unsafe { &mut *(l_param as *mut Ctx) };
+        let mut win_pid = 0u32;
+        unsafe {
+            GetWindowThreadProcessId(hwnd, &mut win_pid);
+        }
+        if win_pid == ctx.pid {
+            unsafe {
+                if PostMessageW(hwnd, WM_CLOSE, 0, 0) != 0 {
+                    ctx.sent = true;
+                }
+            }
+        }
+        1
+    }
+    let mut ctx = Ctx { pid, sent: false };
+    unsafe {
+        EnumWindows(callback, &mut ctx as *mut Ctx as isize);
+    }
+    ctx.sent
+}
+
+/// Force-terminates a process by PID via Win32 `TerminateProcess` (used only for
+/// explicit actions such as restarting Explorer).
+#[cfg(windows)]
+pub fn terminate_pid(pid: u32) -> bool {
+    use std::ffi::c_void;
+    const PROCESS_TERMINATE: u32 = 0x0001;
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn OpenProcess(dw_desired_access: u32, b_inherit_handle: i32, dw_process_id: u32) -> *mut c_void;
+        fn TerminateProcess(h_process: *mut c_void, u_exit_code: u32) -> i32;
+        fn CloseHandle(h_object: *mut c_void) -> i32;
+    }
+    let h = unsafe { OpenProcess(PROCESS_TERMINATE, 0, pid) };
+    if h.is_null() {
+        return false;
+    }
+    let ok = unsafe { TerminateProcess(h, 1) } != 0;
+    unsafe {
+        CloseHandle(h);
+    }
+    ok
+}
+
 /// Detects running executables whose path is contained by an app's registered
-/// install location. Windows process command-line/path data is queried through
-/// PowerShell; uncertain name-only matches are deliberately excluded.
+/// install location via native Win32 Toolhelp32 API (no PowerShell/WMI).
 #[cfg(windows)]
 pub fn detect_uninstall_processes(
     apps: &[crate::uninstall::InstalledApp],
 ) -> Vec<UninstallProcess> {
-    use std::os::windows::process::CommandExt;
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let running = enumerate_running_processes();
+    let self_pid = std::process::id();
     let mut out = Vec::new();
     for app in apps {
         let root = app.install_location.trim();
         if root.is_empty() {
             continue;
         }
-        // `powershell -Command` appends trailing arguments to the command text
-        // instead of populating $args, and backtick escapes are inert inside
-        // single quotes, so the path is inlined as a single-quoted PowerShell
-        // literal (embedded quotes doubled) and the format string is
-        // double-quoted so `t expands to a real tab.
-        let root_literal = root.replace('\'', "''");
-        let script = "$root=[IO.Path]::GetFullPath('".to_owned()
-            + &root_literal
-            + "').TrimEnd('\\')+'\\'; Get-CimInstance Win32_Process | Where-Object { $_.ExecutablePath -and $_.ExecutablePath.StartsWith($root,[StringComparison]::OrdinalIgnoreCase) } | ForEach-Object { \"{0}`t{1}`t{2}\" -f $_.ProcessId,$_.Name,$_.ExecutablePath }";
-        let output = std::process::Command::new("powershell.exe")
-            .args(["-NoProfile", "-NonInteractive", "-Command", &script])
-            .creation_flags(CREATE_NO_WINDOW)
-            .output();
-        let Ok(output) = output else { continue };
-        if !output.status.success() {
+        let Ok(full_root) = std::fs::canonicalize(root) else {
             continue;
-        }
-        for line in String::from_utf8_lossy(&output.stdout).lines() {
-            let mut parts = line.splitn(3, '\t');
-            let (Some(pid), Some(name), Some(path)) = (parts.next(), parts.next(), parts.next())
-            else {
-                continue;
-            };
-            let Ok(pid) = pid.trim().parse::<u32>() else {
-                continue;
-            };
-            if pid == std::process::id() || name.eq_ignore_ascii_case("wcleaner.exe") {
+        };
+        let norm_root = full_root
+            .to_string_lossy()
+            .trim_start_matches(r"\\?\")
+            .trim_end_matches('\\')
+            .to_ascii_lowercase()
+            + "\\";
+        for proc in &running {
+            if proc.pid == self_pid
+                || proc.exe_path.is_empty()
+                || proc.name.eq_ignore_ascii_case("wcleaner.exe")
+            {
                 continue;
             }
-            let path = path.trim();
-            if !path.is_empty() && !out.iter().any(|p: &UninstallProcess| p.pid == pid) {
+            let norm_exe = proc.exe_path.replace('/', "\\").to_ascii_lowercase();
+            if norm_exe.starts_with(&norm_root)
+                && !out.iter().any(|p: &UninstallProcess| p.pid == proc.pid)
+            {
                 out.push(UninstallProcess {
-                    process_name: name.trim().into(),
-                    executable_path: path.into(),
-                    pid,
+                    process_name: proc.name.clone(),
+                    executable_path: proc.exe_path.clone(),
+                    pid: proc.pid,
                     app_name: app.name.clone(),
                 });
             }
@@ -84,18 +240,12 @@ pub fn detect_uninstall_processes(
     Vec::new()
 }
 
-/// Gracefully requests closure for explicitly confirmed PIDs; never force-kills.
+/// Gracefully requests closure for explicitly confirmed PIDs via `WM_CLOSE`; never force-kills.
 #[cfg(windows)]
 pub fn close_uninstall_processes(processes: &[UninstallProcess]) -> Vec<String> {
-    use std::os::windows::process::CommandExt;
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     let mut failed = Vec::new();
     for process in processes {
-        let status = std::process::Command::new("taskkill")
-            .args(["/PID", &process.pid.to_string(), "/T"])
-            .creation_flags(CREATE_NO_WINDOW)
-            .status();
-        if !matches!(status, Ok(s) if s.success()) {
+        if !request_close_pid(process.pid) {
             failed.push(format!("{} (PID {})", process.process_name, process.pid));
         }
     }
@@ -345,23 +495,19 @@ pub fn detect_running_locking_apps(scans: &[ScanResult]) -> Vec<LockingApp> {
     matched
 }
 
-/// Requests graceful closure of the specified apps before cleaning.
+/// Requests graceful closure of the specified apps before cleaning via `WM_CLOSE`.
 /// The caller must explicitly confirm this action; no force-kill is performed.
 #[cfg(windows)]
 pub fn close_locking_apps(apps: &[LockingApp]) -> usize {
-    use std::os::windows::process::CommandExt;
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-
+    let running = enumerate_running_processes();
+    let targets: HashSet<String> = apps
+        .iter()
+        .map(|a| a.process_name.to_ascii_lowercase())
+        .collect();
     let mut closed = 0usize;
-    for app in apps {
-        if let Ok(status) = std::process::Command::new("taskkill")
-            .args(["/IM", &app.process_name, "/T"])
-            .creation_flags(CREATE_NO_WINDOW)
-            .status()
-        {
-            if status.success() {
-                closed += 1;
-            }
+    for proc in running {
+        if targets.contains(&proc.name.to_ascii_lowercase()) && request_close_pid(proc.pid) {
+            closed += 1;
         }
     }
     if closed > 0 {

@@ -267,31 +267,53 @@ pub fn match_path(
 }
 #[cfg(windows)]
 pub fn discover_installed_software() -> Vec<InstalledSoftwareEvidence> {
-    use std::os::windows::process::CommandExt;
-    const NO_WINDOW: u32 = 0x08000000;
-    let s = "[Console]::OutputEncoding=[System.Text.Encoding]::UTF8; $roots=@('HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\*','HKLM:\\SOFTWARE\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\*','HKCU:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\*'); Get-ItemProperty $roots -ErrorAction SilentlyContinue | Where-Object { $_.DisplayName -and $_.InstallLocation } | ForEach-Object { ($_.DisplayName.ToString().Replace(\"`t\",' ').Replace(\"`r\",' ').Replace(\"`n\",' ')) + [char]9 + ($(if ($_.Publisher) { $_.Publisher.ToString().Replace(\"`t\",' ') } else { '' })) + [char]9 + $_.InstallLocation.ToString().Trim() }";
-    let Ok(o) = std::process::Command::new("powershell.exe")
-        .args(["-NoProfile", "-NonInteractive", "-Command", s])
-        .creation_flags(NO_WINDOW)
-        .output()
-    else {
-        return vec![];
+    use winreg::enums::{
+        HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, KEY_WOW64_32KEY, KEY_WOW64_64KEY,
     };
-    if !o.status.success() {
-        return vec![];
-    }
-    String::from_utf8_lossy(&o.stdout)
-        .lines()
-        .filter_map(|l| {
-            let mut p = l.splitn(3, '\t');
-            Some(InstalledSoftwareEvidence {
-                display_name: p.next()?.trim().into(),
-                publisher: Some(p.next()?.trim().into()),
-                install_root: PathBuf::from(p.next()?.trim()),
+    use winreg::RegKey;
+
+    let roots = [
+        (
+            HKEY_LOCAL_MACHINE,
+            KEY_READ | KEY_WOW64_64KEY,
+            r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall",
+        ),
+        (
+            HKEY_LOCAL_MACHINE,
+            KEY_READ | KEY_WOW64_32KEY,
+            r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall",
+        ),
+        (
+            HKEY_CURRENT_USER,
+            KEY_READ,
+            r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall",
+        ),
+    ];
+
+    let mut out = Vec::new();
+    for (hive, flags, sub) in roots {
+        let Ok(base) = RegKey::predef(hive).open_subkey_with_flags(sub, flags) else {
+            continue;
+        };
+        for name in base.enum_keys().flatten() {
+            let Ok(k) = base.open_subkey_with_flags(&name, flags) else {
+                continue;
+            };
+            let display_name: String = k.get_value("DisplayName").unwrap_or_default();
+            let install_loc: String = k.get_value("InstallLocation").unwrap_or_default();
+            if display_name.trim().is_empty() || install_loc.trim().is_empty() {
+                continue;
+            }
+            let publisher: String = k.get_value("Publisher").unwrap_or_default();
+            out.push(InstalledSoftwareEvidence {
+                display_name: display_name.trim().into(),
+                publisher: Some(publisher.trim().into()),
+                install_root: PathBuf::from(install_loc.trim()),
                 source: "registry-uninstall-readonly".into(),
-            })
-        })
-        .collect()
+            });
+        }
+    }
+    out
 }
 #[cfg(not(windows))]
 pub fn discover_installed_software() -> Vec<InstalledSoftwareEvidence> {

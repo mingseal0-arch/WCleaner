@@ -210,107 +210,10 @@ pub(crate) fn render_empty_state(ui: &mut egui::Ui, pal: Palette, text: &str) {
     );
 }
 
-/// Opens a native Windows folder picker in an isolated STA PowerShell host so it is 100%
-/// immune to COM concurrency mode (`RPC_E_CHANGED_MODE`) conflicts with `eframe`/`winit`.
-#[cfg(windows)]
-pub(crate) fn pick_folder_windows_sta(title: &str) -> Option<PathBuf> {
-    use std::os::windows::process::CommandExt;
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-
-    let safe_title = title.replace('\'', "''");
-    let script = format!(
-        "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; \
-         Add-Type -AssemblyName System.Windows.Forms; \
-         $f = New-Object System.Windows.Forms.Form; \
-         $f.TopMost = $true; \
-         $d = New-Object System.Windows.Forms.FolderBrowserDialog; \
-         $d.Description = '{}'; \
-         $d.ShowNewFolderButton = $false; \
-         if ($d.ShowDialog($f) -eq [System.Windows.Forms.DialogResult]::OK) {{ Write-Output $d.SelectedPath }}; \
-         $f.Dispose()",
-        safe_title
-    );
-
-    if let Ok(output) = std::process::Command::new("powershell.exe")
-        .args([
-            "-NoProfile",
-            "-STA",
-            "-WindowStyle",
-            "Hidden",
-            "-Command",
-            &script,
-        ])
-        .creation_flags(CREATE_NO_WINDOW)
-        .output()
-    {
-        if output.status.success() {
-            let text = String::from_utf8_lossy(&output.stdout).trim().to_string();
-            if !text.is_empty() {
-                let p = PathBuf::from(text);
-                if p.is_dir() {
-                    return Some(p);
-                }
-            }
-        }
-    }
-    None
-}
-
-#[cfg(not(windows))]
+/// Opens a native folder picker dialog via `rfd` (called from an isolated worker thread
+/// so it never blocks the `eframe`/`winit` UI thread or spawns PowerShell).
 pub(crate) fn pick_folder_windows_sta(title: &str) -> Option<PathBuf> {
     rfd::FileDialog::new().set_title(title).pick_folder()
-}
-
-#[cfg(windows)]
-pub(crate) fn pick_ini_file_windows_sta(title: &str) -> Option<PathBuf> {
-    use std::os::windows::process::CommandExt;
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-
-    let safe_title = title.replace('\'', "''");
-    let script = format!(
-        "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; \
-         Add-Type -AssemblyName System.Windows.Forms; \
-         $f = New-Object System.Windows.Forms.Form; \
-         $f.TopMost = $true; \
-         $d = New-Object System.Windows.Forms.OpenFileDialog; \
-         $d.Title = '{}'; \
-         $d.Filter = 'INI Files (*.ini)|*.ini|All Files (*.*)|*.*'; \
-         if ($d.ShowDialog($f) -eq [System.Windows.Forms.DialogResult]::OK) {{ Write-Output $d.FileName }}; \
-         $f.Dispose()",
-        safe_title
-    );
-
-    if let Ok(output) = std::process::Command::new("powershell.exe")
-        .args([
-            "-NoProfile",
-            "-STA",
-            "-WindowStyle",
-            "Hidden",
-            "-Command",
-            &script,
-        ])
-        .creation_flags(CREATE_NO_WINDOW)
-        .output()
-    {
-        if output.status.success() {
-            let text = String::from_utf8_lossy(&output.stdout).trim().to_string();
-            if !text.is_empty() {
-                let p = PathBuf::from(text);
-                if p.is_file() {
-                    return Some(p);
-                }
-            }
-        }
-    }
-    None
-}
-
-#[cfg(not(windows))]
-pub(crate) fn pick_ini_file_windows_sta(title: &str) -> Option<PathBuf> {
-    rfd::FileDialog::new()
-        .set_title(title)
-        .add_filter("INI", &["ini"])
-        .pick_file()
 }
 
 pub(crate) fn open_file_in_explorer(path: &str) {
@@ -401,24 +304,41 @@ pub(crate) fn take_pending_elevated() -> Option<PendingElevatedTask> {
 pub(crate) fn relaunch_as_admin() -> bool {
     #[cfg(windows)]
     {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        if let Ok(exe) = std::env::current_exe() {
-            let exe_str = exe.to_string_lossy().replace('\'', "''");
-            // Pass --admin-relaunch so the new elevated instance skips the
-            // single-instance guard: the outgoing instance closes its window
-            // right after spawning this, so the mutex may still be held.
-            let script = format!(
-                "Start-Process -FilePath '{}' -Verb RunAs -ArgumentList '--admin-relaunch'",
-                exe_str
-            );
-            return std::process::Command::new("powershell.exe")
-                .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &script])
-                .creation_flags(CREATE_NO_WINDOW)
-                .spawn()
-                .is_ok();
+        use std::os::windows::ffi::OsStrExt;
+        #[link(name = "shell32")]
+        extern "system" {
+            fn ShellExecuteW(
+                hwnd: *mut std::ffi::c_void,
+                lp_operation: *const u16,
+                lp_file: *const u16,
+                lp_parameters: *const u16,
+                lp_directory: *const u16,
+                n_show_cmd: i32,
+            ) -> isize;
         }
-        false
+        const SW_SHOWNORMAL: i32 = 1;
+        let Ok(exe) = std::env::current_exe() else {
+            return false;
+        };
+        let verb: Vec<u16> = "runas\0".encode_utf16().collect();
+        let file: Vec<u16> = exe
+            .as_os_str()
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
+        let args: Vec<u16> = "--admin-relaunch\0".encode_utf16().collect();
+        // ShellExecuteW returns > 32 on success (direct UAC elevation, no PowerShell).
+        let res = unsafe {
+            ShellExecuteW(
+                std::ptr::null_mut(),
+                verb.as_ptr(),
+                file.as_ptr(),
+                args.as_ptr(),
+                std::ptr::null(),
+                SW_SHOWNORMAL,
+            )
+        };
+        res > 32
     }
     #[cfg(not(windows))]
     {
@@ -585,26 +505,6 @@ pub(crate) fn paint_clipped_middle(
         galley,
         color,
     );
-}
-
-pub(crate) fn list_custom_files() -> Vec<(String, PathBuf)> {
-    let mut out = Vec::new();
-    let dir = custom_rules_dir();
-    if let Ok(rd) = std::fs::read_dir(dir) {
-        for item in rd.flatten() {
-            let p = item.path();
-            if p.extension().and_then(|s| s.to_str()) == Some("ini") {
-                let name = p
-                    .file_stem()
-                    .and_then(|s| s.to_str())
-                    .unwrap_or("custom")
-                    .to_string();
-                out.push((name, p));
-            }
-        }
-    }
-    out.sort_by(|a, b| a.0.cmp(&b.0));
-    out
 }
 
 pub(crate) fn install_chinese_fonts(ctx: &egui::Context) {
