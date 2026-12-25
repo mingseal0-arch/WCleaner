@@ -34,19 +34,7 @@ impl WCleanerApp {
         let en = matches!(lang, Lang::EnUs);
         let mut do_clean = false;
 
-        egui::Frame::none()
-            .fill(pal.bg_canvas)
-            .inner_margin(Margin::symmetric(16.0, 4.0))
-            .show(ui, |ui| {
-                egui::Frame::none()
-                    .fill(pal.bg_card)
-                    .stroke(Stroke::new(1.0_f32, pal.border))
-                    .rounding(Rounding::same(10.0))
-                    .inner_margin(Margin::symmetric(12.0, 8.0))
-                    .show(ui, |ui| {
-                        ui.set_min_width(ui.available_width());
-                        ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing.x = 6.0;
+        theme::render_toolbar_card(ui, pal, |ui| {
                             let drives = self.disk_drives.clone();
                             for drv in drives {
                                 let active = self.empty_target == drv;
@@ -95,9 +83,7 @@ impl WCleanerApp {
                                     }
                                 },
                             );
-                        });
-                    });
-            });
+        });
 
         self.render_search_bar(
             ui,
@@ -157,27 +143,28 @@ impl WCleanerApp {
                         );
                         left_ui.spacing_mut().item_spacing.x = 8.0;
                         draw_vector_checkbox(&mut left_ui, pal, checked);
-                        draw_square_tag(&mut left_ui, "DIR", pal.teal);
+                        draw_square_tag(&mut left_ui, if en { "DIR" } else { "目录" }, pal.teal);
                         let text_x = rect.left() + 82.0;
-                        let max_chars = ((rect.width() - 186.0) / 7.2).max(24.0) as usize;
-                        ui.painter().text(
+                        let right_rect = Rect::from_min_max(
+                            Pos2::new(rect.right() - 94.0, rect.top()),
+                            Pos2::new(rect.right() - 12.0, rect.bottom()),
+                        );
+                        let text_max_right = (right_rect.left() - 12.0).max(text_x + 40.0);
+                        paint_clipped_middle(
+                            ui.painter(),
                             Pos2::new(text_x, rect.center().y - 8.0),
-                            egui::Align2::LEFT_CENTER,
-                            truncate_middle(&name, max_chars),
+                            text_max_right,
+                            &name,
                             egui::FontId::proportional(12.8),
                             pal.text_primary,
                         );
-                        ui.painter().text(
+                        paint_clipped_middle(
+                            ui.painter(),
                             Pos2::new(text_x, rect.center().y + 8.0),
-                            egui::Align2::LEFT_CENTER,
-                            truncate_middle(&path_str, max_chars + 18),
+                            text_max_right,
+                            &path_str,
                             egui::FontId::proportional(11.2),
                             pal.text_muted,
-                        );
-
-                        let right_rect = Rect::from_min_max(
-                            Pos2::new(rect.right() - 90.0, rect.top()),
-                            Pos2::new(rect.right() - 12.0, rect.bottom()),
                         );
                         let mut right_ui = ui.new_child(
                             egui::UiBuilder::new()

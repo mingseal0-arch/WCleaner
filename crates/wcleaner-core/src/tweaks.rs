@@ -150,8 +150,22 @@ impl TweakDatabase {
 
     pub fn apply(rule: &TweakRule) -> Result<()> {
         save_rule_snapshot(rule);
+        let mut applied_count = 0usize;
         for op in &rule.ops {
-            execute_action(&op.path, &op.value_name, &op.recommended)?;
+            if let Err(err) = execute_action(&op.path, &op.value_name, &op.recommended) {
+                // Roll back any ops that already ran so no rule is left half-applied.
+                if applied_count > 0 {
+                    if let Some(prev_vals) = peek_rule_snapshot(&rule.id) {
+                        for (prev_op, prev_val) in
+                            rule.ops[..applied_count].iter().zip(prev_vals.into_iter())
+                        {
+                            let _ = restore_single_op(prev_op, prev_val);
+                        }
+                    }
+                }
+                return Err(err);
+            }
+            applied_count += 1;
         }
         #[cfg(windows)]
         if rule.id.eq_ignore_ascii_case("Disable Hibernation") {
@@ -161,33 +175,12 @@ impl TweakDatabase {
     }
 
     pub fn reset(rule: &TweakRule) -> Result<()> {
-        if let Some(snapshot) = take_rule_snapshot(&rule.id) {
+        if let Some(snapshot) = peek_rule_snapshot(&rule.id) {
             for (op, prev) in rule.ops.iter().zip(snapshot) {
-                match prev {
-                    Some(RegValueData::Dword(v)) => {
-                        execute_action(&op.path, &op.value_name, &TweakActionValue::Dword(v))?;
-                    }
-                    Some(RegValueData::Qword(v)) => {
-                        execute_action(&op.path, &op.value_name, &TweakActionValue::Qword(v))?;
-                    }
-                    Some(RegValueData::String(s)) => {
-                        execute_action(&op.path, &op.value_name, &TweakActionValue::String(s))?;
-                    }
-                    Some(RegValueData::ExpandString(s)) => {
-                        execute_action(
-                            &op.path,
-                            &op.value_name,
-                            &TweakActionValue::ExpandString(s),
-                        )?;
-                    }
-                    Some(RegValueData::Binary(b)) => {
-                        execute_action(&op.path, &op.value_name, &TweakActionValue::Binary(b))?;
-                    }
-                    None => {
-                        execute_action(&op.path, &op.value_name, &TweakActionValue::DeleteValue)?;
-                    }
-                }
+                restore_single_op(op, prev)?;
             }
+            // Only remove the snapshot once ALL ops restored successfully.
+            remove_rule_snapshot(&rule.id);
         } else {
             // Fallback to embedded defaults when no snapshot was recorded.
             let defaults: Vec<&TweakActionValue> = rule
@@ -398,11 +391,37 @@ fn save_rule_snapshot(rule: &TweakRule) {
     save_snapshots(&map);
 }
 
-fn take_rule_snapshot(rule_id: &str) -> Option<Vec<Option<RegValueData>>> {
+fn restore_single_op(op: &TweakRegOp, prev: Option<RegValueData>) -> Result<()> {
+    match prev {
+        Some(RegValueData::Dword(v)) => {
+            execute_action(&op.path, &op.value_name, &TweakActionValue::Dword(v))
+        }
+        Some(RegValueData::Qword(v)) => {
+            execute_action(&op.path, &op.value_name, &TweakActionValue::Qword(v))
+        }
+        Some(RegValueData::String(s)) => {
+            execute_action(&op.path, &op.value_name, &TweakActionValue::String(s))
+        }
+        Some(RegValueData::ExpandString(s)) => {
+            execute_action(&op.path, &op.value_name, &TweakActionValue::ExpandString(s))
+        }
+        Some(RegValueData::Binary(b)) => {
+            execute_action(&op.path, &op.value_name, &TweakActionValue::Binary(b))
+        }
+        None => execute_action(&op.path, &op.value_name, &TweakActionValue::DeleteValue),
+    }
+}
+
+fn peek_rule_snapshot(rule_id: &str) -> Option<Vec<Option<RegValueData>>> {
+    let map = load_snapshots();
+    map.get(rule_id).cloned()
+}
+
+fn remove_rule_snapshot(rule_id: &str) {
     let mut map = load_snapshots();
-    let prev = map.remove(rule_id)?;
-    save_snapshots(&map);
-    Some(prev)
+    if map.remove(rule_id).is_some() {
+        save_snapshots(&map);
+    }
 }
 
 #[cfg(windows)]
@@ -684,19 +703,90 @@ pub fn localize_tweak_category<'a>(cat: &'a str, lang: Lang) -> &'a str {
     }
 }
 
-/// An entry discovered in `HKCU/HKLM\Software\Microsoft\Windows\CurrentVersion\Run`
-/// or safely parked in `HKCU\Software\WCleaner\DisabledRun`.
+/// An entry discovered in `HKCU/HKLM (64/32-bit)\...\Run`, Startup folders,
+/// or safely parked in `HKCU\Software\WCleaner\DisabledRun` / `DisabledStartup`.
 #[derive(Debug, Clone)]
 pub struct StartupEntry {
     pub name: String,
     pub command: String,
-    /// `"HKCU"` or `"HKLM"`
+    /// `"HKCU"`, `"HKLM"`, or `"DIR"`
     pub scope: &'static str,
+    /// True when read from `HKLM\SOFTWARE\WOW6432Node\...\Run`
+    pub is_wow64: bool,
     pub enabled: bool,
+    /// True when disabled via Windows Task Manager (`StartupApproved`)
+    pub disabled_by_taskmgr: bool,
+    /// True when the referenced executable/shortcut exists (or cannot be verified as missing)
+    pub target_exists: bool,
 }
 
 const DISABLED_RUN_KEY: &str = r"Software\WCleaner\DisabledRun";
 const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
+const RUN_KEY_WOW64: &str = r"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Run";
+const APPROVED_RUN_KEY: &str =
+    r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run";
+const APPROVED_RUN32_KEY: &str =
+    r"SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run32";
+const APPROVED_FOLDER_KEY: &str =
+    r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\StartupFolder";
+
+#[cfg(windows)]
+fn is_startup_approved_disabled(root: winreg::HKEY, approved_sub: &str, name: &str) -> bool {
+    use winreg::enums::*;
+    let Ok(key) = winreg::RegKey::predef(root).open_subkey_with_flags(approved_sub, KEY_READ)
+    else {
+        return false;
+    };
+    let Ok(val) = key.get_raw_value(name) else {
+        return false;
+    };
+    // Windows stores a 12-byte struct where byte[0] even = enabled (0x02/0x06), odd = disabled (0x03/0x01).
+    val.bytes.first().is_some_and(|b| (b & 1) == 1)
+}
+
+#[cfg(windows)]
+fn set_startup_approved(
+    root: winreg::HKEY,
+    approved_sub: &str,
+    name: &str,
+    enable: bool,
+) -> Result<()> {
+    use winreg::enums::*;
+    use winreg::{RegKey, RegValue};
+    let key = RegKey::predef(root).create_subkey(approved_sub)?.0;
+    let mut bytes = [0u8; 12];
+    bytes[0] = if enable { 0x02 } else { 0x03 };
+    key.set_raw_value(
+        name,
+        &RegValue {
+            bytes: bytes.to_vec(),
+            vtype: REG_BINARY,
+        },
+    )?;
+    Ok(())
+}
+
+fn startup_target_exists(command: &str, is_folder_item: bool) -> bool {
+    if is_folder_item {
+        return std::path::Path::new(command).exists();
+    }
+    let expander = crate::path_expander::PathExpander::new();
+    match crate::reg_cleaner::extract_local_exe_path(command, &expander) {
+        Some(exe) => std::path::Path::new(&exe).exists(),
+        None => true,
+    }
+}
+
+fn is_valid_startup_file(path: &std::path::Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|ext| {
+            matches!(
+                ext.to_ascii_lowercase().as_str(),
+                "lnk" | "url" | "exe" | "bat" | "cmd"
+            )
+        })
+}
 
 pub fn list_startup_entries() -> Vec<StartupEntry> {
     #[cfg(windows)]
@@ -704,54 +794,89 @@ pub fn list_startup_entries() -> Vec<StartupEntry> {
         use winreg::enums::*;
         use winreg::RegKey;
         let mut out = Vec::new();
-        for (scope, root) in [("HKCU", RegKey::predef(HKEY_CURRENT_USER)), ("HKLM", RegKey::predef(HKEY_LOCAL_MACHINE))] {
-            if let Ok(key) = root.open_subkey_with_flags(RUN_KEY, KEY_READ) {
+        let mut seen = std::collections::HashSet::new();
+
+        let reg_sources: &[(&str, winreg::HKEY, &str, u32, bool, &str)] = &[
+            ("HKCU", HKEY_CURRENT_USER, RUN_KEY, KEY_READ, false, APPROVED_RUN_KEY),
+            (
+                "HKLM",
+                HKEY_LOCAL_MACHINE,
+                RUN_KEY,
+                KEY_READ | KEY_WOW64_64KEY,
+                false,
+                APPROVED_RUN_KEY,
+            ),
+            (
+                "HKLM",
+                HKEY_LOCAL_MACHINE,
+                RUN_KEY_WOW64,
+                KEY_READ | KEY_WOW64_64KEY,
+                true,
+                APPROVED_RUN32_KEY,
+            ),
+        ];
+        for &(scope, hkey, run_sub, flags, is_wow64, approved_sub) in reg_sources {
+            if let Ok(key) = RegKey::predef(hkey).open_subkey_with_flags(run_sub, flags) {
                 for (name, _) in key.enum_values().flatten() {
                     if let Ok(cmd) = key.get_value::<String, _>(&name) {
+                        let dedup = format!(
+                            "{}|{}|{}",
+                            scope,
+                            is_wow64,
+                            name.to_ascii_lowercase()
+                        );
+                        if !seen.insert(dedup) {
+                            continue;
+                        }
+                        let tm_disabled = is_startup_approved_disabled(hkey, approved_sub, &name);
+                        let target_exists = startup_target_exists(&cmd, false);
                         out.push(StartupEntry {
                             name,
                             command: cmd,
                             scope,
-                            enabled: true,
+                            is_wow64,
+                            enabled: !tm_disabled,
+                            disabled_by_taskmgr: tm_disabled,
+                            target_exists,
                         });
                     }
                 }
             }
         }
         // Disabled items saved safely under HKCU\Software\WCleaner\DisabledRun
-        if let Ok(key) = RegKey::predef(HKEY_CURRENT_USER).open_subkey_with_flags(DISABLED_RUN_KEY, KEY_READ) {
+        if let Ok(key) =
+            RegKey::predef(HKEY_CURRENT_USER).open_subkey_with_flags(DISABLED_RUN_KEY, KEY_READ)
+        {
             for (name, _) in key.enum_values().flatten() {
                 if let Ok(raw) = key.get_value::<String, _>(&name) {
-                    let (scope, cmd) = if let Some(rest) = raw.strip_prefix("HKLM|") {
-                        ("HKLM", rest.to_string())
+                    let (scope, is_wow64, cmd) = if let Some(rest) = raw.strip_prefix("LM32|") {
+                        ("HKLM", true, rest.to_string())
+                    } else if let Some(rest) = raw.strip_prefix("HKLM|") {
+                        ("HKLM", false, rest.to_string())
                     } else if let Some(rest) = raw.strip_prefix("HKCU|") {
-                        ("HKCU", rest.to_string())
+                        ("HKCU", false, rest.to_string())
                     } else {
-                        ("HKCU", raw)
+                        ("HKCU", false, raw)
                     };
+                    let target_exists = startup_target_exists(&cmd, false);
                     out.push(StartupEntry {
                         name,
                         command: cmd,
                         scope,
+                        is_wow64,
                         enabled: false,
+                        disabled_by_taskmgr: false,
+                        target_exists,
                     });
                 }
             }
         }
         // Windows Startup folders (per-user + all-users)
-        for (scope, dir) in startup_folder_roots() {
+        for (scope, root_hkey, dir) in startup_folder_roots_with_hive() {
             if let Ok(rd) = std::fs::read_dir(&dir) {
                 for entry in rd.flatten() {
                     let p = entry.path();
-                    if !p.is_file() {
-                        continue;
-                    }
-                    let ext = p
-                        .extension()
-                        .and_then(|e| e.to_str())
-                        .unwrap_or("")
-                        .to_ascii_lowercase();
-                    if !matches!(ext.as_str(), "lnk" | "url" | "exe" | "bat" | "cmd") {
+                    if !p.is_file() || !is_valid_startup_file(&p) {
                         continue;
                     }
                     let name = p
@@ -759,21 +884,28 @@ pub fn list_startup_entries() -> Vec<StartupEntry> {
                         .and_then(|n| n.to_str())
                         .unwrap_or("")
                         .to_string();
+                    let tm_disabled =
+                        is_startup_approved_disabled(root_hkey, APPROVED_FOLDER_KEY, &name);
+                    let cmd = p.to_string_lossy().to_string();
                     out.push(StartupEntry {
                         name,
-                        command: p.to_string_lossy().to_string(),
+                        command: cmd,
                         scope,
-                        enabled: true,
+                        is_wow64: false,
+                        enabled: !tm_disabled,
+                        disabled_by_taskmgr: tm_disabled,
+                        target_exists: true,
                     });
                 }
             }
         }
         // Disabled Startup-folder items saved under %LOCALAPPDATA%\WCleaner\DisabledStartup
+        // (strictly filter by executable/shortcut extensions so `origins.json` is never listed!)
         if let Some(dis_dir) = disabled_startup_folder() {
             if let Ok(rd) = std::fs::read_dir(&dis_dir) {
                 for entry in rd.flatten() {
                     let p = entry.path();
-                    if !p.is_file() {
+                    if !p.is_file() || !is_valid_startup_file(&p) {
                         continue;
                     }
                     let name = p
@@ -785,7 +917,10 @@ pub fn list_startup_entries() -> Vec<StartupEntry> {
                         name,
                         command: p.to_string_lossy().to_string(),
                         scope: "DIR",
+                        is_wow64: false,
                         enabled: false,
+                        disabled_by_taskmgr: false,
+                        target_exists: true,
                     });
                 }
             }
@@ -798,23 +933,32 @@ pub fn list_startup_entries() -> Vec<StartupEntry> {
 }
 
 #[cfg(windows)]
-fn startup_folder_roots() -> Vec<(&'static str, std::path::PathBuf)> {
+fn startup_folder_roots_with_hive() -> Vec<(&'static str, winreg::HKEY, std::path::PathBuf)> {
+    use winreg::enums::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE};
     let mut roots = Vec::new();
     if let Some(appdata) = std::env::var_os("APPDATA") {
         let p = std::path::PathBuf::from(appdata)
             .join(r"Microsoft\Windows\Start Menu\Programs\Startup");
         if p.is_dir() {
-            roots.push(("DIR", p));
+            roots.push(("DIR", HKEY_CURRENT_USER, p));
         }
     }
     if let Some(pd) = std::env::var_os("ProgramData") {
         let p = std::path::PathBuf::from(pd)
             .join(r"Microsoft\Windows\Start Menu\Programs\Startup");
         if p.is_dir() {
-            roots.push(("DIR", p));
+            roots.push(("DIR", HKEY_LOCAL_MACHINE, p));
         }
     }
     roots
+}
+
+#[cfg(windows)]
+fn startup_folder_roots() -> Vec<(&'static str, std::path::PathBuf)> {
+    startup_folder_roots_with_hive()
+        .into_iter()
+        .map(|(s, _, p)| (s, p))
+        .collect()
 }
 
 #[cfg(windows)]
@@ -822,46 +966,128 @@ fn disabled_startup_folder() -> Option<std::path::PathBuf> {
     dirs::data_local_dir().map(|d| d.join("WCleaner").join("DisabledStartup"))
 }
 
-/// Safely enables or disables a startup entry without losing its original command.
+#[cfg(windows)]
+fn disabled_startup_origins_path() -> Option<std::path::PathBuf> {
+    disabled_startup_folder().map(|d| d.join("origins.json"))
+}
+
+#[cfg(windows)]
+fn load_startup_origins() -> HashMap<String, String> {
+    let Some(p) = disabled_startup_origins_path() else {
+        return HashMap::new();
+    };
+    let Ok(raw) = std::fs::read_to_string(p) else {
+        return HashMap::new();
+    };
+    serde_json::from_str(&raw).unwrap_or_default()
+}
+
+#[cfg(windows)]
+fn save_startup_origins(map: &HashMap<String, String>) {
+    let Some(p) = disabled_startup_origins_path() else {
+        return;
+    };
+    if let Some(parent) = p.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    if let Ok(json) = serde_json::to_string_pretty(map) {
+        let _ = std::fs::write(p, json);
+    }
+}
+
+/// Safely enables or disables a startup entry without losing its original command or location.
+/// Respects Windows Task Manager `StartupApproved` state and 32/64-bit `Run` keys.
 pub fn set_startup_enabled(entry: &StartupEntry, enable: bool) -> Result<()> {
     #[cfg(windows)]
     {
-        if entry.scope == "DIR" {
-            let src = std::path::PathBuf::from(&entry.command);
-            let dst_dir = if enable {
-                startup_folder_roots()
-                    .into_iter()
-                    .next()
-                    .map(|(_, p)| p)
-                    .ok_or_else(|| anyhow!("找不到用户 Startup 目录"))?
-            } else {
-                disabled_startup_folder().ok_or_else(|| anyhow!("无法定位禁用缓存目录"))?
-            };
-            std::fs::create_dir_all(&dst_dir)?;
-            let dst = dst_dir.join(&entry.name);
-            std::fs::rename(&src, &dst)?;
-            return Ok(());
-        }
         use winreg::enums::*;
         use winreg::RegKey;
-        let hive = if entry.scope == "HKLM" {
-            RegKey::predef(HKEY_LOCAL_MACHINE)
+
+        if entry.scope == "DIR" {
+            if entry.disabled_by_taskmgr && enable {
+                let is_common = std::env::var_os("ProgramData").is_some_and(|pd| {
+                    entry
+                        .command
+                        .to_ascii_lowercase()
+                        .starts_with(&pd.to_string_lossy().to_ascii_lowercase())
+                });
+                let root = if is_common {
+                    HKEY_LOCAL_MACHINE
+                } else {
+                    HKEY_CURRENT_USER
+                };
+                return set_startup_approved(root, APPROVED_FOLDER_KEY, &entry.name, true);
+            }
+            let src = std::path::PathBuf::from(&entry.command);
+            if enable {
+                let mut origins = load_startup_origins();
+                let dst_dir = origins
+                    .get(&entry.name)
+                    .map(std::path::PathBuf::from)
+                    .filter(|p| p.is_dir())
+                    .or_else(|| startup_folder_roots().into_iter().next().map(|(_, p)| p))
+                    .ok_or_else(|| anyhow!("找不到 Startup 目录"))?;
+                let dst = dst_dir.join(&entry.name);
+                std::fs::rename(&src, &dst)?;
+                if origins.remove(&entry.name).is_some() {
+                    save_startup_origins(&origins);
+                }
+            } else {
+                let dis_dir =
+                    disabled_startup_folder().ok_or_else(|| anyhow!("无法定位禁用缓存目录"))?;
+                std::fs::create_dir_all(&dis_dir)?;
+                let origin_dir = src.parent().map(|p| p.to_string_lossy().to_string());
+                let dst = dis_dir.join(&entry.name);
+                std::fs::rename(&src, &dst)?;
+                if let Some(orig) = origin_dir {
+                    let mut origins = load_startup_origins();
+                    origins.insert(entry.name.clone(), orig);
+                    save_startup_origins(&origins);
+                }
+            }
+            return Ok(());
+        }
+
+        let (hkey, run_sub, approved_sub, tag) = if entry.scope == "HKLM" {
+            if entry.is_wow64 {
+                (HKEY_LOCAL_MACHINE, RUN_KEY_WOW64, APPROVED_RUN32_KEY, "LM32")
+            } else {
+                (HKEY_LOCAL_MACHINE, RUN_KEY, APPROVED_RUN_KEY, "HKLM")
+            }
         } else {
-            RegKey::predef(HKEY_CURRENT_USER)
+            (HKEY_CURRENT_USER, RUN_KEY, APPROVED_RUN_KEY, "HKCU")
         };
+
+        // If the entry was disabled via Windows Task Manager, re-enable it right in StartupApproved.
+        if entry.disabled_by_taskmgr && enable {
+            return set_startup_approved(hkey, approved_sub, &entry.name, true);
+        }
+
+        let hive = RegKey::predef(hkey);
         let cu = RegKey::predef(HKEY_CURRENT_USER);
         if enable {
-            let run = hive.create_subkey(RUN_KEY)?.0;
+            // Restore into the exact original Run key FIRST; only delete the disabled backup after success.
+            let run = hive.create_subkey(run_sub)?.0;
             run.set_value(&entry.name, &entry.command)?;
             if let Ok(dis) = cu.open_subkey_with_flags(DISABLED_RUN_KEY, KEY_SET_VALUE) {
                 let _ = dis.delete_value(&entry.name);
             }
+            let _ = set_startup_approved(hkey, approved_sub, &entry.name, true);
         } else {
+            // Delete from the real Run key FIRST so unelevated HKLM calls fail cleanly
+            // instead of leaving a ghost duplicate in DisabledRun.
+            let flags = if entry.scope == "HKLM" {
+                KEY_SET_VALUE | KEY_WOW64_64KEY
+            } else {
+                KEY_SET_VALUE
+            };
+            let run = hive.open_subkey_with_flags(run_sub, flags)?;
+            run.delete_value(&entry.name)?;
             let dis = cu.create_subkey(DISABLED_RUN_KEY)?.0;
-            let encoded = format!("{}|{}", entry.scope, entry.command);
-            dis.set_value(&entry.name, &encoded)?;
-            if let Ok(run) = hive.open_subkey_with_flags(RUN_KEY, KEY_SET_VALUE) {
-                let _ = run.delete_value(&entry.name);
+            let encoded = format!("{}|{}", tag, entry.command);
+            if let Err(err) = dis.set_value(&entry.name, &encoded) {
+                let _ = run.set_value(&entry.name, &entry.command);
+                return Err(err.into());
             }
         }
         Ok(())
@@ -882,6 +1108,8 @@ pub struct ContextMenuEntry {
     pub location: &'static str,
     pub command: String,
     pub enabled: bool,
+    /// True when the command target exists (or cannot be checked as a local executable).
+    pub target_exists: bool,
 }
 
 pub fn list_context_menu_entries() -> Vec<ContextMenuEntry> {
@@ -889,21 +1117,74 @@ pub fn list_context_menu_entries() -> Vec<ContextMenuEntry> {
     {
         use winreg::enums::*;
         use winreg::RegKey;
+        let expander = crate::path_expander::PathExpander::new();
         let roots = [
-            ("HKCU", HKEY_CURRENT_USER, r"Software\Classes\*\shell", "文件右键"),
-            ("HKCU", HKEY_CURRENT_USER, r"Software\Classes\Directory\shell", "文件夹右键"),
-            ("HKCU", HKEY_CURRENT_USER, r"Software\Classes\Directory\Background\shell", "目录空白处"),
-            ("HKLM", HKEY_LOCAL_MACHINE, r"SOFTWARE\Classes\*\shell", "文件右键"),
-            ("HKLM", HKEY_LOCAL_MACHINE, r"SOFTWARE\Classes\Directory\shell", "文件夹右键"),
-            ("HKLM", HKEY_LOCAL_MACHINE, r"SOFTWARE\Classes\Directory\Background\shell", "目录空白处"),
-            ("HKLM", HKEY_LOCAL_MACHINE, r"SOFTWARE\Classes\Drive\shell", "磁盘驱动器"),
-            ("HKLM", HKEY_LOCAL_MACHINE, r"SOFTWARE\Classes\DesktopBackground\shell", "桌面空白处"),
+            ("HKCU", HKEY_CURRENT_USER, KEY_READ, r"Software\Classes\*\shell", "文件右键"),
+            ("HKCU", HKEY_CURRENT_USER, KEY_READ, r"Software\Classes\Directory\shell", "文件夹右键"),
+            ("HKCU", HKEY_CURRENT_USER, KEY_READ, r"Software\Classes\Folder\shell", "文件夹右键"),
+            (
+                "HKCU",
+                HKEY_CURRENT_USER,
+                KEY_READ,
+                r"Software\Classes\Directory\Background\shell",
+                "目录空白处",
+            ),
+            ("HKCU", HKEY_CURRENT_USER, KEY_READ, r"Software\Classes\Drive\shell", "磁盘驱动器"),
+            (
+                "HKCU",
+                HKEY_CURRENT_USER,
+                KEY_READ,
+                r"Software\Classes\DesktopBackground\shell",
+                "桌面空白处",
+            ),
+            (
+                "HKLM",
+                HKEY_LOCAL_MACHINE,
+                KEY_READ | KEY_WOW64_64KEY,
+                r"SOFTWARE\Classes\*\shell",
+                "文件右键",
+            ),
+            (
+                "HKLM",
+                HKEY_LOCAL_MACHINE,
+                KEY_READ | KEY_WOW64_64KEY,
+                r"SOFTWARE\Classes\Directory\shell",
+                "文件夹右键",
+            ),
+            (
+                "HKLM",
+                HKEY_LOCAL_MACHINE,
+                KEY_READ | KEY_WOW64_64KEY,
+                r"SOFTWARE\Classes\Folder\shell",
+                "文件夹右键",
+            ),
+            (
+                "HKLM",
+                HKEY_LOCAL_MACHINE,
+                KEY_READ | KEY_WOW64_64KEY,
+                r"SOFTWARE\Classes\Directory\Background\shell",
+                "目录空白处",
+            ),
+            (
+                "HKLM",
+                HKEY_LOCAL_MACHINE,
+                KEY_READ | KEY_WOW64_64KEY,
+                r"SOFTWARE\Classes\Drive\shell",
+                "磁盘驱动器",
+            ),
+            (
+                "HKLM",
+                HKEY_LOCAL_MACHINE,
+                KEY_READ | KEY_WOW64_64KEY,
+                r"SOFTWARE\Classes\DesktopBackground\shell",
+                "桌面空白处",
+            ),
         ];
         let mut out = Vec::new();
         let mut seen = std::collections::HashSet::new();
-        for (hive_name, hkey, root_path, location) in roots {
+        for (hive_name, hkey, flags, root_path, location) in roots {
             let root = RegKey::predef(hkey);
-            let Ok(root_key) = root.open_subkey_with_flags(root_path, KEY_READ) else {
+            let Ok(root_key) = root.open_subkey_with_flags(root_path, flags) else {
                 continue;
             };
             for raw_name in root_key.enum_keys().flatten() {
@@ -912,11 +1193,11 @@ pub fn list_context_menu_entries() -> Vec<ContextMenuEntry> {
                 if !seen.insert(dedup) {
                     continue;
                 }
-                let Ok(item_key) = root.open_subkey_with_flags(&sub_key, KEY_READ) else {
+                let Ok(item_key) = root.open_subkey_with_flags(&sub_key, flags) else {
                     continue;
                 };
                 let command = root
-                    .open_subkey_with_flags(format!(r"{sub_key}\command"), KEY_READ)
+                    .open_subkey_with_flags(format!(r"{sub_key}\command"), flags)
                     .ok()
                     .and_then(|k| k.get_value::<String, _>("").ok())
                     .unwrap_or_default();
@@ -930,7 +1211,13 @@ pub fn list_context_menu_entries() -> Vec<ContextMenuEntry> {
                 } else {
                     raw_name.clone()
                 };
-                let enabled = item_key.get_value::<String, _>("LegacyDisable").is_err();
+                // Use raw lookup so non-string LegacyDisable values are also recognized.
+                let enabled = item_key.get_raw_value("LegacyDisable").is_err();
+                let target_exists = match crate::reg_cleaner::extract_local_exe_path(&command, &expander)
+                {
+                    Some(exe) => std::path::Path::new(&exe).exists(),
+                    None => true,
+                };
                 out.push(ContextMenuEntry {
                     hive: hive_name,
                     name,
@@ -938,6 +1225,7 @@ pub fn list_context_menu_entries() -> Vec<ContextMenuEntry> {
                     location,
                     command,
                     enabled,
+                    target_exists,
                 });
             }
         }
@@ -948,20 +1236,361 @@ pub fn list_context_menu_entries() -> Vec<ContextMenuEntry> {
     Vec::new()
 }
 
+/// Status of one network diagnostic check.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NetworkCheckStatus {
+    Ok,
+    Warning,
+    Failed,
+}
+
+/// One diagnostic row shown in the Network Diagnostics & Repair dialog.
+#[derive(Debug, Clone)]
+pub struct NetworkCheckItem {
+    pub id: &'static str,
+    pub title: &'static str,
+    pub status: NetworkCheckStatus,
+    pub detail: String,
+    pub suggestion: String,
+}
+
+/// Optional repair actions chosen by the user.
+#[derive(Debug, Clone, Default)]
+pub struct NetworkRepairOptions {
+    pub flush_dns: bool,
+    pub disable_proxy: bool,
+    pub refresh_arp_and_dns: bool,
+    pub reset_winsock: bool,
+}
+
+/// Outcome of a network repair run.
+#[derive(Debug, Clone, Default)]
+pub struct NetworkRepairSummary {
+    pub succeeded: Vec<String>,
+    pub failed: Vec<String>,
+    pub needs_reboot: bool,
+}
+
+/// Runs fast, read-only Windows network health checks.
+pub fn diagnose_network() -> Vec<NetworkCheckItem> {
+    #[cfg(windows)]
+    {
+        use std::net::{TcpStream, ToSocketAddrs};
+        use std::os::windows::process::CommandExt;
+        use std::time::{Duration, Instant};
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+        let mut out = Vec::new();
+
+        // 1. Local IPv4 adapter address check via `ipconfig`
+        let ip_out = std::process::Command::new("ipconfig")
+            .creation_flags(CREATE_NO_WINDOW)
+            .output();
+        let (has_ipv4, ipv4_sample) = match ip_out {
+            Ok(o) => {
+                let text = String::from_utf8_lossy(&o.stdout);
+                let mut found: Option<String> = None;
+                for line in text.lines() {
+                    let lower = line.to_ascii_lowercase();
+                    if lower.contains("ipv4") || line.contains("IPv4") {
+                        if let Some((_, rhs)) = line.split_once(':').or_else(|| line.split_once('：'))
+                        {
+                            let ip = rhs.trim().trim_end_matches("(首选)").trim();
+                            if !ip.starts_with("127.") && !ip.starts_with("169.254.") && !ip.is_empty()
+                            {
+                                found = Some(ip.to_string());
+                                break;
+                            }
+                        }
+                    }
+                }
+                (found.is_some(), found.unwrap_or_default())
+            }
+            Err(_) => (false, String::new()),
+        };
+        out.push(NetworkCheckItem {
+            id: "adapter",
+            title: "本地网卡与 IP",
+            status: if has_ipv4 {
+                NetworkCheckStatus::Ok
+            } else {
+                NetworkCheckStatus::Failed
+            },
+            detail: if has_ipv4 {
+                format!("已获取有效局域网 IP：{ipv4_sample}")
+            } else {
+                "未检测到有效的 IPv4 地址（可能未连网或 DHCP 异常）".into()
+            },
+            suggestion: if has_ipv4 {
+                String::new()
+            } else {
+                "请检查网线 / Wi-Fi 连接，或重启路由器后重试".into()
+            },
+        });
+
+        // 2. System HTTP proxy status check
+        let proxy_key = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Internet Settings";
+        let proxy_enabled = matches!(
+            registry::read_value(proxy_key, "ProxyEnable"),
+            Some(RegValueData::Dword(1))
+        );
+        let proxy_server = match registry::read_value(proxy_key, "ProxyServer") {
+            Some(RegValueData::String(s)) => s.trim().to_string(),
+            _ => String::new(),
+        };
+        if proxy_enabled && !proxy_server.is_empty() {
+            let probe_addr = proxy_server
+                .split(';')
+                .next()
+                .unwrap_or(&proxy_server)
+                .split('=')
+                .next_back()
+                .unwrap_or(&proxy_server)
+                .trim()
+                .trim_start_matches("http://")
+                .trim_start_matches("https://");
+            let reachable = probe_addr
+                .to_socket_addrs()
+                .ok()
+                .and_then(|mut it| it.next())
+                .is_some_and(|addr| {
+                    TcpStream::connect_timeout(&addr, Duration::from_millis(800)).is_ok()
+                });
+            out.push(NetworkCheckItem {
+                id: "proxy",
+                title: "系统代理配置",
+                status: if reachable {
+                    NetworkCheckStatus::Ok
+                } else {
+                    NetworkCheckStatus::Warning
+                },
+                detail: if reachable {
+                    format!("已启用代理且端口正常监听：{proxy_server}")
+                } else {
+                    format!("系统代理已开启但无法连接：{proxy_server}")
+                },
+                suggestion: if reachable {
+                    String::new()
+                } else {
+                    "代理工具关闭后若未恢复直连会导致无法上网，可勾选关闭异常代理".into()
+                },
+            });
+        } else {
+            out.push(NetworkCheckItem {
+                id: "proxy",
+                title: "系统代理配置",
+                status: NetworkCheckStatus::Ok,
+                detail: "未启用系统代理（当前为直连模式）".into(),
+                suggestion: String::new(),
+            });
+        }
+
+        // 3. DNS resolution check
+        let t0 = Instant::now();
+        let dns_ok = ("www.msftconnecttest.com", 80u16)
+            .to_socket_addrs()
+            .ok()
+            .and_then(|mut it| it.next())
+            .is_some()
+            || ("www.baidu.com", 80u16)
+                .to_socket_addrs()
+                .ok()
+                .and_then(|mut it| it.next())
+                .is_some();
+        let dns_ms = t0.elapsed().as_millis();
+        out.push(NetworkCheckItem {
+            id: "dns",
+            title: "DNS 域名解析",
+            status: if dns_ok {
+                NetworkCheckStatus::Ok
+            } else {
+                NetworkCheckStatus::Failed
+            },
+            detail: if dns_ok {
+                format!("域名解析正常（耗时 {dns_ms} ms）")
+            } else {
+                "DNS 解析失败，可能导致网页无法打开".into()
+            },
+            suggestion: if dns_ok {
+                String::new()
+            } else {
+                "建议勾选「刷新 DNS 缓存」与「重新注册 DNS / 清理 ARP」".into()
+            },
+        });
+
+        // 4. External TCP connectivity check
+        let t1 = Instant::now();
+        let net_ok = ["223.5.5.5:53", "114.114.114.114:53", "1.1.1.1:53"]
+            .iter()
+            .any(|addr_s| {
+                addr_s
+                    .parse()
+                    .ok()
+                    .is_some_and(|addr| {
+                        TcpStream::connect_timeout(&addr, Duration::from_millis(1200)).is_ok()
+                    })
+            });
+        let net_ms = t1.elapsed().as_millis();
+        out.push(NetworkCheckItem {
+            id: "internet",
+            title: "外网连通性",
+            status: if net_ok {
+                NetworkCheckStatus::Ok
+            } else {
+                NetworkCheckStatus::Failed
+            },
+            detail: if net_ok {
+                format!("公网连接正常（延迟约 {net_ms} ms）")
+            } else {
+                "无法连接到公网节点（可能断网、防火墙拦截或网关异常）".into()
+            },
+            suggestion: if net_ok {
+                String::new()
+            } else {
+                "可尝试刷新 DNS / 清理 ARP，必要时勾选重置 Winsock 后重启电脑".into()
+            },
+        });
+
+        // 5. Hosts file readability & custom entry count
+        let sys_root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
+        let hosts_path = std::path::PathBuf::from(sys_root)
+            .join("System32")
+            .join("drivers")
+            .join("etc")
+            .join("hosts");
+        match std::fs::read_to_string(&hosts_path) {
+            Ok(content) => {
+                let custom_lines = content
+                    .lines()
+                    .map(str::trim)
+                    .filter(|l| !l.is_empty() && !l.starts_with('#'))
+                    .count();
+                out.push(NetworkCheckItem {
+                    id: "hosts",
+                    title: "Hosts 文件",
+                    status: if custom_lines > 20 {
+                        NetworkCheckStatus::Warning
+                    } else {
+                        NetworkCheckStatus::Ok
+                    },
+                    detail: format!("可读，包含 {custom_lines} 条自定义映射记录"),
+                    suggestion: if custom_lines > 20 {
+                        "自定义条目较多，如遇特定网站打不开建议核查 hosts 文件".into()
+                    } else {
+                        String::new()
+                    },
+                });
+            }
+            Err(_) => {
+                out.push(NetworkCheckItem {
+                    id: "hosts",
+                    title: "Hosts 文件",
+                    status: NetworkCheckStatus::Warning,
+                    detail: "无法读取 hosts 文件".into(),
+                    suggestion: "请检查文件权限或安全软件拦截".into(),
+                });
+            }
+        }
+
+        out
+    }
+    #[cfg(not(windows))]
+    Vec::new()
+}
+
+/// Applies the user-selected safe Windows network repair steps.
+pub fn repair_network(opts: &NetworkRepairOptions) -> NetworkRepairSummary {
+    let mut summary = NetworkRepairSummary::default();
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+        if opts.flush_dns {
+            match TweakDatabase::flush_dns_cache() {
+                Ok(msg) => summary.succeeded.push(msg),
+                Err(e) => summary.failed.push(format!("刷新 DNS 失败：{e}")),
+            }
+        }
+
+        if opts.disable_proxy {
+            let proxy_key = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Internet Settings";
+            match registry::write_value(proxy_key, "ProxyEnable", &RegValueData::Dword(0)) {
+                Ok(()) => summary.succeeded.push("已关闭异常系统代理".into()),
+                Err(e) => summary.failed.push(format!("关闭系统代理失败：{e}")),
+            }
+        }
+
+        if opts.refresh_arp_and_dns {
+            let r_dns = std::process::Command::new("ipconfig")
+                .args(["/registerdns"])
+                .creation_flags(CREATE_NO_WINDOW)
+                .status();
+            let r_arp = std::process::Command::new("netsh")
+                .args(["interface", "ip", "delete", "arpcache"])
+                .creation_flags(CREATE_NO_WINDOW)
+                .status();
+            if r_dns.is_ok_and(|s| s.success()) {
+                summary.succeeded.push("已重新注册 DNS".into());
+            } else {
+                summary
+                    .failed
+                    .push("重新注册 DNS 失败（需管理员权限）".into());
+            }
+            if r_arp.is_ok_and(|s| s.success()) {
+                summary.succeeded.push("已清理 ARP 缓存".into());
+            } else {
+                summary
+                    .failed
+                    .push("清理 ARP 缓存失败（需管理员权限）".into());
+            }
+        }
+
+        if opts.reset_winsock {
+            match std::process::Command::new("netsh")
+                .args(["winsock", "reset"])
+                .creation_flags(CREATE_NO_WINDOW)
+                .status()
+            {
+                Ok(s) if s.success() => {
+                    summary
+                        .succeeded
+                        .push("已重置 Winsock 网络协议栈（重启电脑后生效）".into());
+                    summary.needs_reboot = true;
+                }
+                _ => {
+                    summary
+                        .failed
+                        .push("重置 Winsock 失败（需管理员权限）".into());
+                }
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = opts;
+    }
+    summary
+}
+
 /// Losslessly enables or disables a context menu entry using Windows' native `LegacyDisable` value.
 pub fn set_context_menu_enabled(entry: &ContextMenuEntry, enable: bool) -> Result<()> {
     #[cfg(windows)]
     {
         use winreg::enums::*;
         use winreg::RegKey;
-        let root = if entry.hive == "HKLM" {
-            RegKey::predef(HKEY_LOCAL_MACHINE)
+        let (root, flags) = if entry.hive == "HKLM" {
+            (RegKey::predef(HKEY_LOCAL_MACHINE), KEY_SET_VALUE | KEY_WOW64_64KEY)
         } else {
-            RegKey::predef(HKEY_CURRENT_USER)
+            (RegKey::predef(HKEY_CURRENT_USER), KEY_SET_VALUE)
         };
-        let key = root.open_subkey_with_flags(&entry.sub_key, KEY_SET_VALUE)?;
+        let key = root.open_subkey_with_flags(&entry.sub_key, flags)?;
         if enable {
-            let _ = key.delete_value("LegacyDisable");
+            match key.delete_value("LegacyDisable") {
+                Ok(()) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(e.into()),
+            }
         } else {
             key.set_value("LegacyDisable", &"")?;
         }

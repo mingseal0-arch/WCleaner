@@ -159,6 +159,15 @@ pub(crate) struct WCleanerApp {
     active_power_high_perf: Option<bool>,
     ssd_trim_enabled: Option<bool>,
     tweak_quick_status_loaded: bool,
+    // Network Diagnostics & Repair modal state
+    net_modal_open: bool,
+    net_busy: bool,
+    net_checks: Vec<wcleaner_core::tweaks::NetworkCheckItem>,
+    net_rx: Option<Receiver<NetWorkerEvent>>,
+    net_disable_proxy: bool,
+    net_refresh_arp: bool,
+    net_reset_winsock: bool,
+    net_repair_msg: Option<(String, ToastKind)>,
     // Overview dashboard checkup summary: (cache_count, cache_bytes, reg_count, orphan_count)
     overview_stats: Option<(usize, u64, usize, usize)>,
     // Large files finder
@@ -194,6 +203,7 @@ pub(crate) struct WCleanerApp {
     progress_complete_tab: Option<ActiveTab>,
     progress_complete_hint: Option<String>,
     hero_status: Option<(ActiveTab, String, ToastKind)>,
+    pending_elevated_task: Option<PendingElevatedTask>,
     toast: Option<(String, ToastKind)>,
     cancel_flag: Arc<AtomicBool>,
     rx: Option<Receiver<WorkerEvent>>,
@@ -293,6 +303,14 @@ impl WCleanerApp {
             active_power_high_perf: None,
             ssd_trim_enabled: None,
             tweak_quick_status_loaded: false,
+            net_modal_open: false,
+            net_busy: false,
+            net_checks: Vec::new(),
+            net_rx: None,
+            net_disable_proxy: false,
+            net_refresh_arp: false,
+            net_reset_winsock: false,
+            net_repair_msg: None,
             overview_stats: None,
             large_all_drives: false,
             large_target: PathBuf::from(r"C:\"),
@@ -315,6 +333,7 @@ impl WCleanerApp {
             progress_complete_tab: None,
             progress_complete_hint: None,
             hero_status: None,
+            pending_elevated_task: None,
             toast: None,
             cancel_flag: Arc::new(AtomicBool::new(false)),
             rx: None,
@@ -322,7 +341,79 @@ impl WCleanerApp {
             uninstall_watch_rx: None,
         };
 
-        app.start_load_entries();
+        if let Some(pending) = take_pending_elevated() {
+            let elevated = is_running_as_admin();
+            match pending {
+                PendingElevatedTask::Residuals(items) if !items.is_empty() => {
+                    app.tab = ActiveTab::Uninstall;
+                    app.last_main_tab = ActiveTab::Uninstall;
+                    let cnt = items.len();
+                    if elevated {
+                        app.hero_status = Some((
+                            ActiveTab::Uninstall,
+                            format!("已提权，继续清理 {} 项残留…", cnt),
+                            ToastKind::Info,
+                        ));
+                        app.start_clean_residuals_items(items);
+                    } else {
+                        let selected = (0..items.len()).collect();
+                        app.residual_scan = Some(ResidualScan { items, selected });
+                        app.toast = Some((
+                            "当前仍非管理员权限，请手动确认后重试".into(),
+                            ToastKind::Warning,
+                        ));
+                    }
+                }
+                PendingElevatedTask::Orphans(items) if !items.is_empty() => {
+                    app.tab = ActiveTab::Uninstall;
+                    app.last_main_tab = ActiveTab::Uninstall;
+                    let cnt = items.len();
+                    if elevated {
+                        app.hero_status = Some((
+                            ActiveTab::Uninstall,
+                            format!("已提权，继续清理 {} 项孤立残留…", cnt),
+                            ToastKind::Info,
+                        ));
+                        app.start_clean_orphans_items(items);
+                    } else {
+                        let selected = (0..items.len()).collect();
+                        app.orphan_scan = Some(OrphanScanState { items, selected });
+                    }
+                }
+                PendingElevatedTask::Registry(items) if !items.is_empty() => {
+                    app.tab = ActiveTab::Registry;
+                    app.last_main_tab = ActiveTab::Registry;
+                    let cnt = items.len();
+                    if elevated {
+                        app.hero_status = Some((
+                            ActiveTab::Registry,
+                            format!("已提权，继续清理 {} 项注册表…", cnt),
+                            ToastKind::Info,
+                        ));
+                        app.start_clean_registry_items(items);
+                    } else {
+                        app.reg_selected = items.iter().map(|i| i.id.clone()).collect();
+                        app.reg_issues = items;
+                        app.reg_scanned_once = true;
+                    }
+                }
+                PendingElevatedTask::RescanCleaner => {
+                    app.tab = ActiveTab::Cleaner;
+                    app.last_main_tab = ActiveTab::Cleaner;
+                    if elevated {
+                        app.hero_status = Some((
+                            ActiveTab::Cleaner,
+                            "已以管理员权限重启".into(),
+                            ToastKind::Info,
+                        ));
+                        app.start_direct_scan();
+                    }
+                }
+                _ => {}
+            }
+        } else {
+            app.start_load_entries();
+        }
         app
     }
 }

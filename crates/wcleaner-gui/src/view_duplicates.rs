@@ -254,11 +254,12 @@ impl WCleanerApp {
 
                     for g in visible {
                         let expanded = self.expanded_dup_group.as_deref() == Some(g.id.as_str());
+                        let en_tag = matches!(lang, Lang::EnUs);
                         let (code, col) = match g.reason {
-                            DuplicateReason::SameContent => ("SHA", pal.red),
-                            DuplicateReason::SameSize => ("SIZE", pal.orange),
-                            DuplicateReason::SameName => ("NAM", pal.accent),
-                            DuplicateReason::NumberedCopy => ("NUM", pal.purple),
+                            DuplicateReason::SameContent => (if en_tag { "SHA" } else { "内容" }, pal.red),
+                            DuplicateReason::SameSize => (if en_tag { "SIZE" } else { "大小" }, pal.orange),
+                            DuplicateReason::SameName => (if en_tag { "NAM" } else { "同名" }, pal.accent),
+                            DuplicateReason::NumberedCopy => (if en_tag { "NUM" } else { "副本" }, pal.purple),
                         };
                         let resp = render_flat_row(
                             ui,

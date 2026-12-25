@@ -22,12 +22,23 @@ pub enum AppScope {
 }
 
 impl AppScope {
-    /// Short neutral badge shown in the UI (`x64` / `x86` need no translation).
+    /// Short neutral badge shown in the UI (`x64` / `x86` / `CU`).
     pub fn badge(self) -> &'static str {
         match self {
             Self::Machine64 => "x64",
             Self::Machine32 => "x86",
             Self::User => "CU",
+        }
+    }
+
+    pub fn badge_for(self, lang: crate::i18n::Lang) -> &'static str {
+        match lang {
+            crate::i18n::Lang::EnUs => self.badge(),
+            crate::i18n::Lang::ZhCn => match self {
+                Self::Machine64 => "64位",
+                Self::Machine32 => "32位",
+                Self::User => "用户",
+            },
         }
     }
 }
@@ -548,7 +559,7 @@ const CANDIDATE_SCAN_DEPTH: usize = 2;
 
 /// One directory, stray file, registry key, or registry value left behind
 /// after uninstalling, with the action that will remove it.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ResidualKind {
     /// A leftover directory (install location or a per-app cache folder).
     Directory(PathBuf),
@@ -564,7 +575,7 @@ pub enum ResidualKind {
 }
 
 /// A scanned leftover plus the outcome of cleaning it.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ResidualCleanupItem {
     pub kind: ResidualKind,
     /// Short human-readable reason, e.g. `"install directory"` or `"缓存"`.
@@ -1394,7 +1405,7 @@ fn collect_matching_dirs(
 // --- Orphaned leftover detection (system-wide) --------------------------------
 
 /// Which kind of orphan a detected leftover is.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum OrphanKind {
     /// A registry uninstall entry whose program files no longer exist.
     StaleEntry,
@@ -1403,7 +1414,7 @@ pub enum OrphanKind {
 }
 
 /// One orphan leftover found by the system-wide scan.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct OrphanItem {
     pub kind: OrphanKind,
     /// Display name: the app name (stale entry) or the folder name.
@@ -1470,6 +1481,8 @@ pub struct OrphanCleanSummary {
     pub reg_failed: usize,
     /// True when at least one failure was caused by missing admin rights.
     pub needs_elevation: bool,
+    /// Items that failed to delete (e.g. so an elevated relaunch can retry them).
+    pub failed_items: Vec<OrphanItem>,
     /// Restorable `.reg` backup written before registry keys were removed.
     pub backup_path: Option<PathBuf>,
 }
@@ -1836,38 +1849,66 @@ mod orphan {
         folder_matches_known(dir, &known)
     }
 
-    /// True when the folder looks like a program location: it contains (or
-    /// has a subfolder containing) at least one executable. Bounded depth.
+    /// True when the folder looks like a program location OR a leftover shell
+    /// left behind after an uninstaller deleted `.exe` files:
+    /// - contains an `.exe` / `.dll` / `.sys` / `.pak` / `.asar` / `.log` / `.ini` / `.cfg` / `.dat` / `.db`, OR
+    /// - is completely empty (empty folder shell inside Program Files / Programs).
+    /// Bounded depth; never follows junctions/symlinks.
     pub fn folder_looks_like_program(dir: &Path) -> bool {
-        has_exe_within(dir, 2)
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return false;
+        };
+        let mut count = 0usize;
+        for entry in entries.flatten() {
+            count += 1;
+            let path = entry.path();
+            let Ok(meta) = std::fs::symlink_metadata(&path) else {
+                continue;
+            };
+            if meta.file_type().is_symlink() {
+                continue;
+            }
+            if meta.is_file() {
+                if is_program_or_leftover_ext(&path) {
+                    return true;
+                }
+            } else if meta.is_dir() && has_leftover_within(&path, 2) {
+                return true;
+            }
+        }
+        // Completely empty folder under Program Files / LocalAppData\Programs.
+        count == 0
     }
 
-    fn has_exe_within(dir: &Path, depth: usize) -> bool {
+    fn is_program_or_leftover_ext(path: &Path) -> bool {
+        path.extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|ext| {
+                matches!(
+                    ext.to_ascii_lowercase().as_str(),
+                    "exe" | "dll" | "sys" | "pak" | "asar" | "log" | "ini" | "cfg" | "dat" | "db"
+                )
+            })
+    }
+
+    fn has_leftover_within(dir: &Path, depth: usize) -> bool {
         let Ok(entries) = std::fs::read_dir(dir) else {
             return false;
         };
         for entry in entries.flatten() {
             let path = entry.path();
-            let Ok(ft) = entry.metadata() else { continue };
-            if ft.is_file() {
-                if path
-                    .extension()
-                    .map(|e| e.eq_ignore_ascii_case("exe"))
-                    .unwrap_or(false)
-                {
+            let Ok(meta) = std::fs::symlink_metadata(&path) else {
+                continue;
+            };
+            if meta.file_type().is_symlink() {
+                continue;
+            }
+            if meta.is_file() {
+                if is_program_or_leftover_ext(&path) {
                     return true;
                 }
-            } else if ft.is_dir() && depth > 0 {
-                // Never follow reparse points (junctions/symlinks).
-                let Ok(meta) = std::fs::symlink_metadata(&path) else {
-                    continue;
-                };
-                if meta.file_type().is_symlink() {
-                    continue;
-                }
-                if has_exe_within(&path, depth - 1) {
-                    return true;
-                }
+            } else if meta.is_dir() && depth > 0 && has_leftover_within(&path, depth - 1) {
+                return true;
             }
         }
         false
@@ -2094,6 +2135,7 @@ pub fn clean_orphans(items: &[OrphanItem]) -> OrphanCleanSummary {
                 if elev {
                     summary.needs_elevation = true;
                 }
+                summary.failed_items.push(item.clone());
                 if is_dir {
                     summary.dirs_failed += 1;
                 } else {

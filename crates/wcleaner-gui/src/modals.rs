@@ -76,16 +76,23 @@ impl WCleanerApp {
                                     let (badge, badge_col, full_path, reason, open_dir) =
                                         match &item.kind {
                                             ResidualKind::Directory(p) => {
+                                                let en_m = matches!(self.settings.language, Lang::EnUs);
                                                 let (b, c, r) = match item.reason.as_str() {
-                                                    "install" => {
-                                                        ("DIR", pal.accent, s.uninstall_reason_dir)
-                                                    }
+                                                    "install" => (
+                                                        if en_m { "DIR" } else { "目录" },
+                                                        pal.accent,
+                                                        s.uninstall_reason_dir,
+                                                    ),
                                                     "cache" => (
-                                                        "CACHE",
+                                                        if en_m { "CACHE" } else { "缓存" },
                                                         pal.teal,
                                                         s.uninstall_reason_cache,
                                                     ),
-                                                    _ => ("DIR", pal.accent, ""),
+                                                    _ => (
+                                                        if en_m { "DIR" } else { "目录" },
+                                                        pal.accent,
+                                                        "",
+                                                    ),
                                                 };
                                                 (
                                                     b,
@@ -95,19 +102,26 @@ impl WCleanerApp {
                                                     Some(p.clone()),
                                                 )
                                             }
-                                            ResidualKind::File(p) => (
-                                                "FILE",
-                                                pal.purple,
-                                                p.to_string_lossy().to_string(),
-                                                if item.reason == "shortcut" {
-                                                    "快捷方式"
-                                                } else {
-                                                    "残留文件"
-                                                },
-                                                p.parent().map(|d| d.to_path_buf()),
-                                            ),
+                                            ResidualKind::File(p) => {
+                                                let en_m = matches!(self.settings.language, Lang::EnUs);
+                                                (
+                                                    if en_m { "FILE" } else { "文件" },
+                                                    pal.purple,
+                                                    p.to_string_lossy().to_string(),
+                                                    if item.reason == "shortcut" {
+                                                        "快捷方式"
+                                                    } else {
+                                                        "残留文件"
+                                                    },
+                                                    p.parent().map(|d| d.to_path_buf()),
+                                                )
+                                            }
                                             ResidualKind::RegistryKey(k) => (
-                                                "REG",
+                                                if matches!(self.settings.language, Lang::EnUs) {
+                                                    "REG"
+                                                } else {
+                                                    "注册"
+                                                },
                                                 pal.orange,
                                                 k.clone(),
                                                 match item.reason.as_str() {
@@ -120,7 +134,11 @@ impl WCleanerApp {
                                                 key_path,
                                                 value_name,
                                             } => (
-                                                "REG",
+                                                if matches!(self.settings.language, Lang::EnUs) {
+                                                    "REG"
+                                                } else {
+                                                    "注册"
+                                                },
                                                 pal.orange,
                                                 format!("{}\\{}", key_path, value_name),
                                                 "残留启动项",
@@ -338,7 +356,11 @@ impl WCleanerApp {
                                     let (badge, badge_col, title, subtitle, open_dir) = if is_stale
                                     {
                                         (
-                                            "REG",
+                                            if matches!(self.settings.language, Lang::EnUs) {
+                                                "REG"
+                                            } else {
+                                                "注册"
+                                            },
                                             pal.orange,
                                             item.label.clone(),
                                             format!("{} · {}", item.detail, s.orphan_missing_note),
@@ -358,7 +380,11 @@ impl WCleanerApp {
                                             meta_parts.push(item.modified.clone());
                                         }
                                         (
-                                            "DIR",
+                                            if matches!(self.settings.language, Lang::EnUs) {
+                                                "DIR"
+                                            } else {
+                                                "目录"
+                                            },
                                             pal.accent,
                                             name,
                                             meta_parts.join("  ·  "),
@@ -663,14 +689,19 @@ impl WCleanerApp {
                         .wrap(),
                     );
                     ui.add_space(12.0);
-                    ui.horizontal(|ui| {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.spacing_mut().item_spacing.x = 8.0;
                         if primary_cta_button(ui, pal, None, s.modal_elevate_cta, true).clicked() {
                             self.confirm_modal = None;
+                            if let Some(task) = self.pending_elevated_task.take() {
+                                save_pending_elevated(&task);
+                            }
                             if relaunch_as_admin() {
                                 ctx.send_viewport_cmd(ViewportCommand::Close);
                             }
                         }
                         if compact_pill_button(ui, pal, s.btn_later, false).clicked() {
+                            self.pending_elevated_task = None;
                             self.confirm_modal = None;
                         }
                     });
@@ -817,7 +848,15 @@ impl WCleanerApp {
                                                 )),
                                         );
                                         row_ui.spacing_mut().item_spacing.x = 8.0;
-                                        status_badge(&mut row_ui, "APP", pal.accent);
+                                        status_badge(
+                                            &mut row_ui,
+                                            if matches!(self.settings.language, Lang::EnUs) {
+                                                "APP"
+                                            } else {
+                                                "应用"
+                                            },
+                                            pal.accent,
+                                        );
                                         row_ui.vertical(|ui| {
                                             ui.spacing_mut().item_spacing.y = 1.0;
                                             let title_line = if app.version.trim().is_empty() {

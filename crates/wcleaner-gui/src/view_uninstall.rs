@@ -20,81 +20,67 @@ impl WCleanerApp {
             .collect();
         let visible_ids: Vec<String> = visible.iter().map(|a| a.id.clone()).collect();
 
-        // Single sleek Fluent 2 toolbar card
-        egui::Frame::none()
-            .fill(pal.bg_canvas)
-            .inner_margin(Margin::symmetric(16.0, 4.0))
-            .show(ui, |ui| {
-                egui::Frame::none()
-                    .fill(pal.bg_card)
-                    .stroke(Stroke::new(1.0_f32, pal.border))
-                    .rounding(Rounding::same(10.0))
-                    .inner_margin(Margin::symmetric(12.0, 8.0))
-                    .show(ui, |ui| {
-                        ui.set_min_width(ui.available_width());
-                        ui.horizontal(|ui| {
-                            ui.label(
-                                egui::RichText::new(fill(
-                                    s.uninstall_heading,
-                                    &[&apps_only_count.to_string()],
-                                ))
-                                .size(13.2)
-                                .strong()
-                                .color(pal.text_primary),
-                            );
+        // Unified Fluent 2 toolbar card (28px centered row)
+        theme::render_toolbar_card(ui, pal, |ui| {
+            ui.label(
+                egui::RichText::new(fill(
+                    s.uninstall_heading,
+                    &[&apps_only_count.to_string()],
+                ))
+                .size(13.0)
+                .strong()
+                .color(pal.text_primary),
+            );
 
-                            ui.with_layout(
-                                egui::Layout::right_to_left(egui::Align::Center),
-                                |ui| {
-                                    ui.spacing_mut().item_spacing.x = 6.0;
-                                    // Single accurate residual button: scans already-uninstalled leftovers
-                                    let res_lbl = if en {
-                                        "Scan Leftovers"
-                                    } else {
-                                        "扫描已卸载残留"
-                                    };
-                                    if action_pill_button(
-                                        ui,
-                                        pal,
-                                        Some((VecIcon::Search, pal.accent)),
-                                        res_lbl,
-                                        false,
-                                        false,
-                                        !self.busy,
-                                    )
-                                    .clicked()
-                                        && !self.busy
-                                    {
-                                        self.start_orphan_scan();
-                                    }
+            ui.with_layout(
+                egui::Layout::right_to_left(egui::Align::Center),
+                |ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    // Single accurate residual button: scans already-uninstalled leftovers
+                    let res_lbl = if en {
+                        "Scan Leftovers"
+                    } else {
+                        "扫描已卸载残留"
+                    };
+                    if action_pill_button(
+                        ui,
+                        pal,
+                        Some((VecIcon::Search, pal.accent)),
+                        res_lbl,
+                        false,
+                        false,
+                        !self.busy,
+                    )
+                    .clicked()
+                        && !self.busy
+                    {
+                        self.start_orphan_scan();
+                    }
 
-                                    if !visible_ids.is_empty() {
-                                        let all_selected = visible_ids
-                                            .iter()
-                                            .all(|id| self.uninstall_selected.contains(id));
-                                        let sel_label = if all_selected {
-                                            s.select_none
-                                        } else {
-                                            s.select_all
-                                        };
-                                        if compact_pill_button(ui, pal, sel_label, false).clicked()
-                                        {
-                                            if all_selected {
-                                                for id in &visible_ids {
-                                                    self.uninstall_selected.remove(id);
-                                                }
-                                            } else {
-                                                for id in &visible_ids {
-                                                    self.uninstall_selected.insert(id.clone());
-                                                }
-                                            }
-                                        }
-                                    }
-                                },
-                            );
-                        });
-                    });
-            });
+                    if !visible_ids.is_empty() {
+                        let all_selected = visible_ids
+                            .iter()
+                            .all(|id| self.uninstall_selected.contains(id));
+                        let sel_label = if all_selected {
+                            s.select_none
+                        } else {
+                            s.select_all
+                        };
+                        if compact_pill_button(ui, pal, sel_label, false).clicked() {
+                            if all_selected {
+                                for id in &visible_ids {
+                                    self.uninstall_selected.remove(id);
+                                }
+                            } else {
+                                for id in &visible_ids {
+                                    self.uninstall_selected.insert(id.clone());
+                                }
+                            }
+                        }
+                    }
+                },
+            );
+        });
 
         self.render_search_bar(ui, pal, s.uninstall_search_placeholder);
 
@@ -154,7 +140,7 @@ impl WCleanerApp {
                         );
                         badge_ui.spacing_mut().item_spacing.x = 10.0;
                         draw_vector_checkbox(&mut badge_ui, pal, selected);
-                        draw_square_tag(&mut badge_ui, "APP", pal.accent);
+                        draw_square_tag(&mut badge_ui, if en { "APP" } else { "应用" }, pal.accent);
 
                         let title = if app.version.is_empty()
                             || app.name.contains(app.version.as_str())
@@ -171,28 +157,30 @@ impl WCleanerApp {
                             sub_parts.push(s.uninstall_no_command);
                         }
                         let text_x = rect.left() + 92.0;
-                        let max_chars =
-                            ((rect.width() - right_w - 112.0) / 7.2).max(20.0) as usize;
+                        let text_max_right = (right_rect.left() - 12.0).max(text_x + 40.0);
                         if sub_parts.is_empty() {
-                            ui.painter().text(
+                            paint_clipped_middle(
+                                ui.painter(),
                                 Pos2::new(text_x, rect.center().y),
-                                egui::Align2::LEFT_CENTER,
-                                truncate_middle(&title, max_chars),
+                                text_max_right,
+                                &title,
                                 egui::FontId::proportional(13.2),
                                 pal.text_primary,
                             );
                         } else {
-                            ui.painter().text(
+                            paint_clipped_middle(
+                                ui.painter(),
                                 Pos2::new(text_x, rect.center().y - 8.5),
-                                egui::Align2::LEFT_CENTER,
-                                truncate_middle(&title, max_chars),
+                                text_max_right,
+                                &title,
                                 egui::FontId::proportional(13.2),
                                 pal.text_primary,
                             );
-                            ui.painter().text(
+                            paint_clipped_middle(
+                                ui.painter(),
                                 Pos2::new(text_x, rect.center().y + 8.5),
-                                egui::Align2::LEFT_CENTER,
-                                truncate_middle(&sub_parts.join(" · "), max_chars + 16),
+                                text_max_right,
+                                &sub_parts.join(" · "),
                                 egui::FontId::proportional(11.4),
                                 pal.text_muted,
                             );
@@ -215,7 +203,7 @@ impl WCleanerApp {
                                 .strong()
                                 .color(metric_col),
                         );
-                        draw_subtle_tag(&mut right_ui, pal, app.scope.badge());
+                        draw_subtle_tag(&mut right_ui, pal, app.scope.badge_for(lang));
 
                         if resp.clicked() {
                             if selected {

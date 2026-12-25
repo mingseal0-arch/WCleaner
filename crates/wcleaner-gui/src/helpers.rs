@@ -381,6 +381,23 @@ pub(crate) fn is_running_as_admin() -> bool {
     }
 }
 
+pub(crate) fn save_pending_elevated(task: &PendingElevatedTask) {
+    let path = wcleaner_core::app_data_dir().join("pending_elevated.json");
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    if let Ok(json) = serde_json::to_string(task) {
+        let _ = std::fs::write(&path, json);
+    }
+}
+
+pub(crate) fn take_pending_elevated() -> Option<PendingElevatedTask> {
+    let path = wcleaner_core::app_data_dir().join("pending_elevated.json");
+    let raw = std::fs::read_to_string(&path).ok()?;
+    let _ = std::fs::remove_file(&path);
+    serde_json::from_str(&raw).ok()
+}
+
 pub(crate) fn relaunch_as_admin() -> bool {
     #[cfg(windows)]
     {
@@ -515,6 +532,59 @@ pub(crate) fn truncate_middle(s: &str, max_chars: usize) -> String {
     let left: String = chars[..head].iter().collect();
     let right: String = chars[chars.len() - tail..].iter().collect();
     format!("{}…{}", left, right)
+}
+
+/// Draws single-line left-aligned text strictly clipped to `max_right_x`,
+/// middle-truncating by real measured glyph width so CJK/ASCII/long paths
+/// can never overlap adjacent right-aligned sizes or buttons.
+pub(crate) fn paint_clipped_middle(
+    painter: &egui::Painter,
+    left_center: Pos2,
+    max_right_x: f32,
+    text: &str,
+    font: egui::FontId,
+    color: Color32,
+) {
+    let max_w = (max_right_x - left_center.x).max(0.0);
+    if max_w < 8.0 || text.is_empty() {
+        return;
+    }
+    let full = painter.layout_no_wrap(text.to_string(), font.clone(), color);
+    let galley = if full.size().x <= max_w {
+        full
+    } else {
+        let len = text.chars().count();
+        let mut lo = 10usize.min(len);
+        let mut hi = len;
+        let mut best = String::from("…");
+        while lo <= hi {
+            let mid = (lo + hi) / 2;
+            let cand = truncate_middle(text, mid);
+            let w = painter
+                .layout_no_wrap(cand.clone(), font.clone(), color)
+                .size()
+                .x;
+            if w <= max_w {
+                best = cand;
+                lo = mid + 1;
+            } else if mid == 0 {
+                break;
+            } else {
+                hi = mid - 1;
+            }
+        }
+        painter.layout_no_wrap(best, font, color)
+    };
+    let h = galley.size().y;
+    let clip = Rect::from_min_max(
+        Pos2::new(left_center.x, left_center.y - h),
+        Pos2::new(max_right_x, left_center.y + h),
+    );
+    painter.with_clip_rect(clip).galley(
+        Pos2::new(left_center.x, left_center.y - h * 0.5),
+        galley,
+        color,
+    );
 }
 
 pub(crate) fn list_custom_files() -> Vec<(String, PathBuf)> {

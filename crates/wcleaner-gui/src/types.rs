@@ -84,6 +84,22 @@ pub(crate) enum FolderPickTarget {
     MigrationTarget,
 }
 
+pub(crate) enum NetWorkerEvent {
+    Diagnosed(Vec<wcleaner_core::tweaks::NetworkCheckItem>),
+    Repaired {
+        summary: wcleaner_core::tweaks::NetworkRepairSummary,
+        checks: Vec<wcleaner_core::tweaks::NetworkCheckItem>,
+    },
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub(crate) enum PendingElevatedTask {
+    Residuals(Vec<ResidualCleanupItem>),
+    Orphans(Vec<OrphanItem>),
+    Registry(Vec<RegIssue>),
+    RescanCleaner,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ToastKind {
     Info,
@@ -167,6 +183,7 @@ pub(crate) enum WorkerEvent {
         failed: usize,
         errors: Vec<String>,
         needs_elevation: bool,
+        failed_items: Vec<ResidualCleanupItem>,
     },
     OrphansScanned(Vec<OrphanItem>),
     OrphansCleaned(OrphanCleanSummary),

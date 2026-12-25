@@ -41,6 +41,20 @@ impl LargeFileCategory {
             Self::Other => "FILE",
         }
     }
+
+    pub fn badge_for(self, lang: crate::i18n::Lang) -> &'static str {
+        match lang {
+            crate::i18n::Lang::EnUs => self.badge(),
+            crate::i18n::Lang::ZhCn => match self {
+                Self::All => "全部",
+                Self::Video => "视频",
+                Self::Archive => "压缩",
+                Self::Installer => "安装",
+                Self::DiskImage => "镜像",
+                Self::Other => "文件",
+            },
+        }
+    }
 }
 
 #[derive(Debug, Clone)]

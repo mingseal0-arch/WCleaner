@@ -304,22 +304,30 @@ impl WCleanerApp {
                 .inner_margin(Margin::symmetric(14.0, 8.0))
                 .show(ui, |ui| {
                     ui.set_min_width(ui.available_width());
-                    ui.horizontal(|ui| {
-                        ui.label(
-                            egui::RichText::new(format!(
-                                "迁移记录（{}）",
-                                self.migration_records.len()
-                            ))
-                            .size(13.0)
-                            .strong()
-                            .color(pal.text_primary),
-                        );
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if compact_pill_button(ui, pal, "刷新", false).clicked() {
-                                self.migration_records = wcleaner_core::migration::list_records();
-                            }
-                        });
-                    });
+                    ui.allocate_ui_with_layout(
+                        Vec2::new(ui.available_width(), 28.0),
+                        egui::Layout::left_to_right(egui::Align::Center),
+                        |ui| {
+                            ui.label(
+                                egui::RichText::new(format!(
+                                    "迁移记录（{}）",
+                                    self.migration_records.len()
+                                ))
+                                .size(13.0)
+                                .strong()
+                                .color(pal.text_primary),
+                            );
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    if compact_pill_button(ui, pal, "刷新", false).clicked() {
+                                        self.migration_records =
+                                            wcleaner_core::migration::list_records();
+                                    }
+                                },
+                            );
+                        },
+                    );
                 });
 
             egui::ScrollArea::vertical()
@@ -367,19 +375,20 @@ impl WCleanerApp {
                             } else {
                                 16.0
                             };
-                            let max_chars =
-                                ((rect.width() - right_w - 110.0) / 7.2).max(20.0) as usize;
-                            ui.painter().text(
+                            let text_max_right = (rect.right() - right_w - 12.0).max(text_x + 40.0);
+                            paint_clipped_middle(
+                                ui.painter(),
                                 Pos2::new(text_x, rect.center().y - 8.5),
-                                egui::Align2::LEFT_CENTER,
-                                truncate_middle(&rec.source, max_chars),
+                                text_max_right,
+                                &rec.source,
                                 egui::FontId::proportional(12.6),
                                 pal.text_primary,
                             );
-                            ui.painter().text(
+                            paint_clipped_middle(
+                                ui.painter(),
                                 Pos2::new(text_x, rect.center().y + 8.5),
-                                egui::Align2::LEFT_CENTER,
-                                truncate_middle(&format!("→  {}", rec.target), max_chars + 4),
+                                text_max_right,
+                                &format!("→  {}", rec.target),
                                 egui::FontId::proportional(11.3),
                                 pal.text_muted,
                             );

@@ -58,6 +58,18 @@ impl CleanCategory {
             Self::AiDev => "AI",
         }
     }
+
+    pub fn badge_for(self, lang: Lang) -> &'static str {
+        match lang {
+            Lang::EnUs => self.badge(),
+            Lang::ZhCn => match self {
+                Self::Windows => "系统",
+                Self::Browser => "浏览",
+                Self::App => "应用",
+                Self::AiDev => "AI",
+            },
+        }
+    }
 }
 
 #[derive(Debug, Clone)]

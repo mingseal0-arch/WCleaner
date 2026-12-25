@@ -51,20 +51,8 @@ impl WCleanerApp {
         let mut migrate_path: Option<PathBuf> = None;
         let mut drill_into: Option<usize> = None;
 
-        // 1. Drive Switcher Toolbar (auto-detected drives only, no custom folder picker)
-        egui::Frame::none()
-            .fill(pal.bg_canvas)
-            .inner_margin(Margin::symmetric(16.0, 4.0))
-            .show(ui, |ui| {
-                egui::Frame::none()
-                    .fill(pal.bg_card)
-                    .stroke(Stroke::new(1.0_f32, pal.border))
-                    .rounding(Rounding::same(10.0))
-                    .inner_margin(Margin::symmetric(12.0, 8.0))
-                    .show(ui, |ui| {
-                        ui.set_min_width(ui.available_width());
-                        ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing.x = 6.0;
+        // 1. Unified Fluent 2 Drive Switcher Toolbar (auto-detected drives, 28px centered row)
+        theme::render_toolbar_card(ui, pal, |ui| {
                             let drives = self.disk_drives.clone();
                             for drv in drives {
                                 let active = self.disk_target == drv;
@@ -131,9 +119,7 @@ impl WCleanerApp {
                                     }
                                 },
                             );
-                        });
-                    });
-            });
+        });
 
         // 2-4. Single unified vertical ScrollArea so the file browser list is NEVER
         // trapped beneath a tall fixed chart card.
@@ -536,9 +522,13 @@ impl WCleanerApp {
                         );
                         left_ui.spacing_mut().item_spacing.x = 8.0;
                         if child.is_dir {
-                            draw_square_tag(&mut left_ui, "DIR", pal.accent);
+                            draw_square_tag(&mut left_ui, if en { "DIR" } else { "目录" }, pal.accent);
                         } else {
-                            draw_square_tag(&mut left_ui, "FILE", pal.text_muted);
+                            draw_square_tag(
+                                &mut left_ui,
+                                if en { "FILE" } else { "文件" },
+                                pal.text_muted,
+                            );
                         }
 
                         let row_label = egui::Label::new(

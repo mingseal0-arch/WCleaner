@@ -41,75 +41,56 @@ impl WCleanerApp {
             .collect();
 
         // Unified single Fluent 2 toolbar card (tabs left, count + Select All right)
-        egui::Frame::none()
-            .fill(pal.bg_canvas)
-            .inner_margin(Margin::symmetric(16.0, 4.0))
-            .show(ui, |ui| {
-                egui::Frame::none()
-                    .fill(pal.bg_card)
-                    .stroke(Stroke::new(1.0_f32, pal.border))
-                    .rounding(Rounding::same(10.0))
-                    .inner_margin(Margin::symmetric(12.0, 8.0))
-                    .show(ui, |ui| {
-                        ui.set_min_width(ui.available_width());
-                        ui.allocate_ui_with_layout(
-                            Vec2::new(ui.available_width(), 28.0),
-                            egui::Layout::left_to_right(egui::Align::Center),
-                            |ui| {
-                                ui.spacing_mut().item_spacing.x = 2.0;
-                                let opts: &[(RegFilter, &str)] = &[
-                                    (RegFilter::All, s.reg_filter_all),
-                                    (RegFilter::Orphaned, s.reg_filter_orphaned),
-                                    (RegFilter::StartupUninstall, s.reg_filter_startup),
-                                    (RegFilter::History, s.reg_filter_history),
-                                ];
-                                segmented_pills_inline(ui, pal, &mut self.reg_filter, opts);
+        theme::render_toolbar_card(ui, pal, |ui| {
+            ui.spacing_mut().item_spacing.x = 2.0;
+            let opts: &[(RegFilter, &str)] = &[
+                (RegFilter::All, s.reg_filter_all),
+                (RegFilter::Orphaned, s.reg_filter_orphaned),
+                (RegFilter::StartupUninstall, s.reg_filter_startup),
+                (RegFilter::History, s.reg_filter_history),
+            ];
+            segmented_pills_inline(ui, pal, &mut self.reg_filter, opts);
 
-                                ui.with_layout(
-                                    egui::Layout::right_to_left(egui::Align::Center),
-                                    |ui| {
-                                        ui.spacing_mut().item_spacing.x = 8.0;
-                                        let all_selected = !filtered.is_empty()
-                                            && filtered
-                                                .iter()
-                                                .all(|i| self.reg_selected.contains(&i.id));
-                                        if compact_pill_button(
-                                            ui,
-                                            pal,
-                                            if all_selected {
-                                                s.select_none
-                                            } else {
-                                                s.select_all
-                                            },
-                                            false,
-                                        )
-                                        .clicked()
-                                        {
-                                            if all_selected {
-                                                for i in &filtered {
-                                                    self.reg_selected.remove(&i.id);
-                                                }
-                                            } else {
-                                                for i in &filtered {
-                                                    self.reg_selected.insert(i.id.clone());
-                                                }
-                                            }
-                                        }
-                                        ui.label(
-                                            egui::RichText::new(format!(
-                                                "{} ({})",
-                                                s.reg_items_heading,
-                                                filtered.len()
-                                            ))
-                                            .size(12.2)
-                                            .color(pal.text_muted),
-                                        );
-                                    },
-                                );
-                            },
-                        );
-                    });
-            });
+            ui.with_layout(
+                egui::Layout::right_to_left(egui::Align::Center),
+                |ui| {
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    let all_selected = !filtered.is_empty()
+                        && filtered.iter().all(|i| self.reg_selected.contains(&i.id));
+                    if compact_pill_button(
+                        ui,
+                        pal,
+                        if all_selected {
+                            s.select_none
+                        } else {
+                            s.select_all
+                        },
+                        false,
+                    )
+                    .clicked()
+                    {
+                        if all_selected {
+                            for i in &filtered {
+                                self.reg_selected.remove(&i.id);
+                            }
+                        } else {
+                            for i in &filtered {
+                                self.reg_selected.insert(i.id.clone());
+                            }
+                        }
+                    }
+                    ui.label(
+                        egui::RichText::new(format!(
+                            "{} ({})",
+                            s.reg_items_heading,
+                            filtered.len()
+                        ))
+                        .size(12.2)
+                        .color(pal.text_muted),
+                    );
+                },
+            );
+        });
 
         self.render_search_bar(ui, pal, s.reg_search_placeholder);
 
@@ -164,11 +145,11 @@ impl WCleanerApp {
                             let row_w = ui.available_width();
                             let (hdr_rect, _) =
                                 ui.allocate_exact_size(Vec2::new(row_w, 24.0), Sense::hover());
-                            let right_w = 152.0_f32.min(row_w * 0.42);
+                            let right_w = 188.0_f32.min(row_w * 0.45);
                             let left_rect = Rect::from_min_max(
                                 hdr_rect.left_top(),
                                 Pos2::new(
-                                    (hdr_rect.right() - right_w - 6.0).max(hdr_rect.left() + 100.0),
+                                    (hdr_rect.right() - right_w - 8.0).max(hdr_rect.left() + 100.0),
                                     hdr_rect.bottom(),
                                 ),
                             );
@@ -182,13 +163,14 @@ impl WCleanerApp {
                                     .max_rect(left_rect)
                                     .layout(egui::Layout::left_to_right(egui::Align::Center)),
                             );
+                            left_ui.spacing_mut().item_spacing.x = 8.0;
                             let cb_resp = left_ui
                                 .scope(|ui| {
                                     draw_vector_checkbox(ui, pal, is_sel);
                                 })
                                 .response
                                 .interact(Sense::click());
-                            draw_square_tag(&mut left_ui, item.kind.badge(), tag_col);
+                            draw_square_tag(&mut left_ui, item.kind.badge_for(lang), tag_col);
                             let title_resp = left_ui.add(
                                 egui::Label::new(
                                     egui::RichText::new(&item.display_name)
@@ -212,7 +194,17 @@ impl WCleanerApp {
                                     .max_rect(right_rect)
                                     .layout(egui::Layout::right_to_left(egui::Align::Center)),
                             );
-                            draw_subtle_tag(&mut right_ui, pal, &item.hive);
+                            let hive_lbl = if matches!(lang, Lang::EnUs) {
+                                item.hive.as_str()
+                            } else {
+                                match item.hive.as_str() {
+                                    "HKLM" => "系统",
+                                    "HKCU" => "用户",
+                                    "HKCR" => "类型",
+                                    other => other,
+                                }
+                            };
+                            draw_subtle_tag(&mut right_ui, pal, hive_lbl);
                             draw_subtle_tag(&mut right_ui, pal, item.kind.label(lang));
                             ui.add_space(3.0);
                             ui.add(

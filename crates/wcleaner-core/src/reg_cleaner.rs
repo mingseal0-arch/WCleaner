@@ -58,6 +58,24 @@ impl RegIssueKind {
             Self::HistoryMru => "MRU",
         }
     }
+
+    pub fn badge_for(self, lang: Lang) -> &'static str {
+        match lang {
+            Lang::EnUs => self.badge(),
+            Lang::ZhCn => match self {
+                Self::InvalidUninstall => "卸载",
+                Self::InvalidStartup => "启动",
+                Self::InvalidAppPaths => "路径",
+                Self::InvalidMuiCache => "缓存",
+                Self::InvalidCompat => "兼容",
+                Self::InvalidSharedDll => "组件",
+                Self::InvalidFirewallRule => "防火",
+                Self::InvalidFileAssoc => "关联",
+                Self::InvalidContextMenu => "菜单",
+                Self::HistoryMru => "历史",
+            },
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -95,8 +113,40 @@ impl RegIssue {
 pub struct RegCleanSummary {
     pub deleted_count: usize,
     pub failed_count: usize,
+    pub needs_elevation: bool,
     pub backup_path: Option<PathBuf>,
     pub errors: Vec<String>,
+    pub failed_items: Vec<RegIssue>,
+}
+
+/// Returns `true` only when the local drive letter exists (is currently mounted).
+/// Prevents falsely flagging valid registry entries pointing to unplugged USB/external drives.
+fn is_drive_mounted(path: &str) -> bool {
+    let bytes = path.as_bytes();
+    if bytes.len() >= 3 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' && bytes[2] == b'\\' {
+        let root = format!("{}:\\", (bytes[0] as char).to_ascii_uppercase());
+        Path::new(&root).exists()
+    } else {
+        true
+    }
+}
+
+/// Returns `true` when `path` is definitely missing on a mounted local drive.
+fn is_missing_on_mounted_drive(path: &str) -> bool {
+    is_drive_mounted(path) && !Path::new(path).exists()
+}
+
+/// Returns `true` if `path` sits inside Windows' core system folders (respecting `%SystemRoot%`).
+fn is_windows_core_path(path: &str) -> bool {
+    let lower = path.to_ascii_lowercase();
+    let sys_root = std::env::var("SystemRoot")
+        .unwrap_or_else(|_| r"C:\Windows".to_string())
+        .trim_end_matches('\\')
+        .to_ascii_lowercase();
+    lower.starts_with(&format!(r"{}\system32\", sys_root))
+        || lower.starts_with(&format!(r"{}\syswow64\", sys_root))
+        || lower.starts_with(r"c:\windows\system32\")
+        || lower.starts_with(r"c:\windows\syswow64\")
 }
 
 /// Extracts an explicit local Windows file/directory path (`X:\...`) from a command line or value.
@@ -162,8 +212,7 @@ pub fn extract_local_exe_path(raw: &str, expander: &PathExpander) -> Option<Stri
         || lower.contains("regsvr32")
         || lower.contains("cmd.exe")
         || lower.contains("powershell")
-        || lower.starts_with(r"c:\windows\system32\")
-        || lower.starts_with(r"c:\windows\syswow64\")
+        || is_windows_core_path(&candidate)
     {
         return None;
     }
@@ -238,7 +287,7 @@ pub fn scan_registry_issues(cancel: &AtomicBool) -> Vec<RegIssue> {
                 }
                 let (val_name, _) = item;
                 if let Some(exe_path) = extract_mui_path(&val_name) {
-                    if !Path::new(&exe_path).exists() {
+                    if is_missing_on_mounted_drive(&exe_path) {
                         let fname = Path::new(&exe_path)
                             .file_name()
                             .and_then(|n| n.to_str())
@@ -296,7 +345,7 @@ pub fn scan_registry_issues(cancel: &AtomicBool) -> Vec<RegIssue> {
                     && bytes[2] == b'\\'
                 {
                     let lower = val_name.to_ascii_lowercase();
-                    if !lower.starts_with(r"c:\windows\") && !Path::new(&val_name).exists() {
+                    if !lower.starts_with(r"c:\windows\") && is_missing_on_mounted_drive(&val_name) {
                         let fname = Path::new(&val_name)
                             .file_name()
                             .and_then(|n| n.to_str())
@@ -372,7 +421,7 @@ pub fn scan_registry_issues(cancel: &AtomicBool) -> Vec<RegIssue> {
                 let (val_name, _) = item;
                 if let Ok(cmd) = key.get_value::<String, _>(&val_name) {
                     if let Some(exe_path) = extract_local_exe_path(&cmd, &expander) {
-                        if !Path::new(&exe_path).exists() {
+                        if is_missing_on_mounted_drive(&exe_path) {
                             push_issue(
                                 RegIssueKind::InvalidStartup,
                                 hive_name,
@@ -424,7 +473,7 @@ pub fn scan_registry_issues(cancel: &AtomicBool) -> Vec<RegIssue> {
                 if let Ok(sub) = root.open_subkey_with_flags(&sub_name, flags) {
                     if let Ok(default_val) = sub.get_value::<String, _>("") {
                         if let Some(exe_path) = extract_local_exe_path(&default_val, &expander) {
-                            if !Path::new(&exe_path).exists() {
+                            if is_missing_on_mounted_drive(&exe_path) {
                                 push_issue(
                                     RegIssueKind::InvalidAppPaths,
                                     hive_name,
@@ -499,7 +548,7 @@ pub fn scan_registry_issues(cancel: &AtomicBool) -> Vec<RegIssue> {
                 if let Some(uninst_exe) = extract_local_exe_path(effective_uninst, &expander) {
                     let loc_exists = !install_loc.trim().is_empty()
                         && Path::new(install_loc.trim().trim_matches('"')).exists();
-                    if !Path::new(&uninst_exe).exists() && !loc_exists {
+                    if is_missing_on_mounted_drive(&uninst_exe) && !loc_exists {
                         push_issue(
                             RegIssueKind::InvalidUninstall,
                             hive_name,
@@ -535,7 +584,7 @@ pub fn scan_registry_issues(cancel: &AtomicBool) -> Vec<RegIssue> {
                     && bytes[2] == b'\\'
                 {
                     let lower = val_name.to_ascii_lowercase();
-                    if !lower.starts_with(r"c:\windows\") && !Path::new(&val_name).exists() {
+                    if !lower.starts_with(r"c:\windows\") && is_missing_on_mounted_drive(&val_name) {
                         let fname = Path::new(&val_name)
                             .file_name()
                             .and_then(|n| n.to_str())
@@ -611,7 +660,7 @@ pub fn scan_registry_issues(cancel: &AtomicBool) -> Vec<RegIssue> {
                 if let Ok(cmd_key) = apps_root.open_subkey_with_flags(&cmd_sub, KEY_READ) {
                     if let Ok(cmd) = cmd_key.get_value::<String, _>("") {
                         if let Some(exe_path) = extract_local_exe_path(&cmd, &expander) {
-                            if !Path::new(&exe_path).exists() {
+                            if is_missing_on_mounted_drive(&exe_path) {
                                 push_issue(
                                     RegIssueKind::InvalidAppPaths,
                                     "HKCR",
@@ -648,7 +697,7 @@ pub fn scan_registry_issues(cancel: &AtomicBool) -> Vec<RegIssue> {
                     {
                         let raw_app = &app_part[4..];
                         if let Some(exe_path) = extract_local_exe_path(raw_app, &expander) {
-                            if !Path::new(&exe_path).exists() {
+                            if is_missing_on_mounted_drive(&exe_path) {
                                 let fname = Path::new(&exe_path)
                                     .file_name()
                                     .and_then(|n| n.to_str())
@@ -736,6 +785,12 @@ pub fn scan_registry_issues(cancel: &AtomicBool) -> Vec<RegIssue> {
                 true,
             ),
             (
+                "HKCU",
+                HKEY_CURRENT_USER,
+                r"Software\Classes\Folder\shell",
+                true,
+            ),
+            (
                 "HKLM",
                 HKEY_LOCAL_MACHINE,
                 r"SOFTWARE\Classes\*\shell",
@@ -751,6 +806,18 @@ pub fn scan_registry_issues(cancel: &AtomicBool) -> Vec<RegIssue> {
                 "HKLM",
                 HKEY_LOCAL_MACHINE,
                 r"SOFTWARE\Classes\Directory\Background\shell",
+                false,
+            ),
+            (
+                "HKLM",
+                HKEY_LOCAL_MACHINE,
+                r"SOFTWARE\Classes\Folder\shell",
+                false,
+            ),
+            (
+                "HKLM",
+                HKEY_LOCAL_MACHINE,
+                r"SOFTWARE\Classes\Drive\shell",
                 false,
             ),
         ];
@@ -773,7 +840,7 @@ pub fn scan_registry_issues(cancel: &AtomicBool) -> Vec<RegIssue> {
                     continue;
                 };
                 if let Some(exe_path) = extract_local_exe_path(&cmd_val, &expander) {
-                    if !Path::new(&exe_path).exists() {
+                    if is_missing_on_mounted_drive(&exe_path) {
                         push_issue(
                             RegIssueKind::InvalidContextMenu,
                             hive_name,
@@ -971,7 +1038,14 @@ fn build_reg_backup(issues: &[RegIssue]) -> Option<PathBuf> {
             None => export_subkey_tree(label, &item.sub_key, root, &mut content, 0),
         }
     }
-    if std::fs::write(&reg_file, content).is_ok() {
+    // Write UTF-16LE with BOM so Windows regedit.exe restores Chinese paths/names losslessly.
+    let mut bytes: Vec<u8> = Vec::with_capacity(2 + content.len() * 2);
+    bytes.extend_from_slice(&[0xFF, 0xFE]);
+    let normalized = content.replace("\r\n", "\n").replace('\n', "\r\n");
+    for unit in normalized.encode_utf16() {
+        bytes.extend_from_slice(&unit.to_le_bytes());
+    }
+    if std::fs::write(&reg_file, bytes).is_ok() {
         Some(reg_file)
     } else {
         None
@@ -1011,10 +1085,18 @@ pub fn clean_registry_issues(issues: &[RegIssue]) -> RegCleanSummary {
         match res {
             Ok(()) => summary.deleted_count += 1,
             Err(e) => {
+                let msg = e.to_string();
+                let elev = msg.contains("5")
+                    || msg.contains("740")
+                    || msg.to_ascii_lowercase().contains("access");
+                if elev {
+                    summary.needs_elevation = true;
+                }
                 summary.failed_count += 1;
+                summary.failed_items.push(item.clone());
                 summary
                     .errors
-                    .push(format!("{}: {}", item.full_reg_path(), e));
+                    .push(format!("{}: {}", item.full_reg_path(), msg));
             }
         }
     }

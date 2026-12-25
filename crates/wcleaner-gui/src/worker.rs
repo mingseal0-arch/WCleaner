@@ -582,6 +582,10 @@ impl WCleanerApp {
             .filter(|(i, _)| selected.contains(i))
             .map(|(_, item)| item)
             .collect();
+        self.start_clean_residuals_items(picked);
+    }
+
+    pub(crate) fn start_clean_residuals_items(&mut self, picked: Vec<ResidualCleanupItem>) {
         if picked.is_empty() {
             return;
         }
@@ -593,11 +597,14 @@ impl WCleanerApp {
         std::thread::spawn(move || {
             let mut items = picked;
             let summary = clean_residuals(&mut items);
+            let failed_items: Vec<ResidualCleanupItem> =
+                items.into_iter().filter(|i| !i.ok).collect();
             let _ = tx.send(WorkerEvent::ResidualsCleaned {
                 cleaned: summary.cleaned,
                 failed: summary.failed,
                 errors: summary.errors,
                 needs_elevation: summary.needs_elevation,
+                failed_items,
             });
             ctx.request_repaint();
         });
@@ -631,6 +638,10 @@ impl WCleanerApp {
             .filter(|(i, _)| selected.contains(i))
             .map(|(_, item)| item)
             .collect();
+        self.start_clean_orphans_items(picked);
+    }
+
+    pub(crate) fn start_clean_orphans_items(&mut self, picked: Vec<OrphanItem>) {
         if picked.is_empty() {
             return;
         }
@@ -823,6 +834,13 @@ impl WCleanerApp {
         if picked.is_empty() {
             let s = strings(self.settings.language);
             self.toast = Some((s.reg_need_selection.to_string(), ToastKind::Warning));
+            return;
+        }
+        self.start_clean_registry_items(picked);
+    }
+
+    pub(crate) fn start_clean_registry_items(&mut self, picked: Vec<RegIssue>) {
+        if picked.is_empty() {
             return;
         }
         let cleaned_ids: Vec<String> = picked.iter().map(|i| i.id.clone()).collect();
@@ -1164,8 +1182,14 @@ impl WCleanerApp {
                     }
                     let s = strings(self.settings.language);
                     if residuals.is_empty() {
-                        self.toast =
-                            Some((s.uninstall_residual_none.to_string(), ToastKind::Success));
+                        self.toast = None;
+                        self.hero_status = Some((
+                            ActiveTab::Uninstall,
+                            s.uninstall_residual_none
+                                .trim_end_matches(['。', '.'])
+                                .to_string(),
+                            ToastKind::Success,
+                        ));
                     } else {
                         let selected: HashSet<usize> = (0..residuals.len()).collect();
                         self.residual_scan = Some(ResidualScan {
@@ -1476,6 +1500,7 @@ impl WCleanerApp {
                     failed,
                     errors,
                     needs_elevation,
+                    failed_items,
                 } => {
                     let s = strings(self.settings.language);
                     let kind = if failed > 0 {
@@ -1491,11 +1516,25 @@ impl WCleanerApp {
                         let brief = errors.iter().take(2).cloned().collect::<Vec<_>>().join("；");
                         msg.push_str(&format!("（{}）", brief));
                     }
-                    if needs_elevation && !is_running_as_admin() {
+                    self.hero_status = Some((
+                        ActiveTab::Uninstall,
+                        if failed == 0 {
+                            format!("已清理 {cleaned} 项残留")
+                        } else {
+                            format!("已清理 {cleaned} 项 · 失败 {failed} 项")
+                        },
+                        kind,
+                    ));
+                    if needs_elevation && !is_running_as_admin() && !failed_items.is_empty() {
                         msg.push_str(" — 需要管理员权限删除 Program Files 或 HKLM 残留");
+                        self.pending_elevated_task =
+                            Some(PendingElevatedTask::Residuals(failed_items));
                         self.confirm_modal = Some(ConfirmAction::ElevateForClean(failed));
                     }
-                    self.toast = Some((msg, kind));
+                    self.toast = if failed > 0 { Some((msg, kind)) } else { None };
+                    if !self.uninstall_loaded && !self.busy {
+                        self.load_installed_apps();
+                    }
                 }
                 WorkerEvent::UninstallProcessesDetected { .. }
                 | WorkerEvent::UninstallProcessesClosed { .. }
@@ -1550,18 +1589,40 @@ impl WCleanerApp {
                             &summary.reg_failed.to_string(),
                         ],
                     );
-                    if summary.needs_elevation && !is_running_as_admin() {
-                        msg.push_str(" — 需要管理员权限删除 Program Files 或 HKLM 残留");
-                        self.confirm_modal = Some(ConfirmAction::ElevateForClean(bad));
-                    }
-                    self.toast = Some((
-                        msg,
+                    self.hero_status = Some((
+                        ActiveTab::Uninstall,
+                        if bad == 0 {
+                            format!(
+                                "已清理 {} 目录 · {} 注册表项",
+                                summary.dirs_cleaned, summary.reg_cleaned
+                            )
+                        } else {
+                            format!(
+                                "已清理 {} 项 · 失败 {} 项",
+                                summary.dirs_cleaned + summary.reg_cleaned,
+                                bad
+                            )
+                        },
                         if bad > 0 {
                             ToastKind::Warning
                         } else {
                             ToastKind::Success
                         },
                     ));
+                    if summary.needs_elevation
+                        && !is_running_as_admin()
+                        && !summary.failed_items.is_empty()
+                    {
+                        msg.push_str(" — 需要管理员权限删除 Program Files 或 HKLM 残留");
+                        self.pending_elevated_task =
+                            Some(PendingElevatedTask::Orphans(summary.failed_items));
+                        self.confirm_modal = Some(ConfirmAction::ElevateForClean(bad));
+                    }
+                    self.toast = if bad > 0 {
+                        Some((msg, ToastKind::Warning))
+                    } else {
+                        None
+                    };
                 }
                 WorkerEvent::AiCacheCleaned {
                     summary,
@@ -1677,7 +1738,15 @@ impl WCleanerApp {
                         if summary.deleted_count > 0 {
                             self.settings.record_clean(0, summary.deleted_count);
                         }
-                        let removed: HashSet<String> = cleaned_ids.into_iter().collect();
+                        let failed_set: HashSet<String> = summary
+                            .failed_items
+                            .iter()
+                            .map(|i| i.id.clone())
+                            .collect();
+                        let removed: HashSet<String> = cleaned_ids
+                            .into_iter()
+                            .filter(|id| !failed_set.contains(id))
+                            .collect();
                         self.reg_issues.retain(|i| !removed.contains(&i.id));
                         self.reg_selected.retain(|id| !removed.contains(id));
                         if let Some(stats) = self.overview_stats.as_mut() {
@@ -1695,14 +1764,37 @@ impl WCleanerApp {
                         if summary.backup_path.is_some() {
                             msg.push_str(s.reg_backup_saved);
                         }
-                        self.toast = Some((
-                            msg,
+                        self.hero_status = Some((
+                            ActiveTab::Registry,
+                            if summary.failed_count == 0 {
+                                format!("已清理 {} 项注册表", summary.deleted_count)
+                            } else {
+                                format!(
+                                    "已清理 {} 项 · 失败 {} 项",
+                                    summary.deleted_count, summary.failed_count
+                                )
+                            },
                             if summary.failed_count > 0 {
                                 ToastKind::Warning
                             } else {
                                 ToastKind::Success
                             },
                         ));
+                        if summary.needs_elevation
+                            && !is_running_as_admin()
+                            && !summary.failed_items.is_empty()
+                        {
+                            msg.push_str(" — HKLM 项需管理员权限");
+                            self.pending_elevated_task =
+                                Some(PendingElevatedTask::Registry(summary.failed_items));
+                            self.confirm_modal =
+                                Some(ConfirmAction::ElevateForClean(summary.failed_count));
+                        }
+                        self.toast = if summary.failed_count > 0 {
+                            Some((msg, ToastKind::Warning))
+                        } else {
+                            None
+                        };
                     }
                 }
                 WorkerEvent::DirectScanDone(items) => {
@@ -1785,6 +1877,7 @@ impl WCleanerApp {
                         } else {
                             " — 系统目录需管理员权限"
                         });
+                        self.pending_elevated_task = Some(PendingElevatedTask::RescanCleaner);
                         self.confirm_modal =
                             Some(ConfirmAction::ElevateForClean(summary.failed_files));
                     }

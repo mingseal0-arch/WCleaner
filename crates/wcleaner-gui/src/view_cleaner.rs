@@ -12,17 +12,7 @@ impl WCleanerApp {
         let en = matches!(lang, Lang::EnUs);
 
         // Top control card: ONLY 2 options when idle; Back/Rescan when viewing results.
-        egui::Frame::none()
-            .fill(pal.bg_canvas)
-            .inner_margin(Margin::symmetric(16.0, 4.0))
-            .show(ui, |ui| {
-                egui::Frame::none()
-                    .fill(pal.bg_card)
-                    .stroke(Stroke::new(1.0_f32, pal.border))
-                    .rounding(Rounding::same(10.0))
-                    .inner_margin(Margin::symmetric(12.0, 6.0))
-                    .show(ui, |ui| {
-                        ui.horizontal(|ui| {
+        theme::render_toolbar_card(ui, pal, |ui| {
                             if self.direct_showing_results {
                                 if action_pill_button(
                                     ui,
@@ -131,9 +121,7 @@ impl WCleanerApp {
                                     );
                                 },
                             );
-                        });
-                    });
-            });
+        });
 
         self.render_search_bar(ui, pal, s.search_placeholder);
         let query = self.search_query.to_lowercase();
@@ -177,30 +165,37 @@ impl WCleanerApp {
                                 .inner_margin(Margin::symmetric(14.0, 6.0))
                                 .show(ui, |ui| {
                                     ui.set_min_width(ui.available_width());
-                                    ui.horizontal(|ui| {
-                                        status_badge(ui, cat.badge(), pal.accent);
-                                        ui.label(
-                                            egui::RichText::new(format!(
-                                                "{} ({})",
-                                                cat.label(lang),
-                                                group.len()
-                                            ))
-                                            .size(12.5)
-                                            .strong()
-                                            .color(pal.text_primary),
-                                        );
-                                        ui.with_layout(
-                                            egui::Layout::right_to_left(egui::Align::Center),
-                                            |ui| {
-                                                ui.label(
-                                                    egui::RichText::new(format_bytes(group_bytes))
+                                    ui.allocate_ui_with_layout(
+                                        Vec2::new(ui.available_width(), 24.0),
+                                        egui::Layout::left_to_right(egui::Align::Center),
+                                        |ui| {
+                                            ui.spacing_mut().item_spacing.x = 8.0;
+                                            status_badge(ui, cat.badge_for(lang), pal.accent);
+                                            ui.label(
+                                                egui::RichText::new(format!(
+                                                    "{} ({})",
+                                                    cat.label(lang),
+                                                    group.len()
+                                                ))
+                                                .size(12.5)
+                                                .strong()
+                                                .color(pal.text_primary),
+                                            );
+                                            ui.with_layout(
+                                                egui::Layout::right_to_left(egui::Align::Center),
+                                                |ui| {
+                                                    ui.label(
+                                                        egui::RichText::new(format_bytes(
+                                                            group_bytes,
+                                                        ))
                                                         .size(12.5)
                                                         .strong()
                                                         .color(pal.green),
-                                                );
-                                            },
-                                        );
-                                    });
+                                                    );
+                                                },
+                                            );
+                                        },
+                                    );
                                 });
 
                             for item in group {
@@ -249,7 +244,7 @@ impl WCleanerApp {
                                 );
                                 badge_ui.spacing_mut().item_spacing.x = 10.0;
                                 draw_vector_checkbox(&mut badge_ui, pal, selected);
-                                draw_square_tag(&mut badge_ui, item.category.badge(), tag_col);
+                                draw_square_tag(&mut badge_ui, item.category.badge_for(lang), tag_col);
 
                                 let full_desc = item.display_desc(lang);
                                 let sub_text = if item.file_count > 0 {
@@ -262,19 +257,20 @@ impl WCleanerApp {
                                     full_desc.to_string()
                                 };
                                 let text_x = rect.left() + 92.0;
-                                let max_chars =
-                                    ((rect.width() - right_w - 110.0) / 7.2).max(20.0) as usize;
-                                ui.painter().text(
+                                let text_max_right = (right_rect.left() - 12.0).max(text_x + 40.0);
+                                paint_clipped_middle(
+                                    ui.painter(),
                                     Pos2::new(text_x, rect.center().y - 9.0),
-                                    egui::Align2::LEFT_CENTER,
-                                    truncate_middle(item.display_name(lang), max_chars),
+                                    text_max_right,
+                                    item.display_name(lang),
                                     egui::FontId::proportional(13.2),
                                     pal.text_primary,
                                 );
-                                ui.painter().text(
+                                paint_clipped_middle(
+                                    ui.painter(),
                                     Pos2::new(text_x, rect.center().y + 9.0),
-                                    egui::Align2::LEFT_CENTER,
-                                    truncate_middle(&sub_text, max_chars + 16),
+                                    text_max_right,
+                                    &sub_text,
                                     egui::FontId::proportional(11.3),
                                     pal.text_muted,
                                 );
@@ -429,7 +425,7 @@ impl WCleanerApp {
 
                         let groups: Vec<(&str, Color32, &str, &str, bool, Vec<String>)> = vec![
                             (
-                                "WIN",
+                                if en { "WIN" } else { "系统" },
                                 pal.accent,
                                 if en { "Windows System Caches" } else { "Windows 系统缓存" },
                                 if en {
@@ -441,7 +437,7 @@ impl WCleanerApp {
                                 win_safe_ids,
                             ),
                             (
-                                "WEB",
+                                if en { "WEB" } else { "浏览" },
                                 pal.teal,
                                 if en { "Browser Caches" } else { "浏览器缓存" },
                                 if en {
@@ -453,7 +449,7 @@ impl WCleanerApp {
                                 browser_ids,
                             ),
                             (
-                                "APP",
+                                if en { "APP" } else { "应用" },
                                 pal.purple,
                                 if en { "Application & GPU Caches" } else { "应用程序与 GPU 缓存" },
                                 if en {
@@ -477,7 +473,7 @@ impl WCleanerApp {
                                 ai_safe_ids,
                             ),
                             (
-                                "OPT",
+                                if en { "OPT" } else { "可选" },
                                 pal.amber,
                                 if en { "Optional Deep Caches" } else { "可选深度缓存" },
                                 if en {
@@ -552,20 +548,20 @@ impl WCleanerApp {
                             draw_square_tag(&mut badge_ui, badge, tag_col);
 
                             let text_x = rect.left() + badge_w + 8.0;
-                            let max_chars =
-                                ((rect.width() - right_w - badge_w - 28.0) / 7.2).max(20.0)
-                                    as usize;
-                            ui.painter().text(
+                            let text_max_right = (right_rect.left() - 12.0).max(text_x + 40.0);
+                            paint_clipped_middle(
+                                ui.painter(),
                                 Pos2::new(text_x, rect.center().y - 9.0),
-                                egui::Align2::LEFT_CENTER,
-                                truncate_middle(name, max_chars),
+                                text_max_right,
+                                name,
                                 egui::FontId::proportional(13.2),
                                 pal.text_primary,
                             );
-                            ui.painter().text(
+                            paint_clipped_middle(
+                                ui.painter(),
                                 Pos2::new(text_x, rect.center().y + 9.0),
-                                egui::Align2::LEFT_CENTER,
-                                truncate_middle(desc, max_chars + 16),
+                                text_max_right,
+                                desc,
                                 egui::FontId::proportional(11.3),
                                 pal.text_muted,
                             );

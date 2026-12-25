@@ -826,11 +826,11 @@ pub fn action_pill_button(
 
     let galley = ui.painter().layout_no_wrap(
         label.to_string(),
-        egui::FontId::proportional(12.6),
+        egui::FontId::proportional(12.0),
         text_color,
     );
-    let extra_w = if icon.is_some() { 34.0 } else { 24.0 };
-    let desired = Vec2::new(galley.size().x + extra_w, 30.0);
+    let extra_w = if icon.is_some() { 32.0 } else { 18.0 };
+    let desired = Vec2::new(galley.size().x + extra_w, 28.0);
     let sense = if enabled {
         Sense::click()
     } else {
@@ -1046,6 +1046,38 @@ pub fn section_card(pal: Palette) -> egui::Frame {
         .inner_margin(Margin::symmetric(16.0, 12.0))
 }
 
+/// Standard unified Fluent 2 toolbar card across every tab:
+/// 16px outer horizontal gutter, 10px card rounding, 12x8 inner padding,
+/// and a strictly vertically-centered 28px row so text labels, tab pivots,
+/// and action buttons always share the exact same Y axis.
+pub fn render_toolbar_card(
+    ui: &mut egui::Ui,
+    pal: Palette,
+    add_contents: impl FnOnce(&mut egui::Ui),
+) {
+    egui::Frame::none()
+        .fill(pal.bg_canvas)
+        .inner_margin(Margin::symmetric(16.0, 4.0))
+        .show(ui, |ui| {
+            egui::Frame::none()
+                .fill(pal.bg_card)
+                .stroke(Stroke::new(1.0_f32, pal.border))
+                .rounding(Rounding::same(10.0))
+                .inner_margin(Margin::symmetric(12.0, 8.0))
+                .show(ui, |ui| {
+                    let row_w = ui.available_width();
+                    ui.allocate_ui_with_layout(
+                        Vec2::new(row_w, 28.0),
+                        egui::Layout::left_to_right(egui::Align::Center),
+                        |ui| {
+                            ui.spacing_mut().item_spacing.x = 6.0;
+                            add_contents(ui);
+                        },
+                    );
+                });
+        });
+}
+
 /// Clickable row with crisp vector checkbox + truncated label.
 pub fn vector_checkbox_row(
     ui: &mut egui::Ui,
@@ -1102,9 +1134,16 @@ pub fn draw_vector_checkbox_in_rect(p: &egui::Painter, rect: Rect, pal: Palette,
     }
 }
 
-/// Draws a clean soft-tinted rounded category badge (`WIN`, `WEB`, `APP`, `AI`).
+/// Draws a clean soft-tinted rounded category badge (`系统`/`WIN`, `应用`/`APP`, `AI`, ...).
+/// Auto-sizes width cleanly to fit both compact Chinese labels and English abbreviations.
 pub fn draw_square_tag(ui: &mut egui::Ui, text: &str, color: Color32) {
-    let (rect, _) = ui.allocate_exact_size(Vec2::new(34.0, 22.0), Sense::hover());
+    let galley = ui.painter().layout_no_wrap(
+        text.to_string(),
+        egui::FontId::proportional(10.8),
+        color,
+    );
+    let w = (galley.size().x + 12.0).max(36.0);
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(w, 22.0), Sense::hover());
     ui.painter().rect(
         rect,
         Rounding::same(5.0),
@@ -1114,11 +1153,12 @@ pub fn draw_square_tag(ui: &mut egui::Ui, text: &str, color: Color32) {
             Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 72),
         ),
     );
-    ui.painter().text(
-        rect.center(),
-        egui::Align2::CENTER_CENTER,
-        text,
-        egui::FontId::proportional(10.6),
+    ui.painter().galley(
+        Pos2::new(
+            rect.center().x - galley.size().x * 0.5,
+            rect.center().y - galley.size().y * 0.5,
+        ),
+        galley,
         color,
     );
 }

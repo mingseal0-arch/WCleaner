@@ -8,19 +8,8 @@ impl WCleanerApp {
         let s = strings(lang);
         let en = matches!(lang, Lang::EnUs);
 
-        // Top Fluent 2 Sub-Tab Bar
-        egui::Frame::none()
-            .fill(pal.bg_canvas)
-            .inner_margin(Margin::symmetric(16.0, 4.0))
-            .show(ui, |ui| {
-                egui::Frame::none()
-                    .fill(pal.bg_card)
-                    .stroke(Stroke::new(1.0_f32, pal.border))
-                    .rounding(Rounding::same(10.0))
-                    .inner_margin(Margin::symmetric(12.0, 8.0))
-                    .show(ui, |ui| {
-                        ui.set_min_width(ui.available_width());
-                        ui.horizontal(|ui| {
+        // Top Fluent 2 Sub-Tab Bar (unified 28px centered row)
+        theme::render_toolbar_card(ui, pal, |ui| {
                             let sub_opts = [
                                 (
                                     TweakSubTab::Rules,
@@ -131,14 +120,279 @@ impl WCleanerApp {
                                     }
                                 },
                             );
-                        });
-                    });
-            });
+        });
 
         match self.tweak_sub_tab {
             TweakSubTab::Rules => self.render_tweak_rules_subtab(ui, pal),
             TweakSubTab::Startup => self.render_startup_subtab(ui, pal),
             TweakSubTab::ContextMenu => self.render_context_menu_subtab(ui, pal),
+        }
+        self.render_network_repair_modal(ui.ctx(), pal);
+    }
+
+    fn open_network_repair_modal(&mut self) {
+        self.net_modal_open = true;
+        self.net_repair_msg = None;
+        self.start_network_diagnose();
+    }
+
+    fn start_network_diagnose(&mut self) {
+        if self.net_busy {
+            return;
+        }
+        self.net_busy = true;
+        self.net_checks.clear();
+        let (tx, rx) = mpsc::channel();
+        let ctx = self.egui_ctx.clone();
+        self.net_rx = Some(rx);
+        std::thread::spawn(move || {
+            let checks = wcleaner_core::tweaks::diagnose_network();
+            let _ = tx.send(NetWorkerEvent::Diagnosed(checks));
+            ctx.request_repaint();
+        });
+    }
+
+    fn start_network_repair(&mut self) {
+        if self.net_busy {
+            return;
+        }
+        let opts = wcleaner_core::tweaks::NetworkRepairOptions {
+            flush_dns: true,
+            disable_proxy: self.net_disable_proxy,
+            refresh_arp_and_dns: self.net_refresh_arp,
+            reset_winsock: self.net_reset_winsock,
+        };
+        self.net_busy = true;
+        self.net_repair_msg = None;
+        let (tx, rx) = mpsc::channel();
+        let ctx = self.egui_ctx.clone();
+        self.net_rx = Some(rx);
+        std::thread::spawn(move || {
+            let summary = wcleaner_core::tweaks::repair_network(&opts);
+            let checks = wcleaner_core::tweaks::diagnose_network();
+            let _ = tx.send(NetWorkerEvent::Repaired { summary, checks });
+            ctx.request_repaint();
+        });
+    }
+
+    fn render_network_repair_modal(&mut self, ctx: &egui::Context, pal: Palette) {
+        use wcleaner_core::tweaks::NetworkCheckStatus;
+
+        if let Some(rx) = &self.net_rx {
+            match rx.try_recv() {
+                Ok(NetWorkerEvent::Diagnosed(checks)) => {
+                    self.net_disable_proxy = checks
+                        .iter()
+                        .any(|c| c.id == "proxy" && c.status != NetworkCheckStatus::Ok);
+                    self.net_checks = checks;
+                    self.net_busy = false;
+                    self.net_rx = None;
+                }
+                Ok(NetWorkerEvent::Repaired { summary, checks }) => {
+                    self.net_checks = checks;
+                    self.net_busy = false;
+                    self.net_rx = None;
+                    let ok_cnt = summary.succeeded.len();
+                    let fail_cnt = summary.failed.len();
+                    let mut text = if fail_cnt == 0 {
+                        format!("已完成 {ok_cnt} 项修复并重新检测")
+                    } else {
+                        format!(
+                            "已执行 {ok_cnt} 项，{} 项失败（{}）",
+                            fail_cnt,
+                            summary.failed.join("；")
+                        )
+                    };
+                    if summary.needs_reboot {
+                        text.push_str(" · 请重启电脑使 Winsock 重置生效");
+                    }
+                    self.net_repair_msg = Some((
+                        text,
+                        if fail_cnt == 0 {
+                            ToastKind::Success
+                        } else {
+                            ToastKind::Warning
+                        },
+                    ));
+                }
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    self.net_busy = false;
+                    self.net_rx = None;
+                }
+                Err(mpsc::TryRecvError::Empty) => {}
+            }
+        }
+
+        if !self.net_modal_open {
+            return;
+        }
+        let en = matches!(self.settings.language, Lang::EnUs);
+        let mut open = true;
+        let mut close_clicked = false;
+        let mut run_diagnose = false;
+        let mut run_repair = false;
+        let proxy_abnormal = self
+            .net_checks
+            .iter()
+            .any(|c| c.id == "proxy" && c.status != NetworkCheckStatus::Ok);
+
+        egui::Window::new(if en {
+            "Network Diagnostics & Repair"
+        } else {
+            "网络诊断与修复"
+        })
+        .open(&mut open)
+        .collapsible(false)
+        .resizable(false)
+        .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+        .frame(modal_frame(ctx, pal))
+        .show(ctx, |ui| {
+            ui.set_min_width(520.0);
+            ui.spacing_mut().item_spacing.y = 8.0;
+
+            if self.net_busy && self.net_checks.is_empty() {
+                ui.label(
+                    egui::RichText::new(if en {
+                        "Checking network adapters, proxy, DNS and connectivity…"
+                    } else {
+                        "正在检查本地网卡、代理设置、DNS 解析与外网连通性…"
+                    })
+                    .size(12.6)
+                    .color(pal.text_secondary),
+                );
+            } else {
+                egui::Frame::none()
+                    .fill(pal.bg_surface)
+                    .stroke(Stroke::new(1.0_f32, pal.border))
+                    .rounding(Rounding::same(8.0))
+                    .inner_margin(Margin::symmetric(12.0, 8.0))
+                    .show(ui, |ui| {
+                        ui.set_min_width(ui.available_width());
+                        ui.spacing_mut().item_spacing.y = 6.0;
+                        for item in &self.net_checks {
+                            let (badge_lbl, badge_col) = match item.status {
+                                NetworkCheckStatus::Ok => ("正常", pal.green),
+                                NetworkCheckStatus::Warning => ("警告", pal.orange),
+                                NetworkCheckStatus::Failed => ("故障", pal.red),
+                            };
+                            ui.allocate_ui_with_layout(
+                                Vec2::new(ui.available_width(), 22.0),
+                                egui::Layout::left_to_right(egui::Align::Center),
+                                |ui| {
+                                    ui.spacing_mut().item_spacing.x = 8.0;
+                                    status_badge(ui, badge_lbl, badge_col);
+                                    ui.label(
+                                        egui::RichText::new(item.title)
+                                            .size(12.6)
+                                            .strong()
+                                            .color(pal.text_primary),
+                                    );
+                                    ui.label(
+                                        egui::RichText::new(&item.detail)
+                                            .size(11.8)
+                                            .color(pal.text_secondary),
+                                    );
+                                },
+                            );
+                            if !item.suggestion.is_empty() {
+                                ui.label(
+                                    egui::RichText::new(format!("    {}", item.suggestion))
+                                        .size(11.2)
+                                        .color(pal.text_muted),
+                                );
+                            }
+                        }
+                    });
+            }
+
+            // Repair options
+            egui::Frame::none()
+                .fill(pal.bg_card)
+                .stroke(Stroke::new(1.0_f32, pal.border_light))
+                .rounding(Rounding::same(8.0))
+                .inner_margin(Margin::symmetric(12.0, 8.0))
+                .show(ui, |ui| {
+                    ui.set_min_width(ui.available_width());
+                    ui.spacing_mut().item_spacing.y = 4.0;
+                    ui.label(
+                        egui::RichText::new("修复选项（均安全可控，默认仅执行无风险项）")
+                            .size(12.0)
+                            .strong()
+                            .color(pal.text_primary),
+                    );
+                    let mut always_dns = true;
+                    ui.add_enabled(
+                        false,
+                        egui::Checkbox::new(&mut always_dns, "刷新 DNS 缓存（推荐，无需管理员权限）"),
+                    );
+                    if proxy_abnormal {
+                        ui.checkbox(&mut self.net_disable_proxy, "关闭异常系统代理（恢复直连）");
+                    }
+                    ui.checkbox(
+                        &mut self.net_refresh_arp,
+                        "重新注册 DNS 与清理 ARP 缓存（需管理员权限）",
+                    );
+                    ui.checkbox(
+                        &mut self.net_reset_winsock,
+                        "重置 Winsock 网络协议栈（需管理员权限，重启后生效）",
+                    );
+                });
+
+            if let Some((msg, kind)) = &self.net_repair_msg {
+                let col = match kind {
+                    ToastKind::Success => pal.green,
+                    ToastKind::Warning => pal.orange,
+                    ToastKind::Info => pal.accent,
+                };
+                ui.label(egui::RichText::new(msg).size(12.0).color(col).strong());
+            }
+
+            ui.add_space(4.0);
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                if primary_cta_button(
+                    ui,
+                    pal,
+                    None,
+                    if self.net_busy {
+                        "处理中…"
+                    } else if en {
+                        "Repair Now"
+                    } else {
+                        "执行修复"
+                    },
+                    !self.net_busy,
+                )
+                .clicked()
+                    && !self.net_busy
+                {
+                    run_repair = true;
+                }
+                if compact_pill_button(
+                    ui,
+                    pal,
+                    if en { "Recheck" } else { "重新检测" },
+                    false,
+                )
+                .clicked()
+                    && !self.net_busy
+                {
+                    run_diagnose = true;
+                }
+                if compact_pill_button(ui, pal, if en { "Close" } else { "关闭" }, false).clicked()
+                {
+                    close_clicked = true;
+                }
+            });
+        });
+
+        if run_diagnose {
+            self.start_network_diagnose();
+        } else if run_repair {
+            self.start_network_repair();
+        }
+        if !open || close_clicked {
+            self.net_modal_open = false;
         }
     }
 
@@ -224,19 +478,31 @@ impl WCleanerApp {
                                     self.toast = Some((msg, ToastKind::Info));
                                 }
                             }
-                            let is_balanced = self.active_power_high_perf == Some(false);
-                            let is_high_perf = self.active_power_high_perf == Some(true);
+                            let power_lbl = match (en, self.active_power_high_perf) {
+                                (true, Some(true)) => "Power: High Perf",
+                                (true, Some(false)) => "Power: Balanced",
+                                (true, None) => "Power: Custom",
+                                (false, Some(true)) => "电源：高性能",
+                                (false, Some(false)) => "电源：平衡",
+                                (false, None) => "电源：自定义",
+                            };
                             if compact_pill_button(
                                 ui,
                                 pal,
-                                if en { "Balanced" } else { "平衡电源" },
-                                is_balanced,
+                                power_lbl,
+                                self.active_power_high_perf == Some(true),
                             )
+                            .on_hover_text(if en {
+                                "Click to toggle between Balanced and High Performance power plans"
+                            } else {
+                                "点击在「平衡」与「高性能」电源计划之间切换"
+                            })
                             .clicked()
                             {
-                                match TweakDatabase::set_power_plan(false) {
+                                let target_high = self.active_power_high_perf != Some(true);
+                                match TweakDatabase::set_power_plan(target_high) {
                                     Ok(msg) => {
-                                        self.active_power_high_perf = Some(false);
+                                        self.active_power_high_perf = Some(target_high);
                                         self.toast = Some((msg, ToastKind::Success));
                                     }
                                     Err(e) => {
@@ -250,23 +516,12 @@ impl WCleanerApp {
                             if compact_pill_button(
                                 ui,
                                 pal,
-                                if en { "High Perf" } else { "高性能电源" },
-                                is_high_perf,
+                                if en { "Network Repair" } else { "网络诊断与修复" },
+                                self.net_modal_open,
                             )
                             .clicked()
                             {
-                                match TweakDatabase::set_power_plan(true) {
-                                    Ok(msg) => {
-                                        self.active_power_high_perf = Some(true);
-                                        self.toast = Some((msg, ToastKind::Success));
-                                    }
-                                    Err(e) => {
-                                        self.toast = Some((
-                                            format!("切换失败：{e}"),
-                                            ToastKind::Warning,
-                                        ));
-                                    }
-                                }
+                                self.open_network_repair_modal();
                             }
                         });
                     });
@@ -309,11 +564,11 @@ impl WCleanerApp {
 
                         let selected = self.tweak_selected.contains(&rule.id);
                         let (code, col) = match rule.category.as_str() {
-                            "Ads" => ("AD", pal.orange),
+                            "Ads" => (if en { "AD" } else { "广告" }, pal.orange),
                             "AI" => ("AI", pal.purple),
-                            "Privacy" => ("PRV", pal.green),
-                            "Gaming" => ("GAM", pal.red),
-                            _ => ("SYS", pal.accent),
+                            "Privacy" => (if en { "PRV" } else { "隐私" }, pal.green),
+                            "Gaming" => (if en { "GAM" } else { "游戏" }, pal.red),
+                            _ => (if en { "SYS" } else { "系统" }, pal.accent),
                         };
                         let (right_txt, right_col) = match state {
                             TweakState::Applied => (s.tweaks_applied, pal.green),
@@ -427,41 +682,51 @@ impl WCleanerApp {
                                 .max_rect(badge_rect)
                                 .layout(egui::Layout::left_to_right(egui::Align::Center)),
                         );
+                        let (src_badge, src_col) = match (item.scope, item.is_wow64) {
+                            ("HKLM", true) => (if en { "32" } else { "32位" }, pal.purple),
+                            ("HKLM", false) => (if en { "LM" } else { "全局" }, pal.accent),
+                            ("DIR", _) => (if en { "DIR" } else { "目录" }, pal.teal),
+                            _ => (if en { "CU" } else { "用户" }, pal.accent),
+                        };
                         draw_square_tag(
                             &mut badge_ui,
-                            if item.scope == "HKLM" { "LM" } else { "CU" },
-                            if item.enabled { pal.accent } else { pal.text_muted },
+                            src_badge,
+                            if item.enabled { src_col } else { pal.text_muted },
                         );
                         let text_x = rect.left() + 56.0;
-                        let max_chars = ((rect.width() - 210.0) / 7.2).max(24.0) as usize;
+                        let right_rect = Rect::from_min_max(
+                            Pos2::new(rect.right() - 196.0, rect.top()),
+                            Pos2::new(rect.right() - 14.0, rect.bottom()),
+                        );
+                        let text_max_right = (right_rect.left() - 12.0).max(text_x + 40.0);
+                        let title_col = if item.enabled {
+                            pal.text_primary
+                        } else {
+                            pal.text_muted
+                        };
                         if item.command.trim().is_empty() {
-                            ui.painter().text(
+                            paint_clipped_middle(
+                                ui.painter(),
                                 Pos2::new(text_x, rect.center().y),
-                                egui::Align2::LEFT_CENTER,
-                                truncate_middle(&item.name, max_chars),
+                                text_max_right,
+                                &item.name,
                                 egui::FontId::proportional(13.0),
-                                if item.enabled {
-                                    pal.text_primary
-                                } else {
-                                    pal.text_muted
-                                },
+                                title_col,
                             );
                         } else {
-                            ui.painter().text(
+                            paint_clipped_middle(
+                                ui.painter(),
                                 Pos2::new(text_x, rect.center().y - 8.5),
-                                egui::Align2::LEFT_CENTER,
-                                truncate_middle(&item.name, max_chars),
+                                text_max_right,
+                                &item.name,
                                 egui::FontId::proportional(13.0),
-                                if item.enabled {
-                                    pal.text_primary
-                                } else {
-                                    pal.text_muted
-                                },
+                                title_col,
                             );
-                            ui.painter().text(
+                            paint_clipped_middle(
+                                ui.painter(),
                                 Pos2::new(text_x, rect.center().y + 8.5),
-                                egui::Align2::LEFT_CENTER,
-                                truncate_middle(&item.command, max_chars + 16),
+                                text_max_right,
+                                &item.command,
                                 egui::FontId::proportional(11.2),
                                 pal.text_muted,
                             );
@@ -469,15 +734,12 @@ impl WCleanerApp {
                         if resp.hovered() && !item.command.is_empty() {
                             resp.on_hover_text(&item.command);
                         }
-                        let right_rect = Rect::from_min_max(
-                            Pos2::new(rect.right() - 144.0, rect.top()),
-                            Pos2::new(rect.right() - 14.0, rect.bottom()),
-                        );
                         let mut right_ui = ui.new_child(
                             egui::UiBuilder::new()
                                 .max_rect(right_rect)
                                 .layout(egui::Layout::right_to_left(egui::Align::Center)),
                         );
+                        right_ui.spacing_mut().item_spacing.x = 6.0;
                         let btn_lbl = if item.enabled {
                             if en { "Disable" } else { "禁用" }
                         } else if en {
@@ -489,18 +751,24 @@ impl WCleanerApp {
                         {
                             toggle_idx = Some(idx);
                         }
-                        right_ui.add_space(10.0);
-                        right_ui.label(
-                            egui::RichText::new(if item.enabled {
+                        status_badge(
+                            &mut right_ui,
+                            if item.enabled {
                                 if en { "Enabled" } else { "已启用" }
                             } else if en {
                                 "Disabled"
                             } else {
                                 "已禁用"
-                            })
-                            .size(12.0)
-                            .color(if item.enabled { pal.green } else { pal.text_muted }),
+                            },
+                            if item.enabled { pal.green } else { pal.text_muted },
                         );
+                        if !item.target_exists {
+                            status_badge(
+                                &mut right_ui,
+                                if en { "Missing" } else { "失效" },
+                                pal.orange,
+                            );
+                        }
                     }
                     if shown == 0 {
                         render_empty_state(
@@ -565,6 +833,7 @@ impl WCleanerApp {
                     for (idx, item) in entries.iter().enumerate() {
                         if !query.is_empty()
                             && !item.name.to_lowercase().contains(&query)
+                            && !item.location.to_lowercase().contains(&query)
                             && !item.command.to_lowercase().contains(&query)
                         {
                             continue;
@@ -595,40 +864,50 @@ impl WCleanerApp {
                         );
                         draw_square_tag(
                             &mut badge_ui,
-                            if item.hive == "HKLM" { "LM" } else { "CU" },
+                            if item.hive == "HKLM" {
+                                if en { "LM" } else { "全局" }
+                            } else if en {
+                                "CU"
+                            } else {
+                                "用户"
+                            },
                             if item.enabled { pal.purple } else { pal.text_muted },
                         );
                         let text_x = rect.left() + 56.0;
                         let title_text = format!("{}  ·  {}", item.name, item.location);
-                        let max_chars = ((rect.width() - 210.0) / 7.2).max(24.0) as usize;
+                        let right_rect = Rect::from_min_max(
+                            Pos2::new(rect.right() - 196.0, rect.top()),
+                            Pos2::new(rect.right() - 14.0, rect.bottom()),
+                        );
+                        let text_max_right = (right_rect.left() - 12.0).max(text_x + 40.0);
+                        let title_col = if item.enabled {
+                            pal.text_primary
+                        } else {
+                            pal.text_muted
+                        };
                         if item.command.trim().is_empty() {
-                            ui.painter().text(
+                            paint_clipped_middle(
+                                ui.painter(),
                                 Pos2::new(text_x, rect.center().y),
-                                egui::Align2::LEFT_CENTER,
-                                truncate_middle(&title_text, max_chars),
+                                text_max_right,
+                                &title_text,
                                 egui::FontId::proportional(13.0),
-                                if item.enabled {
-                                    pal.text_primary
-                                } else {
-                                    pal.text_muted
-                                },
+                                title_col,
                             );
                         } else {
-                            ui.painter().text(
+                            paint_clipped_middle(
+                                ui.painter(),
                                 Pos2::new(text_x, rect.center().y - 8.5),
-                                egui::Align2::LEFT_CENTER,
-                                truncate_middle(&title_text, max_chars),
+                                text_max_right,
+                                &title_text,
                                 egui::FontId::proportional(13.0),
-                                if item.enabled {
-                                    pal.text_primary
-                                } else {
-                                    pal.text_muted
-                                },
+                                title_col,
                             );
-                            ui.painter().text(
+                            paint_clipped_middle(
+                                ui.painter(),
                                 Pos2::new(text_x, rect.center().y + 8.5),
-                                egui::Align2::LEFT_CENTER,
-                                truncate_middle(&item.command, max_chars + 16),
+                                text_max_right,
+                                &item.command,
                                 egui::FontId::proportional(11.2),
                                 pal.text_muted,
                             );
@@ -636,15 +915,12 @@ impl WCleanerApp {
                         if resp.hovered() && !item.command.is_empty() {
                             resp.on_hover_text(&item.command);
                         }
-                        let right_rect = Rect::from_min_max(
-                            Pos2::new(rect.right() - 144.0, rect.top()),
-                            Pos2::new(rect.right() - 14.0, rect.bottom()),
-                        );
                         let mut right_ui = ui.new_child(
                             egui::UiBuilder::new()
                                 .max_rect(right_rect)
                                 .layout(egui::Layout::right_to_left(egui::Align::Center)),
                         );
+                        right_ui.spacing_mut().item_spacing.x = 6.0;
                         let btn_lbl = if item.enabled {
                             if en { "Disable" } else { "禁用" }
                         } else if en {
@@ -656,18 +932,24 @@ impl WCleanerApp {
                         {
                             toggle_idx = Some(idx);
                         }
-                        right_ui.add_space(10.0);
-                        right_ui.label(
-                            egui::RichText::new(if item.enabled {
+                        status_badge(
+                            &mut right_ui,
+                            if item.enabled {
                                 if en { "Enabled" } else { "已启用" }
                             } else if en {
                                 "Disabled"
                             } else {
                                 "已禁用"
-                            })
-                            .size(12.0)
-                            .color(if item.enabled { pal.green } else { pal.text_muted }),
+                            },
+                            if item.enabled { pal.green } else { pal.text_muted },
                         );
+                        if !item.target_exists {
+                            status_badge(
+                                &mut right_ui,
+                                if en { "Missing" } else { "失效" },
+                                pal.orange,
+                            );
+                        }
                     }
                     if shown == 0 {
                         render_empty_state(
