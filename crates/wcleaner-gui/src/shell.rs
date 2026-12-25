@@ -149,37 +149,18 @@ impl WCleanerApp {
         let (headline, sub_left, sub_right, cta_icon, cta_label, cta_action) = match self.tab {
             ActiveTab::Overview => {
                 let en = matches!(self.settings.language, Lang::EnUs);
-                if self.busy {
-                    (
-                        if en {
-                            "Running System Checkup…".to_string()
-                        } else {
-                            "正在执行全面体检…".to_string()
-                        },
-                        String::new(),
-                        String::new(),
-                        Some(VecIcon::Ban),
-                        s.btn_cancel.to_string(),
-                        0u8,
-                    )
-                } else {
-                    (
-                        if en {
-                            "System Overview".to_string()
-                        } else {
-                            "状态总览".to_string()
-                        },
-                        String::new(),
-                        String::new(),
-                        Some(VecIcon::Search),
-                        if en {
-                            "Full Checkup".to_string()
-                        } else {
-                            "一键全面体检".to_string()
-                        },
-                        15u8,
-                    )
-                }
+                (
+                    if en {
+                        "System Overview".to_string()
+                    } else {
+                        "状态总览".to_string()
+                    },
+                    String::new(),
+                    String::new(),
+                    None,
+                    String::new(),
+                    255u8,
+                )
             }
             ActiveTab::LargeFiles => {
                 let en = matches!(self.settings.language, Lang::EnUs);
@@ -630,7 +611,7 @@ impl WCleanerApp {
                                         {
                                             self.cancel_current_task();
                                         }
-                                    } else if {
+                                    } else if !cta_label.is_empty() && {
                                         let cta_enabled = if cta_action == 13 {
                                             !self.mig_source_input.trim().is_empty()
                                                 && !self.mig_target_input.trim().is_empty()
@@ -699,7 +680,6 @@ impl WCleanerApp {
                                             }
                                             13 => self.start_migration_precheck(),
                                             14 => self.mig_confirm_open = true,
-                                            15 => self.start_overview_check(),
                                             16 => self.start_scan_large_files(),
                                             17 => self.start_scan_empty_folders(),
                                             _ => {}

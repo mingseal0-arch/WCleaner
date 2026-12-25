@@ -24,15 +24,21 @@ const WIN_SAFE_SUBPATHS: &[&str] = &[
     r"\softwaredistribution\download\",
     r"\softwaredistribution\deliveryoptimization\",
     r"\softwaredistribution\datastore\logs\",
+    r"\softwaredistribution\reportingevents.log",
     r"\serviceprofiles\networkservice\appdata\local\microsoft\windows\deliveryoptimization\",
+    r"\serviceprofiles\networkservice\appdata\local\temp\",
+    r"\serviceprofiles\localservice\appdata\local\temp\",
     r"\serviceprofiles\localservice\appdata\local\fontcache\",
     r"\temp\",
+    r"\cbstemp\",
     r"\logs\",
     r"\panther\",
     r"\debug\",
     r"\prefetch\",
     r"\memory.dmp",
     r"\system32\logfiles\",
+    r"\system32\wdi\logfiles\",
+    r"\system32\sleepstudy\",
     r"\downloaded program files\",
     r"\minidump\",
     r"\livekernelreports\",
@@ -58,7 +64,14 @@ pub fn is_system_critical_path(path: &Path) -> bool {
                 } else {
                     rest.to_string()
                 };
-                return !WIN_SAFE_SUBPATHS.iter().any(|p| rest.starts_with(p));
+                let rest_dir = if rest.ends_with('\\') {
+                    rest.clone()
+                } else {
+                    format!("{rest}\\")
+                };
+                return !WIN_SAFE_SUBPATHS
+                    .iter()
+                    .any(|p| rest.starts_with(p) || rest_dir.starts_with(p));
             }
         }
         // Never let a rule sweep WCleaner's own data directory.
@@ -784,6 +797,25 @@ mod tests {
         assert!(!is_protected_path(
             r"C:\Users\X\AppData\Local\Google\Chrome\User Data\Default\Cache\f_0001"
         ));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn safe_windows_cache_dirs_match_without_trailing_slash() {
+        assert!(!is_system_critical_path(Path::new(r"C:\Windows\Temp")));
+        assert!(!is_system_critical_path(Path::new(r"C:\Windows\Logs")));
+        assert!(!is_system_critical_path(Path::new(r"C:\Windows\Panther")));
+        assert!(!is_system_critical_path(Path::new(r"C:\Windows\Prefetch")));
+        assert!(!is_system_critical_path(Path::new(r"C:\Windows\CbsTemp")));
+        assert!(!is_system_critical_path(Path::new(
+            r"C:\Windows\SoftwareDistribution\Download"
+        )));
+        assert!(!is_system_critical_path(Path::new(r"C:\Windows\Minidump")));
+        assert!(!is_system_critical_path(Path::new(
+            r"C:\Windows\System32\LogFiles"
+        )));
+        assert!(is_system_critical_path(Path::new(r"C:\Windows")));
+        assert!(is_system_critical_path(Path::new(r"C:\Windows\System32")));
     }
 
     #[test]

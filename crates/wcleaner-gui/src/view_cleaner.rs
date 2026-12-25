@@ -57,6 +57,28 @@ impl WCleanerApp {
                                     ),
                                 ];
                                 segmented_pills_inline(ui, pal, &mut self.cleaner_filter, &opts);
+                                if self.cleaner_filter == CleanerFilter::CustomSelect {
+                                    ui.add_space(6.0);
+                                    let all_sel = !self.direct_catalog.is_empty()
+                                        && self.direct_catalog_selected.len()
+                                            == self.direct_catalog.len();
+                                    let sel_lbl = if all_sel {
+                                        s.select_none
+                                    } else {
+                                        s.select_all
+                                    };
+                                    if compact_pill_button(ui, pal, sel_lbl, false).clicked() {
+                                        if all_sel {
+                                            self.direct_catalog_selected.clear();
+                                        } else {
+                                            self.direct_catalog_selected = self
+                                                .direct_catalog
+                                                .iter()
+                                                .map(|i| i.id.clone())
+                                                .collect();
+                                        }
+                                    }
+                                }
                             }
 
                             // Right side: Cleaning mode + Quarantine manager
@@ -210,26 +232,23 @@ impl WCleanerApp {
                                 );
 
                                 let right_w = 158.0;
-                                let left_rect = Rect::from_min_max(
-                                    Pos2::new(rect.left() + 14.0, rect.top() + 4.0),
-                                    Pos2::new(
-                                        (rect.right() - right_w - 10.0).max(rect.left() + 140.0),
-                                        rect.bottom() - 4.0,
-                                    ),
-                                );
                                 let right_rect = Rect::from_min_max(
                                     Pos2::new(rect.right() - right_w, rect.top()),
                                     Pos2::new(rect.right() - 14.0, rect.bottom()),
                                 );
 
-                                let mut left_ui = ui.new_child(
+                                let badge_rect = Rect::from_min_max(
+                                    Pos2::new(rect.left() + 14.0, rect.top()),
+                                    Pos2::new(rect.left() + 86.0, rect.bottom()),
+                                );
+                                let mut badge_ui = ui.new_child(
                                     egui::UiBuilder::new()
-                                        .max_rect(left_rect)
+                                        .max_rect(badge_rect)
                                         .layout(egui::Layout::left_to_right(egui::Align::Center)),
                                 );
-                                left_ui.spacing_mut().item_spacing.x = 10.0;
-                                draw_vector_checkbox(&mut left_ui, pal, selected);
-                                draw_square_tag(&mut left_ui, item.category.badge(), tag_col);
+                                badge_ui.spacing_mut().item_spacing.x = 10.0;
+                                draw_vector_checkbox(&mut badge_ui, pal, selected);
+                                draw_square_tag(&mut badge_ui, item.category.badge(), tag_col);
 
                                 let full_desc = item.display_desc(lang);
                                 let sub_text = if item.file_count > 0 {
@@ -241,27 +260,26 @@ impl WCleanerApp {
                                 } else {
                                     full_desc.to_string()
                                 };
-                                left_ui.vertical(|ui| {
-                                    ui.spacing_mut().item_spacing.y = 2.0;
-                                    ui.add(
-                                        egui::Label::new(
-                                            egui::RichText::new(item.display_name(lang))
-                                                .size(13.2)
-                                                .strong()
-                                                .color(pal.text_primary),
-                                        )
-                                        .truncate(),
-                                    );
-                                    ui.add(
-                                        egui::Label::new(
-                                            egui::RichText::new(&sub_text)
-                                                .size(11.4)
-                                                .color(pal.text_muted),
-                                        )
-                                        .truncate(),
-                                    )
-                                    .on_hover_text(&sub_text);
-                                });
+                                let text_x = rect.left() + 92.0;
+                                let max_chars =
+                                    ((rect.width() - right_w - 110.0) / 7.2).max(20.0) as usize;
+                                ui.painter().text(
+                                    Pos2::new(text_x, rect.center().y - 9.0),
+                                    egui::Align2::LEFT_CENTER,
+                                    truncate_middle(item.display_name(lang), max_chars),
+                                    egui::FontId::proportional(13.2),
+                                    pal.text_primary,
+                                );
+                                ui.painter().text(
+                                    Pos2::new(text_x, rect.center().y + 9.0),
+                                    egui::Align2::LEFT_CENTER,
+                                    truncate_middle(&sub_text, max_chars + 16),
+                                    egui::FontId::proportional(11.3),
+                                    pal.text_muted,
+                                );
+                                if resp.hovered() {
+                                    resp.clone().on_hover_text(&sub_text);
+                                }
 
                                 let expanded =
                                     self.direct_expanded_id.as_deref() == Some(item.id.as_str());
@@ -373,11 +391,7 @@ impl WCleanerApp {
                                 });
                         }
 
-                        for cat in [
-                            CleanCategory::Windows,
-                            CleanCategory::Browser,
-                            CleanCategory::App,
-                        ] {
+                        for cat in CleanCategory::ALL {
                             let group: Vec<&wcleaner_core::direct_cleaner::DirectCleanItem> = self
                                 .direct_catalog
                                 .iter()
@@ -444,47 +458,43 @@ impl WCleanerApp {
                                     Stroke::new(1.0_f32, pal.border_light),
                                 );
                                 let right_w = 72.0;
-                                let left_rect = Rect::from_min_max(
-                                    Pos2::new(rect.left() + 14.0, rect.top() + 4.0),
-                                    Pos2::new(
-                                        (rect.right() - right_w - 8.0).max(rect.left() + 140.0),
-                                        rect.bottom() - 4.0,
-                                    ),
-                                );
                                 let right_rect = Rect::from_min_max(
                                     Pos2::new(rect.right() - right_w, rect.top()),
                                     Pos2::new(rect.right() - 14.0, rect.bottom()),
                                 );
-                                let mut left_ui = ui.new_child(
+                                let badge_w = if is_default { 52.0 } else { 86.0 };
+                                let badge_rect = Rect::from_min_max(
+                                    Pos2::new(rect.left() + 14.0, rect.top()),
+                                    Pos2::new(rect.left() + badge_w, rect.bottom()),
+                                );
+                                let mut badge_ui = ui.new_child(
                                     egui::UiBuilder::new()
-                                        .max_rect(left_rect)
+                                        .max_rect(badge_rect)
                                         .layout(egui::Layout::left_to_right(egui::Align::Center)),
                                 );
-                                left_ui.spacing_mut().item_spacing.x = 10.0;
+                                badge_ui.spacing_mut().item_spacing.x = 10.0;
                                 if !is_default {
-                                    draw_vector_checkbox(&mut left_ui, pal, selected);
+                                    draw_vector_checkbox(&mut badge_ui, pal, selected);
                                 }
-                                draw_square_tag(&mut left_ui, item.category.badge(), tag_col);
-                                left_ui.vertical(|ui| {
-                                    ui.spacing_mut().item_spacing.y = 1.5;
-                                    ui.add(
-                                        egui::Label::new(
-                                            egui::RichText::new(item.display_name(lang))
-                                                .size(13.0)
-                                                .strong()
-                                                .color(pal.text_primary),
-                                        )
-                                        .truncate(),
-                                    );
-                                    ui.add(
-                                        egui::Label::new(
-                                            egui::RichText::new(item.display_desc(lang))
-                                                .size(11.3)
-                                                .color(pal.text_muted),
-                                        )
-                                        .truncate(),
-                                    );
-                                });
+                                draw_square_tag(&mut badge_ui, item.category.badge(), tag_col);
+                                let text_x = rect.left() + badge_w + 6.0;
+                                let max_chars =
+                                    ((rect.width() - right_w - badge_w - 24.0) / 7.2).max(20.0)
+                                        as usize;
+                                ui.painter().text(
+                                    Pos2::new(text_x, rect.center().y - 8.5),
+                                    egui::Align2::LEFT_CENTER,
+                                    truncate_middle(item.display_name(lang), max_chars),
+                                    egui::FontId::proportional(13.0),
+                                    pal.text_primary,
+                                );
+                                ui.painter().text(
+                                    Pos2::new(text_x, rect.center().y + 8.5),
+                                    egui::Align2::LEFT_CENTER,
+                                    truncate_middle(item.display_desc(lang), max_chars + 16),
+                                    egui::FontId::proportional(11.3),
+                                    pal.text_muted,
+                                );
                                 let mut right_ui = ui.new_child(
                                     egui::UiBuilder::new()
                                         .max_rect(right_rect)
@@ -515,24 +525,6 @@ impl WCleanerApp {
                             }
                         }
 
-                        // Mention merged AI & Dev cache scan at bottom
-                        egui::Frame::none()
-                            .fill(pal.bg_surface)
-                            .inner_margin(Margin::symmetric(14.0, 8.0))
-                            .show(ui, |ui| {
-                                ui.horizontal(|ui| {
-                                    status_badge(ui, "AI", pal.orange);
-                                    ui.label(
-                                        egui::RichText::new(if en {
-                                            "AI & Dev caches (Ollama / HuggingFace / pip / npm / cargo / Cursor) are scanned automatically."
-                                        } else {
-                                            "AI 与开发缓存（Ollama / HuggingFace / pip / npm / cargo / Cursor 等）将在扫描时自动合并检查。"
-                                        })
-                                        .size(12.0)
-                                        .color(pal.text_secondary),
-                                    );
-                                });
-                            });
                     }
                 });
         });

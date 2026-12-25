@@ -200,12 +200,6 @@ pub(crate) enum WorkerEvent {
     },
     MigrationPrechecked(wcleaner_core::migration::PrecheckReport),
     MigrationExecuted(Result<wcleaner_core::migration::MigrationRecord, String>),
-    OverviewChecked {
-        cache_count: usize,
-        cache_bytes: u64,
-        reg_count: usize,
-        orphan_count: usize,
-    },
     LargeFilesScanned(Vec<wcleaner_core::large_files::LargeFileEntry>),
     EmptyFoldersScanned(Vec<PathBuf>),
 }

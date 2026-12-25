@@ -99,6 +99,7 @@ pub struct DirectCleanSummary {
     pub quarantined_files: usize,
     pub quarantined_bytes: u64,
     pub failed_files: usize,
+    pub needs_elevation: bool,
     pub cleaned_ids: Vec<String>,
 }
 
@@ -623,10 +624,59 @@ const BROWSER_ROOTS: &[BrowserRoot] = &[
     },
     BrowserRoot {
         id: "br_opera",
-        name_zh: "Opera / Opera GX 缓存",
-        name_en: "Opera / Opera GX Cache",
+        name_zh: "Opera 浏览器缓存",
+        name_en: "Opera Browser Cache",
         user_data_env: "%APPDATA%\\Opera Software\\Opera Stable",
         is_firefox: false,
+    },
+    BrowserRoot {
+        id: "br_opera_gx",
+        name_zh: "Opera GX 浏览器缓存",
+        name_en: "Opera GX Browser Cache",
+        user_data_env: "%APPDATA%\\Opera Software\\Opera GX Stable",
+        is_firefox: false,
+    },
+    BrowserRoot {
+        id: "br_arc",
+        name_zh: "Arc 浏览器缓存",
+        name_en: "Arc Browser Cache",
+        user_data_env: "%LOCALAPPDATA%\\Packages\\TheBrowserCompany.Arc_ttt1ap7aakyb4\\LocalCache\\Local\\Arc\\User Data",
+        is_firefox: false,
+    },
+    BrowserRoot {
+        id: "br_chromium",
+        name_zh: "Chromium 浏览器缓存",
+        name_en: "Chromium Browser Cache",
+        user_data_env: "%LOCALAPPDATA%\\Chromium\\User Data",
+        is_firefox: false,
+    },
+    BrowserRoot {
+        id: "br_sogou",
+        name_zh: "搜狗浏览器缓存",
+        name_en: "Sogou Browser Cache",
+        user_data_env: "%APPDATA%\\SogouExplorer\\Webkit\\Default",
+        is_firefox: false,
+    },
+    BrowserRoot {
+        id: "br_2345",
+        name_zh: "2345 加速浏览器缓存",
+        name_en: "2345 Explorer Cache",
+        user_data_env: "%LOCALAPPDATA%\\2345Explorer\\User Data",
+        is_firefox: false,
+    },
+    BrowserRoot {
+        id: "br_cent",
+        name_zh: "CentBrowser 百分浏览器缓存",
+        name_en: "CentBrowser Cache",
+        user_data_env: "%LOCALAPPDATA%\\CentBrowser\\User Data",
+        is_firefox: false,
+    },
+    BrowserRoot {
+        id: "br_floorp",
+        name_zh: "Floorp / Zen / Waterfox 缓存",
+        name_en: "Floorp / Zen / Waterfox Cache",
+        user_data_env: "%LOCALAPPDATA%\\zen\\Profiles",
+        is_firefox: true,
     },
     BrowserRoot {
         id: "br_360",
@@ -836,6 +886,19 @@ pub fn catalog_items() -> Vec<DirectCleanItem> {
             ai_item: None,
         });
     }
+    out.push(DirectCleanItem {
+        id: "ai_dev_all".into(),
+        category: CleanCategory::AiDev,
+        name_zh: "AI 与开发缓存（含国产 AI 工具过程文件）".into(),
+        name_en: "AI & Dev Caches (incl. Chinese AI process files)".into(),
+        desc_zh: "扫描 CodeBuddy / Trae / Qoder / 剪映 / 豆包 / 元宝 / ima / Claude / Gemini 等过程文件与开发缓存".into(),
+        desc_en: "Scans CodeBuddy, Trae, Qoder, Jianying, Doubao, Yuanbao, Claude, Gemini and dev caches".into(),
+        paths: Vec::new(),
+        size: 0,
+        file_count: 0,
+        default_selected: true,
+        ai_item: None,
+    });
     out
 }
 
@@ -1002,28 +1065,64 @@ pub fn scan_all(cancel: &AtomicBool, enabled_ids: Option<&HashSet<String>>) -> V
         }
     }
 
-    // 2b. Auto-discover Windows system temp / crash / CBS caches that may be non-empty.
+    // 2b. Individual Windows system temp / crash / CBS / WDI / SleepStudy caches
+    // (now allowed properly by is_system_critical_path trailing-slash fix).
     if !cancel.load(Ordering::Relaxed)
         && enabled_ids.is_none_or(|s| s.contains("win_crash_wer") || s.contains("win_logs"))
     {
-        let mut sys_extra_paths = Vec::new();
-        let mut sys_extra_size = 0u64;
-        let mut sys_extra_files = 0u64;
         let already: HashSet<String> = results
             .iter()
             .flat_map(|r| r.paths.iter().map(|p| p.to_string_lossy().to_ascii_lowercase()))
             .collect();
-        for p_str in [
-            r"C:\Windows\CbsTemp",
-            r"C:\Windows\LiveKernelReports",
-            r"C:\Windows\Minidump",
-            r"C:\Windows\ServiceProfiles\NetworkService\AppData\Local\Temp",
-            r"C:\Windows\ServiceProfiles\LocalService\AppData\Local\Temp",
-            r"C:\ProgramData\Microsoft\Windows\WER\ReportArchive",
-            r"C:\ProgramData\Microsoft\Windows\WER\ReportQueue",
-        ] {
-            let p = PathBuf::from(p_str);
-            if !p.is_dir() || is_system_critical_path(&p) {
+        let extra_sys: &[(&str, &str, &str, &str)] = &[
+            (
+                "win_cbstemp",
+                r"C:\Windows\CbsTemp",
+                "Windows 组件服务临时缓存 (CbsTemp)",
+                "Windows CBS Temp",
+            ),
+            (
+                "win_wdi_logs",
+                r"C:\Windows\System32\WDI\LogFiles",
+                "Windows 诊断日志 (WDI\\LogFiles)",
+                "Windows Diagnostic Logs",
+            ),
+            (
+                "win_sleepstudy",
+                r"C:\Windows\System32\SleepStudy",
+                "Windows 电源睡眠报告 (SleepStudy)",
+                "Windows SleepStudy Reports",
+            ),
+            (
+                "win_net_temp",
+                r"C:\Windows\ServiceProfiles\NetworkService\AppData\Local\Temp",
+                "NetworkService 系统服务临时文件",
+                "NetworkService Temp",
+            ),
+            (
+                "win_local_temp",
+                r"C:\Windows\ServiceProfiles\LocalService\AppData\Local\Temp",
+                "LocalService 系统服务临时文件",
+                "LocalService Temp",
+            ),
+            (
+                "win_update_report_log",
+                r"C:\Windows\SoftwareDistribution\ReportingEvents.log",
+                "Windows 更新事件日志 (ReportingEvents.log)",
+                "Windows Update Reporting Log",
+            ),
+            (
+                "win_user_wer",
+                r"%LOCALAPPDATA%\Microsoft\Windows\WER",
+                "用户级 Windows 错误报告",
+                "User Windows Error Reports",
+            ),
+        ];
+        for &(id, raw_p, name_zh, name_en) in extra_sys {
+            let Some(p) = expand_env(raw_p) else {
+                continue;
+            };
+            if !p.exists() || is_system_critical_path(&p) {
                 continue;
             }
             let key = p.to_string_lossy().to_ascii_lowercase();
@@ -1032,30 +1131,25 @@ pub fn scan_all(cancel: &AtomicBool, enabled_ids: Option<&HashSet<String>>) -> V
             }
             let (b, f) = measure_path(&p, cancel);
             if b > 0 {
-                sys_extra_size = sys_extra_size.saturating_add(b);
-                sys_extra_files = sys_extra_files.saturating_add(f);
-                sys_extra_paths.push(p);
+                results.push(DirectCleanItem {
+                    id: id.into(),
+                    category: CleanCategory::Windows,
+                    name_zh: name_zh.into(),
+                    name_en: name_en.into(),
+                    desc_zh: p.to_string_lossy().to_string(),
+                    desc_en: p.to_string_lossy().to_string(),
+                    paths: vec![p],
+                    size: b,
+                    file_count: f,
+                    default_selected: true,
+                    ai_item: None,
+                });
             }
-        }
-        if sys_extra_size > 0 {
-            results.push(DirectCleanItem {
-                id: "win_extra_sys".into(),
-                category: CleanCategory::Windows,
-                name_zh: "系统转储与服务临时文件".into(),
-                name_en: "System Crash Dumps & Service Temp".into(),
-                desc_zh: format!("命中 {} 个系统临时与错误报告目录", sys_extra_paths.len()),
-                desc_en: format!("{} system temp & dump folders", sys_extra_paths.len()),
-                paths: sys_extra_paths,
-                size: sys_extra_size,
-                file_count: sys_extra_files,
-                default_selected: true,
-                ai_item: None,
-            });
         }
     }
 
-    // 2c. Generic Electron/Chromium/WebView2 & Updater pending installer discovery
-    // across ALL installed desktop apps in %APPDATA% and %LOCALAPPDATA%.
+    // 2c. Per-app Electron/Chromium/WebView2, vendor depth-2, updater pending
+    // installers, and ~/.cache/* discovery (each app reported as its own clear row!).
     if !cancel.load(Ordering::Relaxed) {
         let already: HashSet<String> = results
             .iter()
@@ -1070,14 +1164,6 @@ pub fn scan_all(cancel: &AtomicBool, enabled_ids: Option<&HashSet<String>>) -> V
             })
         };
 
-        let mut app_cache_paths = Vec::new();
-        let mut app_cache_size = 0u64;
-        let mut app_cache_files = 0u64;
-
-        let mut updater_paths = Vec::new();
-        let mut updater_size = 0u64;
-        let mut updater_files = 0u64;
-
         let safe_cache_subs = [
             "Cache",
             "Code Cache",
@@ -1085,12 +1171,36 @@ pub fn scan_all(cancel: &AtomicBool, enabled_ids: Option<&HashSet<String>>) -> V
             "DawnCache",
             "DawnGraphiteCache",
             "DawnWebGPUCache",
+            "CachedData",
+            "CachedExtensionVSIXs",
             "CrashDumps",
             "Crashpad",
+            "CrashReports",
+            "ShaderCache",
+            "logs",
+            "Logs",
             r"Service Worker\CacheStorage",
             r"EBWebView\Default\Cache",
             r"EBWebView\Default\Code Cache",
             r"EBWebView\Default\GPUCache",
+        ];
+
+        const MIN_APP_CACHE_BYTES: u64 = 128 * 1024; // 128 KB for crisp detail
+        let mut per_app: std::collections::BTreeMap<String, (Vec<PathBuf>, u64, u64)> =
+            std::collections::BTreeMap::new();
+        let mut updaters: Vec<(String, PathBuf, u64, u64)> = Vec::new();
+
+        let vendor_containers = [
+            "tencent",
+            "jetbrains",
+            "adobe",
+            "netEase",
+            "netease",
+            "kingsoft",
+            "bytedance",
+            "baidu",
+            "alibaba",
+            "unity",
         ];
 
         for root_opt in [dirs::config_dir(), dirs::data_local_dir()] {
@@ -1108,90 +1218,161 @@ pub fn scan_all(cancel: &AtomicBool, enabled_ids: Option<&HashSet<String>>) -> V
                 if !app_dir.is_dir() {
                     continue;
                 }
-                let app_name = entry.file_name().to_string_lossy().to_ascii_lowercase();
+                let raw_name = entry.file_name().to_string_lossy().to_string();
+                let app_lower = raw_name.to_ascii_lowercase();
                 if matches!(
-                    app_name.as_str(),
+                    app_lower.as_str(),
                     "temp" | "packages" | "microsoft" | "google" | "mozilla" | "wcleaner"
                 ) {
                     continue;
                 }
                 // Electron auto-updater leftover installers (`*-updater\pending`)
-                if app_name.ends_with("-updater") {
+                if app_lower.ends_with("-updater") {
                     let pending = app_dir.join("pending");
                     if pending.is_dir()
                         && !is_system_critical_path(&pending)
                         && !is_already_covered(&pending)
                     {
                         let (b, f) = measure_path(&pending, cancel);
-                        if b > 0 {
-                            updater_size = updater_size.saturating_add(b);
-                            updater_files = updater_files.saturating_add(f);
-                            updater_paths.push(pending);
+                        if b >= MIN_APP_CACHE_BYTES {
+                            updaters.push((raw_name, pending, b, f));
                         }
                     }
                     continue;
                 }
-                for sub in safe_cache_subs {
-                    let c = app_dir.join(sub);
-                    if !c.is_dir() || is_system_critical_path(&c) || is_already_covered(&c) {
-                        continue;
+
+                // Collect candidate app directories (depth 1 + depth 2 for vendor folders)
+                let mut targets: Vec<(String, PathBuf)> = vec![(raw_name.clone(), app_dir.clone())];
+                if vendor_containers.contains(&app_lower.as_str()) {
+                    if let Ok(sub_rd) = std::fs::read_dir(&app_dir) {
+                        for sub_entry in sub_rd.flatten() {
+                            let sp = sub_entry.path();
+                            if sp.is_dir() {
+                                let sn = sub_entry.file_name().to_string_lossy().to_string();
+                                targets.push((format!("{raw_name} / {sn}"), sp));
+                            }
+                        }
                     }
-                    let (b, f) = measure_path(&c, cancel);
-                    if b >= 1024 * 1024 {
-                        app_cache_size = app_cache_size.saturating_add(b);
-                        app_cache_files = app_cache_files.saturating_add(f);
-                        app_cache_paths.push(c);
+                }
+
+                for (label, target_dir) in targets {
+                    for sub in safe_cache_subs {
+                        let c = target_dir.join(sub);
+                        if !c.is_dir() || is_system_critical_path(&c) || is_already_covered(&c) {
+                            continue;
+                        }
+                        let (b, f) = measure_path(&c, cancel);
+                        if b >= MIN_APP_CACHE_BYTES {
+                            let slot = per_app
+                                .entry(label.clone())
+                                .or_insert_with(|| (Vec::new(), 0, 0));
+                            slot.0.push(c);
+                            slot.1 = slot.1.saturating_add(b);
+                            slot.2 = slot.2.saturating_add(f);
+                        }
                     }
                 }
             }
         }
 
-        if app_cache_size > 0 {
+        for (app_label, (paths, size, files)) in per_app {
+            let safe_id = app_label
+                .to_ascii_lowercase()
+                .replace([' ', '/', '\\'], "_");
             results.push(DirectCleanItem {
-                id: "app_auto_electron".into(),
+                id: format!("app_auto_{safe_id}"),
                 category: CleanCategory::App,
-                name_zh: "桌面应用通用缓存 (自动识别)".into(),
-                name_en: "Auto-Discovered App Caches".into(),
+                name_zh: format!("{app_label} 缓存"),
+                name_en: format!("{app_label} Cache"),
                 desc_zh: format!(
-                    "自动识别 {} 个应用 Cache / Code Cache / GPUCache / WebView2 缓存目录（不删账号与数据）",
-                    app_cache_paths.len()
+                    "命中 {} 个缓存目录（不删账号、配置与聊天记录）",
+                    paths.len()
                 ),
-                desc_en: format!(
-                    "{} auto-discovered app Cache / GPUCache / WebView2 folders",
-                    app_cache_paths.len()
-                ),
-                paths: app_cache_paths,
-                size: app_cache_size,
-                file_count: app_cache_files,
+                desc_en: format!("{} cache folders (keeps settings & user data)", paths.len()),
+                paths,
+                size,
+                file_count: files,
                 default_selected: true,
                 ai_item: None,
             });
         }
-        if updater_size > 0 {
+
+        for (upd_name, pending, size, files) in updaters {
+            let app_clean = upd_name
+                .strip_suffix("-updater")
+                .unwrap_or(&upd_name)
+                .to_string();
+            let safe_id = upd_name.to_ascii_lowercase().replace([' ', '-'], "_");
             results.push(DirectCleanItem {
-                id: "app_auto_updaters".into(),
+                id: format!("upd_auto_{safe_id}"),
                 category: CleanCategory::App,
-                name_zh: "应用更新残留安装包 (自动识别)".into(),
-                name_en: "Leftover App Updater Installers".into(),
-                desc_zh: format!(
-                    "命中 {} 个 *-updater\\pending 安装包缓存目录",
-                    updater_paths.len()
-                ),
-                desc_en: format!("{} *-updater\\pending installer folders", updater_paths.len()),
-                paths: updater_paths,
-                size: updater_size,
-                file_count: updater_files,
+                name_zh: format!("{app_clean} 更新残留安装包"),
+                name_en: format!("{app_clean} Updater Installers"),
+                desc_zh: "应用历史更新残留安装包缓存（点击「查看」展开路径）".into(),
+                desc_en: "Leftover updater installer cache (click View for path)".into(),
+                paths: vec![pending],
+                size,
+                file_count: files,
                 default_selected: true,
                 ai_item: None,
             });
+        }
+
+        // Per-subdirectory discovery inside %USERPROFILE%\.cache\*
+        if enabled_ids.is_none_or(|s| s.contains("ai_dev_all")) {
+            if let Some(cache_home) = expand_env("%USERPROFILE%\\.cache") {
+                if let Ok(rd) = std::fs::read_dir(&cache_home) {
+                    for entry in rd.flatten() {
+                        if cancel.load(Ordering::Relaxed) {
+                            break;
+                        }
+                        let p = entry.path();
+                        if !p.is_dir() || is_system_critical_path(&p) || is_already_covered(&p) {
+                            continue;
+                        }
+                        let (b, f) = measure_path(&p, cancel);
+                        if b >= MIN_APP_CACHE_BYTES {
+                            let cname = entry.file_name().to_string_lossy().to_string();
+                            let safe_id = cname.to_ascii_lowercase().replace([' ', '-'], "_");
+                            results.push(DirectCleanItem {
+                                id: format!("dotcache_{safe_id}"),
+                                category: CleanCategory::AiDev,
+                                name_zh: format!(".cache / {cname} 缓存"),
+                                name_en: format!(".cache / {cname}"),
+                                desc_zh: "用户 .cache 目录下可重建缓存（点击「查看」展开路径）".into(),
+                                desc_en: "Rebuildable user .cache directory (click View for path)".into(),
+                                paths: vec![p],
+                                size: b,
+                                file_count: f,
+                                default_selected: true,
+                                ai_item: None,
+                            });
+                        }
+                    }
+                }
+            }
         }
     }
 
-    // 3. AI & development caches merged directly into the same unified scan
-    if !cancel.load(Ordering::Relaxed) {
+    // 3. AI & development caches + AI agent process files merged cleanly (deduplicated)
+    if !cancel.load(Ordering::Relaxed)
+        && enabled_ids.is_none_or(|s| s.contains("ai_dev_all"))
+    {
+        let already_ai: HashSet<String> = results
+            .iter()
+            .flat_map(|r| r.paths.iter().map(|p| p.to_string_lossy().to_ascii_lowercase()))
+            .collect();
+        let is_dup = |p: &Path| -> bool {
+            let low = p.to_string_lossy().to_ascii_lowercase();
+            already_ai.iter().any(|existing| {
+                low == *existing
+                    || low.starts_with(&format!(r"{existing}\"))
+                    || existing.starts_with(&format!(r"{low}\"))
+            })
+        };
         let ai_items = scan_ai_and_build_caches(&[], cancel);
         for ai in ai_items {
-            if ai.size == 0 || is_system_critical_path(&ai.path) {
+            if ai.size == 0 || is_system_critical_path(&ai.path) || is_dup(&ai.path) {
                 continue;
             }
             let fc = if ai.path.is_dir() { 0 } else { 1 };
@@ -1258,9 +1439,11 @@ fn collect_files_to_clean(root: &Path, cancel: &AtomicBool, out: &mut Vec<(PathB
     }
 }
 
-fn remove_file_best_effort(path: &Path) -> bool {
-    if std::fs::remove_file(path).is_ok() {
-        return true;
+fn remove_file_best_effort(path: &Path) -> (bool, bool) {
+    match std::fs::remove_file(path) {
+        Ok(()) => return (true, false),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return (true, false),
+        Err(_) => {}
     }
     if let Ok(meta) = std::fs::metadata(path) {
         let mut perms = meta.permissions();
@@ -1268,7 +1451,14 @@ fn remove_file_best_effort(path: &Path) -> bool {
         perms.set_readonly(false);
         let _ = std::fs::set_permissions(path, perms);
     }
-    std::fs::remove_file(path).is_ok()
+    match std::fs::remove_file(path) {
+        Ok(()) => (true, false),
+        Err(e) => {
+            let elev = e.kind() == std::io::ErrorKind::PermissionDenied
+                || matches!(e.raw_os_error(), Some(5) | Some(740));
+            (false, elev)
+        }
+    }
 }
 
 /// Cleans the selected `DirectCleanItem`s using either same-volume quarantine
@@ -1303,8 +1493,21 @@ pub fn clean_items(
             summary.quarantined_files = outcome.moved;
             summary.quarantined_bytes = outcome.moved_bytes;
             summary.failed_files = outcome.failed.len();
-            for (id, _) in item_sizes {
-                summary.cleaned_ids.push(id);
+            let mut failed_set = HashSet::new();
+            for (fp, err) in &outcome.failed {
+                failed_set.insert(fp.to_ascii_lowercase());
+                let el = err.to_ascii_lowercase();
+                if el.contains("denied") || el.contains("拒绝") || el.contains("permission") || el.contains("os error 5") {
+                    summary.needs_elevation = true;
+                }
+            }
+            for (id, files) in item_sizes {
+                let any_ok = files
+                    .iter()
+                    .any(|(p, _)| !failed_set.contains(&p.to_string_lossy().to_ascii_lowercase()));
+                if any_ok {
+                    summary.cleaned_ids.push(id);
+                }
             }
         }
         CleanMode::Delete => {
@@ -1317,12 +1520,20 @@ pub fn clean_items(
                     if cancel.load(Ordering::Relaxed) {
                         break;
                     }
-                    if !is_system_critical_path(&path) && remove_file_best_effort(&path) {
-                        summary.deleted_files += 1;
-                        summary.freed_bytes = summary.freed_bytes.saturating_add(size);
-                        item_any_ok = true;
-                    } else {
+                    if is_system_critical_path(&path) {
                         summary.failed_files += 1;
+                    } else {
+                        let (ok, elev) = remove_file_best_effort(&path);
+                        if ok {
+                            summary.deleted_files += 1;
+                            summary.freed_bytes = summary.freed_bytes.saturating_add(size);
+                            item_any_ok = true;
+                        } else {
+                            summary.failed_files += 1;
+                            if elev {
+                                summary.needs_elevation = true;
+                            }
+                        }
                     }
                     done.fetch_add(1, Ordering::Relaxed);
                 }

@@ -1759,7 +1759,7 @@ impl WCleanerApp {
                         stats.1 = 0;
                     }
                     let en = matches!(self.settings.language, Lang::EnUs);
-                    let msg = if summary.quarantined_files > 0 {
+                    let mut msg = if summary.quarantined_files > 0 {
                         if en {
                             format!(
                                 "Moved {} files ({}) to recoverable quarantine",
@@ -1786,6 +1786,22 @@ impl WCleanerApp {
                             format_bytes(summary.freed_bytes)
                         )
                     };
+                    if summary.failed_files > 0 {
+                        msg.push_str(&if en {
+                            format!(", {} failed/locked", summary.failed_files)
+                        } else {
+                            format!("，失败/占用 {} 个", summary.failed_files)
+                        });
+                    }
+                    if summary.needs_elevation && !is_running_as_admin() {
+                        msg.push_str(if en {
+                            " — run as Administrator for system caches"
+                        } else {
+                            " — 系统目录需管理员权限"
+                        });
+                        self.confirm_modal =
+                            Some(ConfirmAction::ElevateForClean(summary.failed_files));
+                    }
                     self.toast = Some((
                         msg,
                         if summary.failed_files > 0 {
@@ -1847,21 +1863,6 @@ impl WCleanerApp {
                             ));
                         }
                     }
-                }
-                WorkerEvent::OverviewChecked {
-                    cache_count,
-                    cache_bytes,
-                    reg_count,
-                    orphan_count,
-                } => {
-                    self.overview_stats = Some((cache_count, cache_bytes, reg_count, orphan_count));
-                    self.toast = Some((
-                        format!(
-                            "体检完成：可清理缓存 {} ({cache_count} 项) · 注册表 {reg_count} 项 · 孤立残留 {orphan_count} 项",
-                            format_bytes(cache_bytes)
-                        ),
-                        ToastKind::Success,
-                    ));
                 }
                 WorkerEvent::LargeFilesScanned(items) => {
                     let count = items.len();
